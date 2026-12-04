@@ -1,13 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import {
-  AlertCircle,
-  FileUp,
-  Loader2,
-  Sparkles,
-  FileText,
-  X,
-  CheckCircle2,
-} from "lucide-react";
+import { AlertCircle, CheckCircle2, FileUp, Loader2, X } from "lucide-react";
 import type { RunAuditParams, SamplePackMetadata } from "../types";
 
 interface UploadPanelProps {
@@ -15,7 +7,6 @@ interface UploadPanelProps {
   onClose: () => void;
   onSubmit: (params: RunAuditParams) => Promise<void>;
   samples: SamplePackMetadata[];
-  initialSample?: SamplePackMetadata | null;
   isLoading: boolean;
   maxFileMb?: number;
   maxPages?: number;
@@ -27,23 +18,18 @@ export function UploadPanel({
   onClose,
   onSubmit,
   samples,
-  initialSample = null,
   isLoading,
   maxFileMb = 10,
   maxPages = 30,
   errorMessage = null,
 }: UploadPanelProps) {
   const [mode, setMode] = useState<"paste" | "self_audit">("paste");
-  const [sourceMode, setSourceMode] = useState<"upload" | "sample">(
-    initialSample ? "sample" : "upload"
-  );
+  const [sourceMode, setSourceMode] = useState<"upload" | "sample">("upload");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [selectedSampleId, setSelectedSampleId] = useState<string>(
-    initialSample?.sample_id ?? samples[0]?.sample_id ?? ""
+    samples[0]?.sample_id ?? ""
   );
-  const [summaryText, setSummaryText] = useState<string>(
-    initialSample?.summary_text ?? ""
-  );
+  const [summaryText, setSummaryText] = useState<string>("");
   const [localError, setLocalError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -51,15 +37,11 @@ export function UploadPanel({
   useEffect(() => {
     if (isOpen) {
       setLocalError(null);
-      if (initialSample) {
-        setSourceMode("sample");
-        setSelectedSampleId(initialSample.sample_id);
-        setSummaryText(initialSample.summary_text);
-      } else {
-        setSourceMode("upload");
+      if (!selectedSampleId && samples[0]) {
+        setSelectedSampleId(samples[0].sample_id);
       }
     }
-  }, [isOpen, initialSample]);
+  }, [isOpen, samples, selectedSampleId]);
 
   if (!isOpen) return null;
 
@@ -83,9 +65,7 @@ export function UploadPanel({
   const handleSampleChange = (sampleId: string) => {
     setSelectedSampleId(sampleId);
     const match = samples.find((s) => s.sample_id === sampleId);
-    if (match) {
-      setSummaryText(match.summary_text);
-    }
+    if (match) setSummaryText(match.summary_text);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -93,17 +73,15 @@ export function UploadPanel({
     setLocalError(null);
 
     if (sourceMode === "upload" && !selectedFile) {
-      setLocalError("Please choose a PDF file to audit.");
+      setLocalError("Please choose a PDF file.");
       return;
     }
     if (sourceMode === "sample" && !selectedSampleId) {
-      setLocalError("Please select a sample document.");
+      setLocalError("Please choose a sample PDF.");
       return;
     }
     if (mode === "paste" && !summaryText.trim()) {
-      setLocalError(
-        "Paste an AI summary or memo to audit, or switch to 'Generate AI Summary & Self-Audit'."
-      );
+      setLocalError("Paste a summary to verify, or switch to AI Self-Audit.");
       return;
     }
 
@@ -119,7 +97,7 @@ export function UploadPanel({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-slate-900/35 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex justify-end bg-slate-900/30 backdrop-blur-[1px]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="upload-panel-title"
@@ -131,61 +109,49 @@ export function UploadPanel({
         }}
       />
 
-      <div className="relative z-10 flex h-full w-full max-w-xl flex-col bg-white shadow-2xl border-l border-slate-200">
-        {/* Header */}
+      <div className="relative z-10 flex h-full w-full max-w-lg flex-col bg-white shadow-xl border-l border-slate-200">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
-          <div>
-            <h2
-              id="upload-panel-title"
-              className="font-serif text-xl font-semibold text-slate-900"
-            >
-              Audit a PDF &amp; Summary
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Stateless in-memory verification · Max {maxFileMb} MB · Max {maxPages} pages
-            </p>
-          </div>
+          <h2 id="upload-panel-title" className="text-base font-semibold text-slate-900">
+            Audit a PDF
+          </h2>
           <button
             type="button"
             disabled={isLoading}
             onClick={onClose}
             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer disabled:opacity-40"
-            aria-label="Close upload drawer"
+            aria-label="Close"
           >
-            <X className="h-5 w-5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Body */}
         <form onSubmit={handleSubmit} className="flex flex-1 flex-col overflow-y-auto px-6 py-5 space-y-5">
-          {/* Step 1: Source PDF Selection */}
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <label className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                1. Source PDF Document
-              </label>
+          {/* Source PDF */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-medium text-slate-700">Source PDF</label>
               <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs">
                 <button
                   type="button"
                   onClick={() => setSourceMode("upload")}
-                  className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-                    sourceMode === "upload"
-                      ? "bg-white text-slate-900 shadow-xs"
-                      : "text-slate-600 hover:text-slate-900"
+                  className={`rounded-md px-2.5 py-1 font-medium cursor-pointer ${
+                    sourceMode === "upload" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-500"
                   }`}
                 >
-                  Upload PDF
+                  Upload
                 </button>
                 <button
                   type="button"
-                  onClick={() => setSourceMode("sample")}
-                  className={`rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-                    sourceMode === "sample"
-                      ? "bg-white text-slate-900 shadow-xs"
-                      : "text-slate-600 hover:text-slate-900"
+                  onClick={() => {
+                    setSourceMode("sample");
+                    const match = samples.find((s) => s.sample_id === selectedSampleId) ?? samples[0];
+                    if (match && !summaryText.trim()) setSummaryText(match.summary_text);
+                  }}
+                  className={`rounded-md px-2.5 py-1 font-medium cursor-pointer ${
+                    sourceMode === "sample" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-500"
                   }`}
                 >
-                  Use Sample PDF
+                  Sample
                 </button>
               </div>
             </div>
@@ -200,16 +166,15 @@ export function UploadPanel({
                 onDrop={(e) => {
                   e.preventDefault();
                   setIsDragging(false);
-                  const dropped = e.dataTransfer.files?.[0] ?? null;
-                  validateAndSetFile(dropped);
+                  validateAndSetFile(e.dataTransfer.files?.[0] ?? null);
                 }}
                 onClick={() => fileInputRef.current?.click()}
-                className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-7 text-center transition-colors cursor-pointer ${
+                className={`flex flex-col items-center justify-center rounded-xl border border-dashed px-4 py-6 text-center transition-colors cursor-pointer ${
                   isDragging
                     ? "border-slate-900 bg-slate-50"
                     : selectedFile
                       ? "border-emerald-300 bg-emerald-50/40"
-                      : "border-slate-200 bg-[#fafaf8] hover:border-slate-300 hover:bg-slate-50"
+                      : "border-slate-300 bg-slate-50/50 hover:border-slate-400"
                 }`}
               >
                 <input
@@ -221,184 +186,112 @@ export function UploadPanel({
                 />
                 {selectedFile ? (
                   <>
-                    <CheckCircle2 className="h-7 w-7 text-emerald-600 mb-2" />
-                    <p className="text-sm font-semibold text-slate-900">
-                      {selectedFile.name}
-                    </p>
-                    <p className="font-mono text-xs text-slate-500 mt-0.5">
-                      {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB · Click to replace
+                    <CheckCircle2 className="h-6 w-6 text-emerald-600 mb-1.5" />
+                    <p className="text-sm font-medium text-slate-900">{selectedFile.name}</p>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB · Click to change
                     </p>
                   </>
                 ) : (
                   <>
-                    <FileUp className="h-7 w-7 text-slate-400 mb-2" />
-                    <p className="text-sm font-medium text-slate-800">
-                      Drop a PDF here or <span className="underline">browse files</span>
+                    <FileUp className="h-6 w-6 text-slate-400 mb-1.5" />
+                    <p className="text-sm text-slate-700">
+                      Drop PDF here or <span className="font-medium underline">browse</span>
                     </p>
-                    <p className="text-xs text-slate-500 mt-1">
-                      Digital text PDFs (reports, papers, policies) up to {maxFileMb} MB &amp; {maxPages} pages
+                    <p className="text-xs text-slate-400 mt-1">
+                      Max {maxFileMb} MB · Max {maxPages} pages
                     </p>
                   </>
                 )}
               </div>
             ) : (
-              <div className="space-y-2">
-                <select
-                  value={selectedSampleId}
-                  onChange={(e) => handleSampleChange(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
-                >
-                  {samples.map((s) => (
-                    <option key={s.sample_id} value={s.sample_id}>
-                      {s.title} — {s.document_title} ({s.page_count}p)
-                    </option>
-                  ))}
-                </select>
-                <p className="text-xs text-slate-500">
-                  Modify the summary below to test how ClaimAudit catches your own edits, or switch to Self-Audit mode.
-                </p>
-              </div>
+              <select
+                value={selectedSampleId}
+                onChange={(e) => handleSampleChange(e.target.value)}
+                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-900 focus:outline-none"
+              >
+                {samples.map((s) => (
+                  <option key={s.sample_id} value={s.sample_id}>
+                    {s.title} ({s.page_count}p)
+                  </option>
+                ))}
+              </select>
             )}
           </div>
 
-          {/* Step 2: Audit Mode Toggle */}
-          <div>
-            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
-              2. Audit Mode
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          {/* Audit Mode */}
+          <div className="space-y-2">
+            <label className="block text-xs font-medium text-slate-700">Summary Source</label>
+            <div className="grid grid-cols-2 rounded-lg bg-slate-100 p-1 text-xs font-medium">
               <button
                 type="button"
                 onClick={() => setMode("paste")}
-                className={`flex items-start gap-2.5 rounded-xl border p-3.5 text-left transition-all cursor-pointer ${
-                  mode === "paste"
-                    ? "border-slate-900 bg-slate-900 text-white shadow-xs"
-                    : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
+                className={`rounded-md py-2 transition-colors cursor-pointer ${
+                  mode === "paste" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-500 hover:text-slate-900"
                 }`}
               >
-                <FileText
-                  className={`h-4 w-4 mt-0.5 shrink-0 ${
-                    mode === "paste" ? "text-amber-300" : "text-slate-400"
-                  }`}
-                />
-                <div>
-                  <div className="text-xs font-semibold">Audit Pasted Summary</div>
-                  <div
-                    className={`text-[11px] mt-0.5 leading-snug ${
-                      mode === "paste" ? "text-slate-300" : "text-slate-500"
-                    }`}
-                  >
-                    Fact-check an AI memo, brief, or executive summary you paste below.
-                  </div>
-                </div>
+                Audit Pasted Summary
               </button>
-
               <button
                 type="button"
                 onClick={() => setMode("self_audit")}
-                className={`flex items-start gap-2.5 rounded-xl border p-3.5 text-left transition-all cursor-pointer ${
-                  mode === "self_audit"
-                    ? "border-slate-900 bg-slate-900 text-white shadow-xs"
-                    : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
+                className={`rounded-md py-2 transition-colors cursor-pointer ${
+                  mode === "self_audit" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-500 hover:text-slate-900"
                 }`}
               >
-                <Sparkles
-                  className={`h-4 w-4 mt-0.5 shrink-0 ${
-                    mode === "self_audit" ? "text-amber-300" : "text-slate-400"
-                  }`}
-                />
-                <div>
-                  <div className="text-xs font-semibold">Generate AI Summary &amp; Self-Audit</div>
-                  <div
-                    className={`text-[11px] mt-0.5 leading-snug ${
-                      mode === "self_audit" ? "text-slate-300" : "text-slate-500"
-                    }`}
-                  >
-                    Generates a fresh summary of the PDF first, then audits every claim live.
-                  </div>
-                </div>
+                Auto-Summarize &amp; Audit
               </button>
             </div>
           </div>
 
-          {/* Step 3: Summary Input */}
+          {/* Summary Textarea */}
           {mode === "paste" ? (
             <div className="flex-1 flex flex-col">
-              <div className="flex items-center justify-between mb-1.5">
-                <label
-                  htmlFor="summary-textarea"
-                  className="text-xs font-semibold uppercase tracking-wider text-slate-500"
-                >
-                  3. Summary / Memo to Verify
-                </label>
-                <span className="font-mono text-[11px] text-slate-400">
-                  {summaryText.trim().length} chars
-                </span>
-              </div>
+              <label htmlFor="summary-textarea" className="text-xs font-medium text-slate-700 mb-1.5">
+                Summary Text
+              </label>
               <textarea
                 id="summary-textarea"
                 rows={7}
                 value={summaryText}
                 onChange={(e) => setSummaryText(e.target.value)}
-                placeholder="Paste the AI-generated summary, executive brief, or research abstract you want audited against the source PDF..."
-                className="w-full flex-1 rounded-xl border border-slate-200 bg-[#fafaf8] px-3.5 py-3 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:bg-white focus:outline-none resize-y"
+                placeholder="Paste the AI summary or memo you want checked against the PDF…"
+                className="w-full flex-1 rounded-xl border border-slate-200 bg-white px-3.5 py-3 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none resize-y"
               />
             </div>
           ) : (
-            <div className="rounded-xl border border-amber-200/80 bg-amber-50/60 p-4">
-              <div className="flex items-start gap-2.5">
-                <Sparkles className="h-4 w-4 text-amber-700 mt-0.5 shrink-0" />
-                <div className="text-xs leading-relaxed text-amber-950">
-                  <span className="font-semibold">Self-Audit Pipeline Active:</span>{" "}
-                  ClaimAudit will generate a 1-paragraph summary from your PDF, decompose it into
-                  atomic factual/numeric claims, deterministically verify each citation against
-                  exact page text, and score its trustworthiness.
-                </div>
-              </div>
-            </div>
+            <p className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-3 text-xs leading-relaxed text-slate-600">
+              ClaimAudit will generate a concise summary from your PDF first, then verify each
+              claim and scan for omitted clauses.
+            </p>
           )}
 
           {displayedError && (
             <div
               role="alert"
-              className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-900"
+              className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800"
             >
-              <AlertCircle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
-              <div>
-                <div className="font-semibold">Audit Request Error</div>
-                <p className="mt-0.5 leading-relaxed">{displayedError}</p>
-              </div>
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{displayedError}</span>
             </div>
           )}
 
-          {/* Footer Submit */}
-          <div className="flex items-center justify-end gap-2.5 border-t border-slate-200 pt-4 mt-auto">
+          <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-4 mt-auto">
             <button
               type="button"
               disabled={isLoading}
               onClick={onClose}
-              className="rounded-lg border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+              className="rounded-lg px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={isLoading}
-              className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2.5 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer disabled:opacity-50"
             >
-              {isLoading ? (
-                <>
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  Running Verification...
-                </>
-              ) : mode === "self_audit" ? (
-                <>
-                  <Sparkles className="h-4 w-4" />
-                  Generate &amp; Self-Audit
-                </>
-              ) : (
-                "Run Verification Audit"
-              )}
+              {isLoading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>{isLoading ? "Auditing…" : "Run Audit"}</span>
             </button>
           </div>
         </form>
