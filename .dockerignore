@@ -1,0 +1,25 @@
+# Git & local environments
+.git/
+.gitignore
+.venv/
+venv/
+.env
+.env.local
+*.local
+
+# Python caches & tests
+__pycache__/
+*.py[cod]
+.pytest_cache/
+backend/tests/
+pytest.ini
+
+# Frontend dev dependencies & stale builds (rebuilt cleanly in Stage 1)
+frontend/node_modules/
+frontend/dist/
+
+# Misc
+README.md
+LICENSE
+.DS_Store
+Thumbs.db

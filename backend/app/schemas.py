@@ -1,0 +1,310 @@
+"""Strict Pydantic v2 data contracts for ClaimAudit."""
+
+from __future__ import annotations
+
+from enum import Enum
+from typing import Optional
+
+from pydantic import BaseModel, Field
+
+
+TRUST_SCORE_FORMULA_NOTE = (
+    "(Supported + 0.5*Partial - 0.5*Contradicted) / Verifiable Claims"
+)
+
+
+class Verdict(str, Enum):
+    """Canonical verification verdict for an atomic claim."""
+
+    SUPPORTED = "SUPPORTED"
+    PARTIAL = "PARTIAL"
+    CONTRADICTED = "CONTRADICTED"
+    UNSUPPORTED = "UNSUPPORTED"
+    OPINION = "OPINION"
+
+
+class ClaimType(str, Enum):
+    """Category of an extracted claim."""
+
+    NUMERIC = "numeric"
+    FACTUAL = "factual"
+    CAUSAL = "causal"
+    POLICY = "policy"
+    DATE = "date"
+    OPINION = "opinion"
+
+    @classmethod
+    def coerce(cls, value: str | None) -> "ClaimType":
+        if not value:
+            return cls.FACTUAL
+        lowered = value.strip().lower()
+        mapping = {
+            "numeric": cls.NUMERIC,
+            "number": cls.NUMERIC,
+            "quantitative": cls.NUMERIC,
+            "financial": cls.NUMERIC,
+            "statistical": cls.NUMERIC,
+            "factual": cls.FACTUAL,
+            "fact": cls.FACTUAL,
+            "causal": cls.CAUSAL,
+            "policy": cls.POLICY,
+            "legal": cls.POLICY,
+            "clause": cls.POLICY,
+            "date": cls.DATE,
+            "temporal": cls.DATE,
+            "opinion": cls.OPINION,
+            "subjective": cls.OPINION,
+            "filler": cls.OPINION,
+        }
+        return mapping.get(lowered, cls.FACTUAL)
+
+
+class ExtractedTable(BaseModel):
+    """Structured table extracted from a PDF page via PyMuPDF."""
+
+    page_number: int = Field(..., ge=1)
+    table_index: int = Field(..., ge=0)
+    headers: list[str] = Field(default_factory=list)
+    rows: list[list[str]] = Field(default_factory=list)
+    markdown: str = ""
+    bbox: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
+
+
+class ExtractedPage(BaseModel):
+    """Extracted text, structured tables, and geometry for a single PDF page."""
+
+    page_number: int = Field(..., ge=1)
+    text: str = ""
+    tables: list[ExtractedTable] = Field(default_factory=list)
+    combined_text: str = ""
+    width: float = 0.0
+    height: float = 0.0
+    char_count: int = 0
+    has_extractable_text: bool = True
+    ocr_applied: bool = False
+
+
+class ExtractedDocument(BaseModel):
+    """Full parsed representation of an uploaded or sample PDF."""
+
+    title: str
+    page_count: int = Field(..., ge=1)
+    pages: list[ExtractedPage] = Field(default_factory=list)
+    total_chars: int = 0
+    is_scanned_warning: bool = False
+    ocr_used: bool = False
+
+
+class NumericDiff(BaseModel):
+    """Transparent comparison between claimed and source numeric expressions."""
+
+    has_numeric: bool = False
+    claimed_numbers: list[str] = Field(default_factory=list)
+    source_numbers: list[str] = Field(default_factory=list)
+    claimed_value: Optional[str] = None
+    source_value: Optional[str] = None
+    discrepancy_detected: bool = False
+    summary: Optional[str] = None
+
+
+class QuoteAnchorResult(BaseModel):
+    """Outcome of deterministic quote verification and cross-page re-anchoring."""
+
+    verified: bool = False
+    matched_page: Optional[int] = None
+    original_page: Optional[int] = None
+    reanchored: bool = False
+    match_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    matched_text: Optional[str] = None
+    source_snippet: Optional[str] = None
+    method: str = "none"
+
+
+class RawDecomposedClaim(BaseModel):
+    """Atomic claim decomposed from the input summary prior to verification."""
+
+    id: str
+    claim_text: str
+    claim_type: ClaimType = ClaimType.FACTUAL
+    claimed_value: Optional[str] = None
+
+
+class RawLLMVerification(BaseModel):
+    """Unverified LLM verdict proposal before deterministic quote/numeric checks."""
+
+    id: str
+    claim_text: str
+    claim_type: ClaimType = ClaimType.FACTUAL
+    verdict: Verdict
+    claimed_value: Optional[str] = None
+    source_value: Optional[str] = None
+    page_number: Optional[int] = None
+    evidence_quote: Optional[str] = None
+    explanation: str = ""
+
+
+class AuditedClaim(BaseModel):
+    """Final verified claim entry returned in AuditResponse."""
+
+    id: str
+    claim_text: str
+    claim_type: ClaimType
+    verdict: Verdict
+    claimed_value: Optional[str] = None
+    source_value: Optional[str] = None
+    page_number: Optional[int] = None
+    evidence_quote: Optional[str] = None
+    citation_verified: bool = False
+    unverified_citation: bool = False
+    reanchored_from_page: Optional[int] = None
+    match_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    explanation: str
+    highlight_image_url: Optional[str] = None
+    source_snippet: Optional[str] = None
+    numeric_diff: Optional[NumericDiff] = None
+
+
+class OmissionCategory(str, Enum):
+    """Category of a material clause omitted from the summary."""
+
+    FEE_PENALTY = "fee_penalty"
+    TERMINATION_LOCKIN = "termination_lockin"
+    LEGAL_RESTRICTION = "legal_restriction"
+    FINANCIAL_RISK = "financial_risk"
+    METHODOLOGY_LIMITATION = "methodology_limitation"
+    MATERIAL_TERM = "material_term"
+
+    @classmethod
+    def coerce(cls, value: str | None) -> "OmissionCategory":
+        if not value:
+            return cls.MATERIAL_TERM
+        lowered = value.strip().lower().replace("-", "_").replace(" ", "_")
+        mapping = {
+            "fee_penalty": cls.FEE_PENALTY,
+            "fee": cls.FEE_PENALTY,
+            "penalty": cls.FEE_PENALTY,
+            "late_fee": cls.FEE_PENALTY,
+            "termination_lockin": cls.TERMINATION_LOCKIN,
+            "termination": cls.TERMINATION_LOCKIN,
+            "buyout": cls.TERMINATION_LOCKIN,
+            "lockin": cls.TERMINATION_LOCKIN,
+            "legal_restriction": cls.LEGAL_RESTRICTION,
+            "legal": cls.LEGAL_RESTRICTION,
+            "restriction": cls.LEGAL_RESTRICTION,
+            "policy": cls.LEGAL_RESTRICTION,
+            "financial_risk": cls.FINANCIAL_RISK,
+            "financial": cls.FINANCIAL_RISK,
+            "risk": cls.FINANCIAL_RISK,
+            "debt": cls.FINANCIAL_RISK,
+            "methodology_limitation": cls.METHODOLOGY_LIMITATION,
+            "limitation": cls.METHODOLOGY_LIMITATION,
+            "methodology": cls.METHODOLOGY_LIMITATION,
+            "statistical": cls.METHODOLOGY_LIMITATION,
+            "material_term": cls.MATERIAL_TERM,
+        }
+        return mapping.get(lowered, cls.MATERIAL_TERM)
+
+
+class OmissionSeverity(str, Enum):
+    """Risk severity of an omitted material clause."""
+
+    HIGH = "HIGH"
+    MEDIUM = "MEDIUM"
+
+    @classmethod
+    def coerce(cls, value: str | None) -> "OmissionSeverity":
+        if not value:
+            return cls.MEDIUM
+        upper = value.strip().upper()
+        if upper in ("HIGH", "CRITICAL", "SEVERE"):
+            return cls.HIGH
+        return cls.MEDIUM
+
+
+class RawLLMOmission(BaseModel):
+    """Unverified LLM proposal for a material clause omitted from the summary."""
+
+    id: str
+    title: str
+    category: OmissionCategory = OmissionCategory.MATERIAL_TERM
+    severity: OmissionSeverity = OmissionSeverity.MEDIUM
+    omitted_detail: str
+    key_value: Optional[str] = None
+    page_number: Optional[int] = None
+    evidence_quote: Optional[str] = None
+    why_it_matters: str = ""
+
+
+class VerifiedOmission(BaseModel):
+    """Deterministically verified material clause omitted from the audited summary."""
+
+    id: str
+    title: str
+    category: OmissionCategory
+    severity: OmissionSeverity
+    omitted_detail: str
+    key_value: Optional[str] = None
+    page_number: int = Field(..., ge=1)
+    evidence_quote: str
+    citation_verified: bool = True
+    reanchored_from_page: Optional[int] = None
+    match_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    why_it_matters: str
+    highlight_image_url: str
+    source_snippet: Optional[str] = None
+
+
+class ClaimCounts(BaseModel):
+    """Exact verdict breakdown used to compute the deterministic Trust Score."""
+
+    supported: int = 0
+    partial: int = 0
+    contradicted: int = 0
+    unsupported: int = 0
+    opinion: int = 0
+    total_verifiable: int = 0
+
+
+class AuditResponse(BaseModel):
+    """Strict top-level API response contract for POST /api/audit."""
+
+    audit_id: str
+    document_title: str
+    page_count: int
+    trust_score: int = Field(..., ge=0, le=100)
+    formula_note: str = TRUST_SCORE_FORMULA_NOTE
+    counts: ClaimCounts
+    claims: list[AuditedClaim]
+    omissions: list[VerifiedOmission] = Field(default_factory=list)
+    summary_text: Optional[str] = None
+    generated_summary: bool = False
+    model_used: Optional[str] = None
+    scanned_pdf_warning: bool = False
+    ocr_used: bool = False
+
+
+class CorrectedSummaryResponse(BaseModel):
+    """Verified safe-rewrite summary generated from audited claims and omissions."""
+
+    audit_id: str
+    corrected_summary: str
+    changes_applied: list[str] = Field(default_factory=list)
+    contradictions_fixed: int = 0
+    unsupported_removed: int = 0
+    omissions_added: int = 0
+    verified_claims_used: int = 0
+    mode: str = "deterministic"
+
+
+class SamplePackMetadata(BaseModel):
+    """Metadata for one-click synthetic demo packs."""
+
+    sample_id: str
+    title: str
+    category: str
+    description: str
+    document_title: str
+    filename: str
+    page_count: int
+    summary_text: str
+    highlights_preview: list[str] = Field(default_factory=list)
