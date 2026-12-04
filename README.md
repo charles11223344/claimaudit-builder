@@ -1,6 +1,6 @@
 # ClaimAudit
 
-[![Live Demo](https://img.shields.io/badge/Live%20App-www.claimaudit--builder.me-10b981?style=flat)](https://www.claimaudit-builder.me)
+[![Live Demo](https://img.shields.io/badge/Live%20App-claimaudit--builder.me-10b981?style=flat)](https://claimaudit-builder.me)
 [![CI](https://github.com/charles11223344/claimaudit-builder/actions/workflows/ci.yml/badge.svg)](https://github.com/charles11223344/claimaudit-builder/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](backend/requirements.txt)
@@ -9,7 +9,7 @@
 
 **Verifiable Anti-Hallucination Claim Auditor for PDF Reports, Research Papers, and Policies.**
 
-> **Live App:** **[https://www.claimaudit-builder.me](https://www.claimaudit-builder.me)** · Render mirror: **[https://claimaudit-builder.onrender.com](https://claimaudit-builder.onrender.com)**  
+> **Live App:** **[https://claimaudit-builder.me](https://claimaudit-builder.me)** · Render mirror: **[https://claimaudit-builder.onrender.com](https://claimaudit-builder.onrender.com)**  
 > *(Hosted on Render Free Tier — first load after idle may take ~30s to wake up. Built-in sample demos are instant and free; custom PDF uploads include free daily live AI audits or unlimited audits with your own API key.)*
 
 ClaimAudit is a stateless web application that audits an AI-generated summary, memo, or executive brief against a source PDF. It decomposes the summary into atomic factual and numeric claims, verifies every cited quote deterministically against the PDF text, highlights numeric discrepancies (`Claimed` vs. `Source`), renders color-coded evidence highlights directly on the PDF page, and computes a transparent Trust Score in Python.
@@ -74,7 +74,7 @@ Then open **http://127.0.0.1:8000** in your browser.
 
 ClaimAudit is an installable Progressive Web App with standalone full-screen mode, home-screen icons, and safe-area support:
 
-- **iPhone / iPad (Safari)**: Open **[https://www.claimaudit-builder.me](https://www.claimaudit-builder.me)** (or [https://claimaudit-builder.onrender.com](https://claimaudit-builder.onrender.com)) -> tap **Share** -> **Add to Home Screen**.
+- **iPhone / iPad (Safari)**: Open **[https://claimaudit-builder.me](https://claimaudit-builder.me)** (or [https://claimaudit-builder.onrender.com](https://claimaudit-builder.onrender.com)) -> tap **Share** -> **Add to Home Screen**.
 - **Android (Chrome / Edge)**: Open the site -> tap **Install app** in the browser menu or footer.
 
 ---

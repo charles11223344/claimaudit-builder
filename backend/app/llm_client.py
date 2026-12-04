@@ -225,7 +225,7 @@ class LLMClient:
         extra_headers: dict[str, str] = {}
         if "openrouter.ai" in (base_url or "").lower():
             extra_headers = {
-                "HTTP-Referer": "https://www.claimaudit-builder.me",
+                "HTTP-Referer": "https://claimaudit-builder.me",
                 "X-Title": "ClaimAudit",
             }
         return AsyncOpenAI(
