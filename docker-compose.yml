@@ -1,0 +1,19 @@
+services:
+  claimaudit:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: claimaudit
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      # Defaults to offline mock demo mode if you haven't created a .env file yet.
+      # To use a real LLM, copy .env.example to .env, set MOCK_LLM=false and LLM_API_KEY=...
+      - MOCK_LLM=${MOCK_LLM:-true}
+      - LLM_BASE_URL=${LLM_BASE_URL:-https://api.openai.com/v1}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - LLM_MODEL=${LLM_MODEL:-gpt-4o-mini}
+      - MAX_FILE_MB=${MAX_FILE_MB:-10}
+      - MAX_PAGES=${MAX_PAGES:-30}
+      - MAX_CLAIMS=${MAX_CLAIMS:-25}
+    restart: unless-stopped
