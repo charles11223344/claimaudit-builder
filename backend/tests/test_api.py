@@ -1,0 +1,661 @@
+"""End-to-end FastAPI, retriever, cache, and LLM resilience tests."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace
+from typing import Any
+
+import fitz
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.app.config import settings
+from backend.app.llm_client import LLMClient, LLMClientError, LLMConfigurationError
+from backend.app.main import AuditCache, app, audit_cache
+from backend.app.pdf_engine import extract_pdf
+from backend.app.retriever import DocumentRetriever
+from backend.app.samples import ensure_sample_pdfs, load_sample_pack
+from backend.app.schemas import (
+    AuditResponse,
+    ClaimCounts,
+    RawDecomposedClaim,
+    Verdict,
+)
+from backend.app.verifier import compute_trust_score
+
+
+@pytest.fixture(autouse=True)
+def reset_runtime_state(monkeypatch):
+    """Ensure clean cache and MOCK_LLM=true by default for API tests."""
+    audit_cache.clear()
+    monkeypatch.setattr(settings, "mock_llm", True)
+    yield
+    audit_cache.clear()
+
+
+@pytest.fixture(scope="module")
+def client():
+    ensure_sample_pdfs(force_rebuild=True)
+    with TestClient(app) as c:
+        yield c
+
+
+def _make_custom_pdf(pages_spec: list[tuple[str, list[list[str]] | None]]) -> bytes:
+    """Create a synthetic PDF in memory with optional bordered tables per page."""
+    doc = fitz.open()
+    for page_text, table_rows in pages_spec:
+        page = doc.new_page(width=612, height=792)
+        page.insert_textbox(fitz.Rect(50, 50, 562, 320), page_text, fontsize=11, fontname="helv")
+        if table_rows:
+            x_cols = [50, 250, 400, 550]
+            y_top = 340
+            row_h = 26
+            for r_idx, row in enumerate(table_rows):
+                y0 = y_top + r_idx * row_h
+                y1 = y0 + row_h
+                for c_idx in range(len(x_cols) - 1):
+                    rect = fitz.Rect(x_cols[c_idx], y0, x_cols[c_idx + 1], y1)
+                    page.draw_rect(rect, color=(0.5, 0.5, 0.5), width=0.8)
+                    val = row[c_idx] if c_idx < len(row) else ""
+                    page.insert_textbox(
+                        fitz.Rect(rect.x0 + 4, rect.y0 + 4, rect.x1 - 4, rect.y1 - 2),
+                        val,
+                        fontsize=9.5,
+                        fontname="helv",
+                    )
+    try:
+        return doc.tobytes()
+    finally:
+        doc.close()
+
+
+# ---------------------------------------------------------------------------
+# Health, Samples & CORS
+# ---------------------------------------------------------------------------
+
+
+def test_health_endpoint_hides_api_key_and_exposes_model(client, monkeypatch):
+    monkeypatch.setattr(settings, "llm_api_key", "sk-super-secret-value-12345")
+    resp = client.get("/api/health", headers={"Origin": "http://localhost:5173"})
+
+    assert resp.status_code == 200
+    assert resp.headers.get("access-control-allow-origin") == "http://localhost:5173"
+    data = resp.json()
+    assert data["status"] == "ok"
+    assert data["model"] == settings.llm_model
+    assert data["limits"]["max_file_mb"] == 10
+    assert data["limits"]["max_pages"] == 30
+    assert data["limits"]["max_claims"] == 25
+    assert "sk-super-secret" not in resp.text
+
+
+def test_samples_endpoint_lists_three_synthetic_packs(client):
+    resp = client.get("/api/samples")
+    assert resp.status_code == 200
+    data = resp.json()
+    samples = data["samples"]
+    assert len(samples) == 3
+    ids = [s["sample_id"] for s in samples]
+    assert ids == ["earnings_q3", "clinical_ml", "student_lease"]
+    for sample in samples:
+        assert len(sample["summary_text"]) > 100
+        assert sample["page_count"] in (2, 3)
+
+
+# ---------------------------------------------------------------------------
+# POST /api/audit (Sample Packs & Multipart Upload) + Highlighted PNG Serving
+# ---------------------------------------------------------------------------
+
+
+def test_audit_earnings_sample_runs_real_verifier_and_renders_pngs(client):
+    resp = client.post("/api/audit", data={"sample_id": "earnings_q3"})
+    assert resp.status_code == 200
+    payload = resp.json()
+    parsed = AuditResponse.model_validate(payload)
+
+    assert parsed.page_count == 3
+    assert parsed.counts.supported >= 4
+    assert parsed.counts.contradicted >= 2
+    assert parsed.counts.unsupported >= 1
+    assert parsed.counts.opinion >= 1
+    assert parsed.trust_score == compute_trust_score(parsed.counts)
+    assert len(parsed.omissions) >= 2
+    assert any("$1.1 billion" in (o.key_value or "") for o in parsed.omissions)
+
+    # Confirm real verifier.py cross-page re-anchoring fired on the $5.4B cash claim (p1 -> p3)
+    reanchored = [c for c in parsed.claims if c.reanchored_from_page is not None]
+    assert len(reanchored) >= 1
+    cash_claim = reanchored[0]
+    assert cash_claim.reanchored_from_page == 1
+    assert cash_claim.page_number == 3
+    assert cash_claim.citation_verified is True
+    assert cash_claim.highlight_image_url == f"/api/audit/{parsed.audit_id}/page/3?claim_id={cash_claim.id}"
+
+    # Confirm numeric diff surfaced on contradicted claims and NOT falsely flagged on supported claims
+    supported_c1 = next(c for c in parsed.claims if "$4.2 billion" in c.claim_text and c.verdict == Verdict.SUPPORTED)
+    assert supported_c1.numeric_diff is not None
+    assert supported_c1.numeric_diff.discrepancy_detected is False
+
+    contradicted = [c for c in parsed.claims if c.verdict == Verdict.CONTRADICTED]
+    assert any("28%" in (c.claimed_value or "") and "18%" in (c.source_value or "") for c in contradicted)
+    assert any("72.4%" in (c.claimed_value or "") and "64.2%" in (c.source_value or "") for c in contradicted)
+
+    # Fetch highlighted PNGs for a contradicted table-row claim (Page 2) and re-anchored claim (Page 3)
+    margin_claim = next(c for c in contradicted if "72.4%" in c.claim_text)
+    assert margin_claim.highlight_image_url is not None
+    png_resp = client.get(margin_claim.highlight_image_url)
+    assert png_resp.status_code == 200
+    assert png_resp.headers["content-type"] == "image/png"
+    assert png_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+    assert png_resp.headers.get("x-highlight-applied") == "true"
+    assert int(png_resp.headers.get("x-highlight-rects", "0")) >= 1
+
+    # Also verify omission PNG rendering on earnings pack ($1.1B debt omission on Page 3)
+    debt_omission = next(o for o in parsed.omissions if "$1.1 billion" in (o.key_value or ""))
+    debt_png = client.get(debt_omission.highlight_image_url)
+    assert debt_png.status_code == 200
+    assert debt_png.content.startswith(b"\x89PNG\r\n\x1a\n")
+    assert debt_png.headers.get("x-highlight-applied") == "true"
+
+    cash_png_resp = client.get(cash_claim.highlight_image_url)
+    assert cash_png_resp.status_code == 200
+    assert cash_png_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+    assert cash_png_resp.headers.get("x-highlight-applied") == "true"
+
+
+def test_audit_clinical_and_lease_samples_work_end_to_end(client):
+    for sample_id in ("clinical_ml", "student_lease"):
+        resp = client.post("/api/audit", data={"sample_id": sample_id})
+        assert resp.status_code == 200
+        parsed = AuditResponse.model_validate(resp.json())
+        assert parsed.counts.supported >= 2
+        assert parsed.counts.contradicted >= 2
+        assert parsed.trust_score == compute_trust_score(parsed.counts)
+
+        # Fetch at least one verified claim's highlighted PNG
+        verified = next(c for c in parsed.claims if c.citation_verified and c.highlight_image_url)
+        png_resp = client.get(verified.highlight_image_url)
+        assert png_resp.status_code == 200
+        assert png_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+        # Confirm reverse omission detection surfaced verified omissions & renders violet PNG
+        assert len(parsed.omissions) >= 2
+        first_omission = parsed.omissions[0]
+        assert first_omission.citation_verified is True
+        omission_png = client.get(first_omission.highlight_image_url)
+        assert omission_png.status_code == 200
+        assert omission_png.headers["content-type"] == "image/png"
+        assert omission_png.content.startswith(b"\x89PNG\r\n\x1a\n")
+        assert omission_png.headers.get("x-highlight-applied") == "true"
+
+        if sample_id == "student_lease":
+            assert any("$2,700" in (o.key_value or "") for o in parsed.omissions)
+            nsf = next(o for o in parsed.omissions if "$35 NSF" in (o.key_value or ""))
+            assert nsf.reanchored_from_page == 1
+            assert nsf.page_number == 2
+
+
+def test_audit_multipart_pdf_upload_with_supported_contradicted_and_unsupported(client):
+    custom_pdf = _make_custom_pdf(
+        [
+            (
+                "Aurora Robotics Annual Reliability Memo.\n"
+                "Total autonomous warehouse deliveries reached 14,500 units in 2026 across twelve hubs.\n"
+                "Average battery replacement cost declined to $8.4 million during the fiscal year.",
+                [
+                    ["Metric", "2026 Actual", "Target"],
+                    ["Battery Spend", "$8.4 million", "$9.0 million"],
+                    ["Fleet Uptime", "99.4%", "99.0%"],
+                ],
+            ),
+            (
+                "Safety compliance audits were completed with zero OSHA recordable incidents in Q4 2026.\n"
+                "Early contract termination incurs a mandatory $500,000 penalty and 90 days written notice.",
+                None,
+            ),
+        ]
+    )
+
+    summary = (
+        "Total autonomous warehouse deliveries reached 14,500 units in 2026 across twelve hubs. "
+        "Average battery replacement cost surged to $19.2 million during the fiscal year. "
+        "Aurora Robotics also acquired an orbital satellite constellation in Antarctica."
+    )
+
+    resp = client.post(
+        "/api/audit",
+        files={"file": ("aurora_memo.pdf", custom_pdf, "application/pdf")},
+        data={"summary_text": summary},
+    )
+    assert resp.status_code == 200
+    parsed = AuditResponse.model_validate(resp.json())
+
+    assert parsed.page_count == 2
+    assert parsed.counts.supported >= 1
+    assert parsed.counts.contradicted >= 1
+    assert parsed.counts.unsupported >= 1
+    assert parsed.trust_score == compute_trust_score(parsed.counts)
+
+    # Verify highlighted PNG renders cleanly for an uploaded PDF claim
+    grounded = next(c for c in parsed.claims if c.citation_verified and c.highlight_image_url)
+    png_resp = client.get(grounded.highlight_image_url)
+    assert png_resp.status_code == 200
+    assert png_resp.headers["content-type"] == "image/png"
+    assert png_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+    # Generic uploaded PDF must also detect the omitted $500,000 termination penalty!
+    assert len(parsed.omissions) >= 1
+    assert any("500,000" in o.evidence_quote for o in parsed.omissions)
+    om_png = client.get(parsed.omissions[0].highlight_image_url)
+    assert om_png.status_code == 200
+    assert om_png.content.startswith(b"\x89PNG\r\n\x1a\n")
+    assert om_png.headers.get("x-highlight-applied") == "true"
+
+
+def test_audit_auto_generate_summary_mode(client):
+    resp = client.post(
+        "/api/audit",
+        data={"sample_id": "earnings_q3", "auto_generate_summary": "true"},
+    )
+    assert resp.status_code == 200
+    parsed = AuditResponse.model_validate(resp.json())
+    assert parsed.generated_summary is True
+    assert parsed.summary_text and len(parsed.summary_text) > 50
+    assert len(parsed.claims) >= 3
+    assert parsed.trust_score == compute_trust_score(parsed.counts)
+
+
+# ---------------------------------------------------------------------------
+# Validation & Error Handling (400 / 404 / 413 / 502 / 503)
+# ---------------------------------------------------------------------------
+
+
+def test_audit_error_handling_for_invalid_oversized_and_too_many_pages(client):
+    # Neither file nor sample_id -> 400
+    r_missing = client.post("/api/audit", data={"summary_text": "Some claim."})
+    assert r_missing.status_code == 400
+
+    # Unknown sample_id -> 404
+    r_unknown = client.post("/api/audit", data={"sample_id": "does_not_exist"})
+    assert r_unknown.status_code == 404
+
+    # Invalid file extension -> 400
+    r_ext = client.post(
+        "/api/audit",
+        files={"file": ("notes.txt", b"hello world", "text/plain")},
+        data={"summary_text": "Hello."},
+    )
+    assert r_ext.status_code == 400
+
+    # Invalid PDF magic bytes with .pdf extension -> 400
+    r_corrupt = client.post(
+        "/api/audit",
+        files={"file": ("fake.pdf", b"not actually a pdf", "application/pdf")},
+        data={"summary_text": "Hello."},
+    )
+    assert r_corrupt.status_code == 400
+
+    # Missing summary_text with auto_generate_summary=false on upload -> 400
+    _, lease_bytes = load_sample_pack("student_lease")
+    r_nosum = client.post(
+        "/api/audit",
+        files={"file": ("lease.pdf", lease_bytes, "application/pdf")},
+    )
+    assert r_nosum.status_code == 400
+
+    # Oversized payload (> 10 MB) -> 413
+    oversized = b"%PDF-1.4\n" + (b"0" * (10 * 1024 * 1024 + 512))
+    r_big = client.post(
+        "/api/audit",
+        files={"file": ("huge.pdf", oversized, "application/pdf")},
+        data={"summary_text": "Check limit."},
+    )
+    assert r_big.status_code == 413
+    assert "10 MB" in r_big.json()["detail"]
+
+    # Too many pages (31 > MAX_PAGES=30) -> 400
+    many_pages_pdf = _make_custom_pdf([(f"Synthetic page {i + 1}", None) for i in range(31)])
+    r_pages = client.post(
+        "/api/audit",
+        files={"file": ("31pages.pdf", many_pages_pdf, "application/pdf")},
+        data={"summary_text": "Synthetic page 1."},
+    )
+    assert r_pages.status_code == 400
+    assert "30 pages" in r_pages.json()["detail"]
+
+
+def test_page_endpoint_error_cases(client):
+    # Unknown audit_id -> 404
+    assert client.get("/api/audit/nonexistent-uuid/page/1").status_code == 404
+
+    # Create valid audit, then test bad page_num (400) & bad claim_id (404)
+    audit = client.post("/api/audit", data={"sample_id": "student_lease"}).json()
+    aid = audit["audit_id"]
+    assert client.get(f"/api/audit/{aid}/page/99").status_code == 400
+    assert client.get(f"/api/audit/{aid}/page/1?claim_id=invalid_claim").status_code == 404
+    assert client.get(f"/api/audit/{aid}/page/1?omission_id=invalid_omission").status_code == 404
+
+    # Page render without claim_id still succeeds as clean PNG
+    clean_png = client.get(f"/api/audit/{aid}/page/1")
+    assert clean_png.status_code == 200
+    assert clean_png.content.startswith(b"\x89PNG\r\n\x1a\n")
+    assert clean_png.headers.get("x-highlight-applied") == "false"
+
+
+# ---------------------------------------------------------------------------
+# Table-Safe Retriever (<=5 full doc vs. >5 BM25 top-3)
+# ---------------------------------------------------------------------------
+
+
+def test_retriever_full_doc_under_5_pages_and_bm25_over_5_pages():
+    # <= 5 pages: full document context with intact Markdown table
+    _, earnings_bytes = load_sample_pack("earnings_q3")
+    earnings_doc = extract_pdf(earnings_bytes)
+    short_retriever = DocumentRetriever(earnings_doc, full_doc_page_limit=5)
+    assert short_retriever.uses_bm25 is False
+    ctx, pages = short_retriever.format_context_for_claim("Non-GAAP gross margin 64.2%")
+    assert pages == [1, 2, 3]
+    assert "| Financial Metric | Q3 2026 | Q3 2025 | YoY Change |" in ctx
+    assert "| Non-GAAP Gross Margin | 64.2% | 62.8% | +140 bps |" in ctx
+
+    # > 5 pages (8-page PDF): BM25 retrieves top 3 pages including page 7 with intact table
+    eight_page_pdf = _make_custom_pdf(
+        [
+            ("Page 1: General corporate introduction and governance charter.", None),
+            ("Page 2: Human resources benefits and vacation accrual overview.", None),
+            ("Page 3: Office facilities and sustainability recycling targets.", None),
+            ("Page 4: Marketing brand typography and press release templates.", None),
+            ("Page 5: Customer support escalation tiers and SLA response times.", None),
+            ("Page 6: Vendor onboarding and procurement invoice procedures.", None),
+            (
+                "Page 7: Quantum Cryogenics Lab quarterly thermal efficiency report.",
+                [
+                    ["Cryostat Model", "Thermal Loss", "Operating Temp"],
+                    ["Helios-9", "0.42 W", "4.2 K"],
+                    ["CryoCore-X", "0.19 W", "1.8 K"],
+                ],
+            ),
+            ("Page 8: Appendix glossary and legal disclaimers.", None),
+        ]
+    )
+    long_doc = extract_pdf(eight_page_pdf)
+    long_retriever = DocumentRetriever(long_doc, full_doc_page_limit=5)
+    assert long_retriever.uses_bm25 is True
+    ctx_long, selected_pages = long_retriever.format_context_for_claim(
+        "CryoCore-X achieved thermal loss of 0.19 W at 1.8 K.", top_k=3
+    )
+    assert len(selected_pages) == 3
+    assert 7 in selected_pages
+    assert "| Cryostat Model | Thermal Loss | Operating Temp |" in ctx_long
+    assert "| CryoCore-X | 0.19 W | 1.8 K |" in ctx_long
+
+
+# ---------------------------------------------------------------------------
+# LLM Client Resilience: JSON Mode, 1 Automatic Retry, Semaphore, Missing Key
+# ---------------------------------------------------------------------------
+
+
+class _FakeCompletions:
+    def __init__(self, responses: list[str]) -> None:
+        self._responses = list(responses)
+        self.calls: list[dict[str, Any]] = []
+
+    async def create(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        content = self._responses.pop(0)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=content))]
+        )
+
+
+def test_llm_client_json_retry_and_failure_surfacing():
+    # First response is malformed JSON; retry returns valid JSON -> succeeds!
+    fake_completions = _FakeCompletions(
+        [
+            "{not valid json!!!",
+            json.dumps(
+                {
+                    "claims": [
+                        {
+                            "id": "c1",
+                            "claim_text": "Revenue was $4.2 billion.",
+                            "claim_type": "numeric",
+                            "claimed_value": "$4.2 billion",
+                        }
+                    ]
+                }
+            ),
+        ]
+    )
+    fake_openai = SimpleNamespace(chat=SimpleNamespace(completions=fake_completions))
+    llm = LLMClient(api_key="test-key", model="gpt-4o-mini", mock_llm=False, openai_client=fake_openai)
+
+    claims = asyncio.run(llm.decompose_claims("Revenue was $4.2 billion."))
+    assert len(claims) == 1
+    assert claims[0].claim_text == "Revenue was $4.2 billion."
+    assert len(fake_completions.calls) == 2
+    assert fake_completions.calls[0]["response_format"] == {"type": "json_object"}
+
+    # Two consecutive invalid JSON responses -> raises LLMClientError (never silently swallowed)
+    broken_completions = _FakeCompletions(["{broken 1", "{broken 2"])
+    broken_openai = SimpleNamespace(chat=SimpleNamespace(completions=broken_completions))
+    broken_llm = LLMClient(api_key="test-key", model="gpt-4o-mini", mock_llm=False, openai_client=broken_openai)
+
+    with pytest.raises(LLMClientError, match="invalid structured JSON"):
+        asyncio.run(broken_llm.decompose_claims("Revenue was $4.2 billion."))
+
+    # Missing API key when MOCK_LLM=false -> raises LLMConfigurationError
+    unconfigured = LLMClient(api_key="", model="gpt-4o-mini", mock_llm=False)
+    with pytest.raises(LLMConfigurationError, match="LLM_API_KEY"):
+        asyncio.run(unconfigured.decompose_claims("Revenue was $4.2 billion."))
+
+
+def test_llm_client_verify_claims_respects_semaphore_concurrency_limit():
+    _, earnings_bytes = load_sample_pack("earnings_q3")
+    doc = extract_pdf(earnings_bytes)
+    retriever = DocumentRetriever(doc)
+
+    active = 0
+    peak = 0
+
+    class _ConcurrentCompletions:
+        async def create(self, **kwargs: Any) -> Any:
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            await asyncio.sleep(0.02)
+            active -= 1
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=json.dumps(
+                                {
+                                    "verdict": "SUPPORTED",
+                                    "claimed_value": "$4.2B",
+                                    "source_value": "$4.2 billion",
+                                    "page_number": 1,
+                                    "evidence_quote": "Total Q3 revenue reached $4.2 billion, representing 18% year-over-year growth",
+                                    "explanation": "Matched.",
+                                }
+                            )
+                        )
+                    )
+                ]
+            )
+
+    fake_openai = SimpleNamespace(chat=SimpleNamespace(completions=_ConcurrentCompletions()))
+    llm = LLMClient(
+        api_key="test-key",
+        model="gpt-4o-mini",
+        mock_llm=False,
+        max_concurrency=5,
+        openai_client=fake_openai,
+    )
+    claims = [
+        RawDecomposedClaim(id=f"c{i}", claim_text=f"Claim {i}: revenue reached $4.2B.")
+        for i in range(1, 11)
+    ]
+    results = asyncio.run(llm.verify_claims(claims, doc, retriever))
+    assert len(results) == 10
+    assert 2 <= peak <= 5
+
+
+def test_llm_client_missing_key_returns_503_from_api(client, monkeypatch):
+    monkeypatch.setattr(settings, "mock_llm", False)
+    monkeypatch.setattr(settings, "llm_api_key", "")
+    resp = client.post("/api/audit", data={"sample_id": "earnings_q3"})
+    assert resp.status_code == 503
+    assert "LLM_API_KEY" in resp.json()["detail"]
+
+
+def test_lru_cache_bounds_and_eviction():
+    cache = AuditCache(max_size=2, ttl_seconds=60)
+
+    def _dummy_resp(aid: str) -> AuditResponse:
+        return AuditResponse(
+            audit_id=aid,
+            document_title="Doc",
+            page_count=1,
+            trust_score=100,
+            counts=ClaimCounts(),
+            claims=[],
+        )
+
+    cache.put("a1", b"%PDF-", _dummy_resp("a1"))
+    cache.put("a2", b"%PDF-", _dummy_resp("a2"))
+    # Touch a1 so a2 becomes LRU
+    assert cache.get("a1") is not None
+    cache.put("a3", b"%PDF-", _dummy_resp("a3"))
+
+    assert len(cache) == 2
+    assert cache.get("a2") is None
+    assert cache.get("a1") is not None
+    assert cache.get("a3") is not None
+
+
+def test_frontend_static_mount_serves_spa_without_shadowing_api(client):
+    from backend.app.main import FRONTEND_INDEX_FILE
+
+    if not FRONTEND_INDEX_FILE.is_file():
+        pytest.skip("frontend/dist not built yet")
+
+    root_resp = client.get("/")
+    assert root_resp.status_code == 200
+    assert "text/html" in root_resp.headers["content-type"]
+    assert "ClaimAudit" in root_resp.text
+
+    # Unknown /api/* paths must still return JSON 404, never fall back to index.html
+    missing_api = client.get("/api/nonexistent-route")
+    assert missing_api.status_code == 404
+    assert "application/json" in missing_api.headers["content-type"]
+
+
+# ---------------------------------------------------------------------------
+# SSE Streaming, Safe Rewrite, and BYOK Security Tests
+# ---------------------------------------------------------------------------
+
+
+def test_sse_stream_audit_emits_stages_claims_omissions_and_complete(client):
+    resp = client.post("/api/audit/stream", data={"sample_id": "student_lease"})
+    assert resp.status_code == 200
+    assert "text/event-stream" in resp.headers["content-type"]
+
+    events: list[tuple[str, dict[str, Any]]] = []
+    for raw_block in resp.text.strip().split("\n\n"):
+        if not raw_block.strip():
+            continue
+        ev_name = "message"
+        data_str = ""
+        for line in raw_block.splitlines():
+            if line.startswith("event:"):
+                ev_name = line.split(":", 1)[1].strip()
+            elif line.startswith("data:"):
+                data_str = line.split(":", 1)[1].strip()
+        if data_str:
+            events.append((ev_name, json.loads(data_str)))
+
+    names = [e[0] for e in events]
+    assert "stage" in names
+    assert "claim" in names
+    assert "omissions" in names
+    assert names[-1] == "complete"
+
+    final_audit = AuditResponse.model_validate(events[-1][1])
+    assert final_audit.page_count == 2
+    assert len(final_audit.claims) >= 5
+    assert len(final_audit.omissions) >= 2
+    assert final_audit.trust_score == compute_trust_score(final_audit.counts)
+
+    # Cached session from SSE stream must support PNG highlight rendering immediately
+    first_omission = final_audit.omissions[0]
+    png_resp = client.get(first_omission.highlight_image_url)
+    assert png_resp.status_code == 200
+    assert png_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_safe_rewrite_endpoint_fixes_contradictions_removes_unsupported_and_adds_omissions(client):
+    audit_resp = client.post("/api/audit", data={"sample_id": "earnings_q3"})
+    assert audit_resp.status_code == 200
+    audit_id = audit_resp.json()["audit_id"]
+
+    rewrite_resp = client.post(f"/api/audit/{audit_id}/rewrite")
+    assert rewrite_resp.status_code == 200
+    data = rewrite_resp.json()
+    assert data["audit_id"] == audit_id
+    assert data["contradictions_fixed"] >= 2
+    assert data["unsupported_removed"] >= 1
+    assert data["omissions_added"] >= 2
+    assert len(data["changes_applied"]) >= 5
+    assert "18%" in data["corrected_summary"]
+    assert "64.2%" in data["corrected_summary"]
+    assert "$20.5 billion" not in data["corrected_summary"]
+    assert "$1.1 billion" in data["corrected_summary"]
+
+    # Unknown audit_id -> 404
+    assert client.post("/api/audit/nonexistent-id/rewrite").status_code == 404
+
+
+def test_byok_headers_override_mock_mode_and_block_unsafe_base_urls(client):
+    from backend.app.main import get_llm_client
+
+    # Unsafe metadata IP base URL must be rejected with HTTP 400
+    bad_meta = client.post(
+        "/api/audit",
+        data={"sample_id": "earnings_q3"},
+        headers={
+            "X-LLM-API-Key": "sk-test-byok",
+            "X-LLM-Base-Url": "https://169.254.169.254/latest/meta-data",
+        },
+    )
+    assert bad_meta.status_code == 400
+
+    # Unsafe non-HTTPS remote URL must be rejected with HTTP 400
+    bad_scheme = client.post(
+        "/api/audit",
+        data={"sample_id": "earnings_q3"},
+        headers={
+            "X-LLM-API-Key": "sk-test-byok",
+            "X-LLM-Base-Url": "http://example.com/v1",
+        },
+    )
+    assert bad_scheme.status_code == 400
+
+    # Valid BYOK headers construct a real non-mock LLMClient without mutating global settings
+    resolved = get_llm_client(
+        x_llm_api_key="sk-byok-demo-key",
+        x_llm_base_url="https://api.groq.com/openai/v1",
+        x_llm_model="llama-3.3-70b-versatile",
+    )
+    assert resolved.mock_llm is False
+    assert resolved.api_key == "sk-byok-demo-key"
+    assert resolved.base_url == "https://api.groq.com/openai/v1"
+    assert resolved.model == "llama-3.3-70b-versatile"
+    assert settings.mock_llm is True  # Global server mode untouched
+
+    # Health endpoint reports BYOK & OCR capability cleanly without leaking keys
+    health = client.get("/api/health").json()
+    assert health["byok_supported"] is True
+    assert "ocr_available" in health

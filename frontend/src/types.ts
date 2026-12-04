@@ -1,0 +1,147 @@
+export type Verdict =
+  | "SUPPORTED"
+  | "PARTIAL"
+  | "CONTRADICTED"
+  | "UNSUPPORTED"
+  | "OPINION";
+
+export type ClaimType =
+  | "numeric"
+  | "factual"
+  | "causal"
+  | "policy"
+  | "date"
+  | "opinion";
+
+export type VerdictFilter = "ALL" | Verdict | "OMISSIONS";
+
+export type OmissionCategory =
+  | "fee_penalty"
+  | "termination_lockin"
+  | "legal_restriction"
+  | "financial_risk"
+  | "methodology_limitation"
+  | "material_term";
+
+export type OmissionSeverity = "HIGH" | "MEDIUM";
+
+export interface VerifiedOmission {
+  id: string;
+  title: string;
+  category: OmissionCategory;
+  severity: OmissionSeverity;
+  omitted_detail: string;
+  key_value: string | null;
+  page_number: number;
+  evidence_quote: string;
+  citation_verified: boolean;
+  reanchored_from_page: number | null;
+  match_confidence: number;
+  why_it_matters: string;
+  highlight_image_url: string;
+  source_snippet: string | null;
+}
+
+export interface NumericDiff {
+  has_numeric: boolean;
+  claimed_numbers: string[];
+  source_numbers: string[];
+  claimed_value: string | null;
+  source_value: string | null;
+  discrepancy_detected: boolean;
+  summary: string | null;
+}
+
+export interface AuditedClaim {
+  id: string;
+  claim_text: string;
+  claim_type: ClaimType;
+  verdict: Verdict;
+  claimed_value: string | null;
+  source_value: string | null;
+  page_number: number | null;
+  evidence_quote: string | null;
+  citation_verified: boolean;
+  unverified_citation: boolean;
+  reanchored_from_page: number | null;
+  match_confidence: number;
+  explanation: string;
+  highlight_image_url: string | null;
+  source_snippet: string | null;
+  numeric_diff: NumericDiff | null;
+}
+
+export interface ClaimCounts {
+  supported: number;
+  partial: number;
+  contradicted: number;
+  unsupported: number;
+  opinion: number;
+  total_verifiable: number;
+}
+
+export interface AuditResponse {
+  audit_id: string;
+  document_title: string;
+  page_count: number;
+  trust_score: number;
+  formula_note: string;
+  counts: ClaimCounts;
+  claims: AuditedClaim[];
+  omissions: VerifiedOmission[];
+  summary_text: string | null;
+  generated_summary: boolean;
+  model_used: string | null;
+  scanned_pdf_warning: boolean;
+  ocr_used?: boolean;
+}
+
+export interface CorrectedSummaryResponse {
+  audit_id: string;
+  corrected_summary: string;
+  changes_applied: string[];
+  contradictions_fixed: number;
+  unsupported_removed: number;
+  omissions_added: number;
+  verified_claims_used: number;
+  mode: string;
+}
+
+export interface ByokConfig {
+  apiKey: string;
+  baseUrl?: string;
+  model?: string;
+}
+
+export interface SamplePackMetadata {
+  sample_id: string;
+  title: string;
+  category: string;
+  description: string;
+  document_title: string;
+  filename: string;
+  page_count: number;
+  summary_text: string;
+  highlights_preview: string[];
+}
+
+export interface HealthResponse {
+  status: string;
+  model: string;
+  mock_llm: boolean;
+  ocr_available?: boolean;
+  byok_supported?: boolean;
+  limits: {
+    max_file_mb: number;
+    max_pages: number;
+    max_claims: number;
+  };
+}
+
+export interface RunAuditParams {
+  file?: File | null;
+  sampleId?: string | null;
+  summaryText?: string;
+  autoGenerateSummary?: boolean;
+  byok?: ByokConfig | null;
+}
