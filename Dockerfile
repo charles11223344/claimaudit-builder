@@ -27,6 +27,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+# Install Tesseract OCR for scanned PDF fallback
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-eng && \
+    rm -rf /var/lib/apt/lists/*
+
 # Install Python backend dependencies
 COPY backend/requirements.txt ./backend/requirements.txt
 RUN pip install --upgrade pip && \

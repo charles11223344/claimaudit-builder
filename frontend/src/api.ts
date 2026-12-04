@@ -1,11 +1,16 @@
 import type {
+  AuditedClaim,
   AuditResponse,
+  ByokConfig,
+  CorrectedSummaryResponse,
   HealthResponse,
   RunAuditParams,
   SamplePackMetadata,
+  VerifiedOmission,
 } from "./types";
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, "") ?? "";
+const API_BASE =
+  (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, "") ?? "";
 
 export class ApiError extends Error {
   status: number;
@@ -17,6 +22,34 @@ export class ApiError extends Error {
     this.status = status;
     this.detail = detail;
   }
+}
+
+function buildByokHeaders(byok?: ByokConfig | null): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (byok?.apiKey && byok.apiKey.trim()) {
+    headers["X-LLM-API-Key"] = byok.apiKey.trim();
+    if (byok.baseUrl && byok.baseUrl.trim()) {
+      headers["X-LLM-Base-Url"] = byok.baseUrl.trim();
+    }
+    if (byok.model && byok.model.trim()) {
+      headers["X-LLM-Model"] = byok.model.trim();
+    }
+  }
+  return headers;
+}
+
+function buildAuditFormData(params: RunAuditParams): FormData {
+  const form = new FormData();
+  if (params.file) form.append("file", params.file);
+  if (params.sampleId) form.append("sample_id", params.sampleId);
+  if (params.summaryText && params.summaryText.trim()) {
+    form.append("summary_text", params.summaryText.trim());
+  }
+  form.append(
+    "auto_generate_summary",
+    params.autoGenerateSummary ? "true" : "false"
+  );
+  return form;
 }
 
 async function parseErrorResponse(res: Response): Promise<ApiError> {
@@ -41,45 +74,137 @@ async function parseErrorResponse(res: Response): Promise<ApiError> {
 
 export async function fetchHealth(): Promise<HealthResponse> {
   const res = await fetch(`${API_BASE}/api/health`);
-  if (!res.ok) {
-    throw await parseErrorResponse(res);
-  }
+  if (!res.ok) throw await parseErrorResponse(res);
   return (await res.json()) as HealthResponse;
 }
 
 export async function fetchSamples(): Promise<SamplePackMetadata[]> {
   const res = await fetch(`${API_BASE}/api/samples`);
-  if (!res.ok) {
-    throw await parseErrorResponse(res);
-  }
+  if (!res.ok) throw await parseErrorResponse(res);
   const data = (await res.json()) as { samples: SamplePackMetadata[] };
   return data.samples;
 }
 
 export async function runAudit(params: RunAuditParams): Promise<AuditResponse> {
-  const form = new FormData();
-  if (params.file) {
-    form.append("file", params.file);
-  }
-  if (params.sampleId) {
-    form.append("sample_id", params.sampleId);
-  }
-  if (params.summaryText && params.summaryText.trim()) {
-    form.append("summary_text", params.summaryText.trim());
-  }
-  form.append(
-    "auto_generate_summary",
-    params.autoGenerateSummary ? "true" : "false"
-  );
-
   const res = await fetch(`${API_BASE}/api/audit`, {
     method: "POST",
-    body: form,
+    headers: buildByokHeaders(params.byok),
+    body: buildAuditFormData(params),
   });
-  if (!res.ok) {
-    throw await parseErrorResponse(res);
-  }
+  if (!res.ok) throw await parseErrorResponse(res);
   return (await res.json()) as AuditResponse;
+}
+
+export interface StreamAuditCallbacks {
+  onProgress?: (percent: number, message: string) => void;
+  onClaim?: (claim: AuditedClaim, completed: number, total: number) => void;
+  onOmissions?: (omissions: VerifiedOmission[]) => void;
+}
+
+export async function runAuditStream(
+  params: RunAuditParams,
+  callbacks: StreamAuditCallbacks = {}
+): Promise<AuditResponse> {
+  const res = await fetch(`${API_BASE}/api/audit/stream`, {
+    method: "POST",
+    headers: buildByokHeaders(params.byok),
+    body: buildAuditFormData(params),
+  });
+  if (!res.ok) throw await parseErrorResponse(res);
+  if (!res.body) {
+    // Fallback if browser doesn't expose ReadableStream
+    return runAudit(params);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let finalAudit: AuditResponse | null = null;
+
+  const processBlock = (block: string) => {
+    const lines = block.split(/\r?\n/);
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+    if (dataLines.length === 0) return;
+
+    const payload = JSON.parse(dataLines.join("\n")) as Record<string, unknown>;
+    if (eventName === "stage") {
+      callbacks.onProgress?.(
+        Number(payload.percent ?? 0),
+        String(payload.message ?? "Processing…")
+      );
+    } else if (eventName === "claim") {
+      callbacks.onProgress?.(
+        Number(payload.percent ?? 0),
+        String(payload.message ?? "Verifying claims…")
+      );
+      if (payload.claim) {
+        callbacks.onClaim?.(
+          payload.claim as AuditedClaim,
+          Number(payload.completed ?? 0),
+          Number(payload.total ?? 0)
+        );
+      }
+    } else if (eventName === "omissions") {
+      callbacks.onProgress?.(
+        Number(payload.percent ?? 95),
+        String(payload.message ?? "Checking omitted risks…")
+      );
+      if (Array.isArray(payload.omissions)) {
+        callbacks.onOmissions?.(payload.omissions as VerifiedOmission[]);
+      }
+    } else if (eventName === "complete") {
+      callbacks.onProgress?.(100, "Audit complete");
+      finalAudit = payload as unknown as AuditResponse;
+    } else if (eventName === "error") {
+      throw new ApiError(
+        Number(payload.status ?? 500),
+        String(payload.detail ?? "Audit stream failed.")
+      );
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const blocks = buffer.split(/\r?\n\r?\n/);
+    buffer = blocks.pop() ?? "";
+    for (const block of blocks) {
+      if (block.trim()) processBlock(block);
+    }
+  }
+
+  if (buffer.trim()) {
+    processBlock(buffer);
+  }
+
+  if (!finalAudit) {
+    throw new ApiError(502, "Audit stream ended unexpectedly before completion.");
+  }
+  return finalAudit;
+}
+
+export async function requestCorrectedSummary(
+  auditId: string,
+  byok?: ByokConfig | null
+): Promise<CorrectedSummaryResponse> {
+  const res = await fetch(
+    `${API_BASE}/api/audit/${encodeURIComponent(auditId)}/rewrite`,
+    {
+      method: "POST",
+      headers: buildByokHeaders(byok),
+    }
+  );
+  if (!res.ok) throw await parseErrorResponse(res);
+  return (await res.json()) as CorrectedSummaryResponse;
 }
 
 export interface PageImagePayload {
@@ -107,18 +232,13 @@ export async function fetchPageImage(
     : "";
   const url = `${API_BASE}/api/audit/${encodeURIComponent(auditId)}/page/${pageNum}${query}`;
   const res = await fetch(url, { signal });
-  if (!res.ok) {
-    throw await parseErrorResponse(res);
-  }
+  if (!res.ok) throw await parseErrorResponse(res);
   const blob = await res.blob();
   const objectUrl = URL.createObjectURL(blob);
-  const highlightApplied = res.headers.get("X-Highlight-Applied") === "true";
-  const highlightMethod = res.headers.get("X-Highlight-Method") ?? "none";
-  const highlightRects = Number(res.headers.get("X-Highlight-Rects") ?? "0") || 0;
   return {
     objectUrl,
-    highlightApplied,
-    highlightMethod,
-    highlightRects,
+    highlightApplied: res.headers.get("X-Highlight-Applied") === "true",
+    highlightMethod: res.headers.get("X-Highlight-Method") ?? "none",
+    highlightRects: Number(res.headers.get("X-Highlight-Rects") ?? "0") || 0,
   };
 }

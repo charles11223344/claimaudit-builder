@@ -551,3 +551,111 @@ def test_frontend_static_mount_serves_spa_without_shadowing_api(client):
     missing_api = client.get("/api/nonexistent-route")
     assert missing_api.status_code == 404
     assert "application/json" in missing_api.headers["content-type"]
+
+
+# ---------------------------------------------------------------------------
+# SSE Streaming, Safe Rewrite, and BYOK Security Tests
+# ---------------------------------------------------------------------------
+
+
+def test_sse_stream_audit_emits_stages_claims_omissions_and_complete(client):
+    resp = client.post("/api/audit/stream", data={"sample_id": "student_lease"})
+    assert resp.status_code == 200
+    assert "text/event-stream" in resp.headers["content-type"]
+
+    events: list[tuple[str, dict[str, Any]]] = []
+    for raw_block in resp.text.strip().split("\n\n"):
+        if not raw_block.strip():
+            continue
+        ev_name = "message"
+        data_str = ""
+        for line in raw_block.splitlines():
+            if line.startswith("event:"):
+                ev_name = line.split(":", 1)[1].strip()
+            elif line.startswith("data:"):
+                data_str = line.split(":", 1)[1].strip()
+        if data_str:
+            events.append((ev_name, json.loads(data_str)))
+
+    names = [e[0] for e in events]
+    assert "stage" in names
+    assert "claim" in names
+    assert "omissions" in names
+    assert names[-1] == "complete"
+
+    final_audit = AuditResponse.model_validate(events[-1][1])
+    assert final_audit.page_count == 2
+    assert len(final_audit.claims) >= 5
+    assert len(final_audit.omissions) >= 2
+    assert final_audit.trust_score == compute_trust_score(final_audit.counts)
+
+    # Cached session from SSE stream must support PNG highlight rendering immediately
+    first_omission = final_audit.omissions[0]
+    png_resp = client.get(first_omission.highlight_image_url)
+    assert png_resp.status_code == 200
+    assert png_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+
+def test_safe_rewrite_endpoint_fixes_contradictions_removes_unsupported_and_adds_omissions(client):
+    audit_resp = client.post("/api/audit", data={"sample_id": "earnings_q3"})
+    assert audit_resp.status_code == 200
+    audit_id = audit_resp.json()["audit_id"]
+
+    rewrite_resp = client.post(f"/api/audit/{audit_id}/rewrite")
+    assert rewrite_resp.status_code == 200
+    data = rewrite_resp.json()
+    assert data["audit_id"] == audit_id
+    assert data["contradictions_fixed"] >= 2
+    assert data["unsupported_removed"] >= 1
+    assert data["omissions_added"] >= 2
+    assert len(data["changes_applied"]) >= 5
+    assert "18%" in data["corrected_summary"]
+    assert "64.2%" in data["corrected_summary"]
+    assert "$20.5 billion" not in data["corrected_summary"]
+    assert "$1.1 billion" in data["corrected_summary"]
+
+    # Unknown audit_id -> 404
+    assert client.post("/api/audit/nonexistent-id/rewrite").status_code == 404
+
+
+def test_byok_headers_override_mock_mode_and_block_unsafe_base_urls(client):
+    from backend.app.main import get_llm_client
+
+    # Unsafe metadata IP base URL must be rejected with HTTP 400
+    bad_meta = client.post(
+        "/api/audit",
+        data={"sample_id": "earnings_q3"},
+        headers={
+            "X-LLM-API-Key": "sk-test-byok",
+            "X-LLM-Base-Url": "https://169.254.169.254/latest/meta-data",
+        },
+    )
+    assert bad_meta.status_code == 400
+
+    # Unsafe non-HTTPS remote URL must be rejected with HTTP 400
+    bad_scheme = client.post(
+        "/api/audit",
+        data={"sample_id": "earnings_q3"},
+        headers={
+            "X-LLM-API-Key": "sk-test-byok",
+            "X-LLM-Base-Url": "http://example.com/v1",
+        },
+    )
+    assert bad_scheme.status_code == 400
+
+    # Valid BYOK headers construct a real non-mock LLMClient without mutating global settings
+    resolved = get_llm_client(
+        x_llm_api_key="sk-byok-demo-key",
+        x_llm_base_url="https://api.groq.com/openai/v1",
+        x_llm_model="llama-3.3-70b-versatile",
+    )
+    assert resolved.mock_llm is False
+    assert resolved.api_key == "sk-byok-demo-key"
+    assert resolved.base_url == "https://api.groq.com/openai/v1"
+    assert resolved.model == "llama-3.3-70b-versatile"
+    assert settings.mock_llm is True  # Global server mode untouched
+
+    # Health endpoint reports BYOK & OCR capability cleanly without leaking keys
+    health = client.get("/api/health").json()
+    assert health["byok_supported"] is True
+    assert "ocr_available" in health

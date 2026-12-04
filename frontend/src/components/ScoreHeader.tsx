@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { AlertTriangle, HelpCircle } from "lucide-react";
+import { AlertTriangle, HelpCircle, Sparkles } from "lucide-react";
 import type { AuditResponse, VerdictFilter } from "../types";
 
 interface ScoreHeaderProps {
   audit: AuditResponse;
   activeFilter: VerdictFilter;
   onFilterChange: (filter: VerdictFilter) => void;
+  onOpenRewrite: () => void;
 }
 
 function getScoreColor(score: number): string {
@@ -18,9 +19,16 @@ export function ScoreHeader({
   audit,
   activeFilter,
   onFilterChange,
+  onOpenRewrite,
 }: ScoreHeaderProps) {
   const [showFormula, setShowFormula] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
+
+  const hasFixableIssues =
+    audit.counts.contradicted > 0 ||
+    audit.counts.partial > 0 ||
+    audit.counts.unsupported > 0 ||
+    (audit.omissions?.length ?? 0) > 0;
 
   const strokeColor = getScoreColor(audit.trust_score);
   const radius = 22;
@@ -130,6 +138,12 @@ export function ScoreHeader({
               <span>Trust Score {audit.trust_score}/100</span>
               <span>·</span>
               <span>{audit.page_count} pages</span>
+              {audit.ocr_used && (
+                <>
+                  <span>·</span>
+                  <span className="text-emerald-700 font-medium">OCR extracted</span>
+                </>
+              )}
               {audit.summary_text && (
                 <>
                   <span>·</span>
@@ -139,6 +153,19 @@ export function ScoreHeader({
                     className="text-slate-600 underline decoration-slate-300 underline-offset-2 hover:text-slate-900 cursor-pointer"
                   >
                     {showSummary ? "Hide summary" : "View summary"}
+                  </button>
+                </>
+              )}
+              {hasFixableIssues && (
+                <>
+                  <span>·</span>
+                  <button
+                    type="button"
+                    onClick={onOpenRewrite}
+                    className="inline-flex items-center gap-1 font-medium text-emerald-700 hover:text-emerald-900 cursor-pointer"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    <span>Fix summary</span>
                   </button>
                 </>
               )}

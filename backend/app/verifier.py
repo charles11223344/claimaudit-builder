@@ -948,4 +948,5 @@ def build_audit_response(
         generated_summary=generated_summary,
         model_used=model_used,
         scanned_pdf_warning=document.is_scanned_warning,
+        ocr_used=document.ocr_used,
     )

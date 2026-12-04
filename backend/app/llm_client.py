@@ -18,7 +18,9 @@ from openai import AsyncOpenAI
 from .config import settings
 from .retriever import DocumentRetriever
 from .schemas import (
+    AuditResponse,
     ClaimType,
+    CorrectedSummaryResponse,
     ExtractedDocument,
     OmissionCategory,
     OmissionSeverity,
@@ -122,6 +124,22 @@ Return ONLY valid JSON matching this exact schema:
       "why_it_matters": "Tenants exiting early face a steep $2,700 penalty not disclosed anywhere in the summary."
     }
   ]
+}"""
+
+
+_REWRITE_SYSTEM_PROMPT = """You are ClaimAudit's precision editor.
+Rewrite the summary so that EVERY statement is strictly faithful to the verified source evidence.
+
+Strict Rules:
+1. Keep verified SUPPORTED facts accurate and concise.
+2. Fix EVERY CONTRADICTED or PARTIAL claim using ONLY the verified source_value and verified evidence_quote.
+3. COMPLETELY REMOVE all UNSUPPORTED claims (never repeat fabricated figures or unverified events).
+4. Omit subjective OPINION hype unless needed for neutral framing.
+5. Explicitly disclose all verified OMITTED material risks/penalties/limitations in clear, concise prose.
+6. Return ONLY valid JSON matching:
+{
+  "corrected_summary": "A crisp, publication-ready corrected summary paragraph (5-8 sentences).",
+  "changes_applied": ["Short bullet describing each fix, removal, or added disclosure"]
 }"""
 
 
@@ -328,6 +346,84 @@ class LLMClient:
 
         return await self._call_json_with_retry(_DECOMPOSE_SYSTEM_PROMPT, user_prompt, _parse)
 
+    async def verify_single_claim(
+        self,
+        claim: RawDecomposedClaim,
+        document: ExtractedDocument,
+        retriever: DocumentRetriever,
+        semaphore: Optional[asyncio.Semaphore] = None,
+    ) -> RawLLMVerification:
+        """Verify one atomic claim (used by both batch verify_claims and SSE streaming)."""
+        if self.mock_llm:
+            return _mock_verify_single_claim(claim, document, retriever)
+
+        if claim.claim_type == ClaimType.OPINION:
+            return RawLLMVerification(
+                id=claim.id,
+                claim_text=claim.claim_text,
+                claim_type=ClaimType.OPINION,
+                verdict=Verdict.OPINION,
+                explanation="Subjective evaluative statement; excluded from Trust Score denominator.",
+            )
+
+        context_text, retrieved_pages = retriever.format_context_for_claim(
+            claim.claim_text, top_k=3
+        )
+        user_prompt = (
+            f"Document Title: {document.title}\n"
+            f"Pages Provided: {retrieved_pages}\n\n"
+            f"Claim ID: {claim.id}\n"
+            f"Claim Type: {claim.claim_type.value}\n"
+            f"Claim Text: {claim.claim_text}\n\n"
+            f"Source Context:\n{context_text}"
+        )
+
+        def _parse(data: dict[str, Any]) -> RawLLMVerification:
+            verdict = _parse_verdict(data.get("verdict"))
+            raw_page = data.get("page_number")
+            page_num: Optional[int] = None
+            if raw_page is not None and str(raw_page).strip() != "":
+                try:
+                    page_num = int(raw_page)
+                except (TypeError, ValueError):
+                    page_num = None
+
+            quote_raw = data.get("evidence_quote")
+            quote = str(quote_raw).strip() if quote_raw is not None else None
+            if quote == "":
+                quote = None
+
+            claimed_raw = data.get("claimed_value")
+            claimed_val = str(claimed_raw).strip() if claimed_raw is not None else claim.claimed_value
+            if claimed_val == "":
+                claimed_val = None
+
+            source_raw = data.get("source_value")
+            source_val = str(source_raw).strip() if source_raw is not None else None
+            if source_val == "":
+                source_val = None
+
+            explanation = str(data.get("explanation") or "").strip()
+            if not explanation:
+                explanation = "Evaluated against source document."
+
+            return RawLLMVerification(
+                id=claim.id,
+                claim_text=claim.claim_text,
+                claim_type=ClaimType.OPINION if verdict == Verdict.OPINION else claim.claim_type,
+                verdict=verdict,
+                claimed_value=claimed_val,
+                source_value=source_val,
+                page_number=page_num,
+                evidence_quote=quote,
+                explanation=explanation,
+            )
+
+        if semaphore is not None:
+            async with semaphore:
+                return await self._call_json_with_retry(_VERIFY_SYSTEM_PROMPT, user_prompt, _parse)
+        return await self._call_json_with_retry(_VERIFY_SYSTEM_PROMPT, user_prompt, _parse)
+
     async def verify_claims(
         self,
         claims: list[RawDecomposedClaim],
@@ -342,74 +438,81 @@ class LLMClient:
             ]
 
         semaphore = asyncio.Semaphore(max(1, self.max_concurrency))
-
-        async def _verify_one(claim: RawDecomposedClaim) -> RawLLMVerification:
-            if claim.claim_type == ClaimType.OPINION:
-                return RawLLMVerification(
-                    id=claim.id,
-                    claim_text=claim.claim_text,
-                    claim_type=ClaimType.OPINION,
-                    verdict=Verdict.OPINION,
-                    explanation="Subjective evaluative statement; excluded from Trust Score denominator.",
+        return list(
+            await asyncio.gather(
+                *(
+                    self.verify_single_claim(claim, document, retriever, semaphore=semaphore)
+                    for claim in claims
                 )
-
-            context_text, retrieved_pages = retriever.format_context_for_claim(
-                claim.claim_text, top_k=3
             )
-            user_prompt = (
-                f"Document Title: {document.title}\n"
-                f"Pages Provided: {retrieved_pages}\n\n"
-                f"Claim ID: {claim.id}\n"
-                f"Claim Type: {claim.claim_type.value}\n"
-                f"Claim Text: {claim.claim_text}\n\n"
-                f"Source Context:\n{context_text}"
+        )
+
+    async def generate_corrected_summary(
+        self,
+        audit: AuditResponse,
+    ) -> CorrectedSummaryResponse:
+        """Generate a verified corrected summary fixing contradictions, removing unsupported claims, and adding omissions."""
+        contradictions = [
+            c for c in audit.claims if c.verdict in (Verdict.CONTRADICTED, Verdict.PARTIAL)
+        ]
+        unsupported = [c for c in audit.claims if c.verdict == Verdict.UNSUPPORTED]
+        supported = [c for c in audit.claims if c.verdict == Verdict.SUPPORTED]
+        omissions = list(audit.omissions or [])
+
+        if self.mock_llm:
+            return _deterministic_corrected_summary(audit)
+
+        payload_lines = [
+            f"Document Title: {audit.document_title}",
+            f"Original Summary: {audit.summary_text or '(none)'}",
+            "",
+            "VERIFIED SUPPORTED CLAIMS (KEEP):",
+        ]
+        for c in supported:
+            payload_lines.append(f"- [{c.id}] {c.claim_text} (Source p.{c.page_number}: {c.evidence_quote})")
+
+        payload_lines.append("\nCONTRADICTED / PARTIAL CLAIMS (MUST FIX USING SOURCE VALUE):")
+        for c in contradictions:
+            payload_lines.append(
+                f"- [{c.id}] Claimed: {c.claim_text} | Claimed Value: {c.claimed_value} | "
+                f"Actual Source Value: {c.source_value} | Source p.{c.page_number}: {c.evidence_quote}"
             )
 
-            def _parse(data: dict[str, Any]) -> RawLLMVerification:
-                verdict = _parse_verdict(data.get("verdict"))
-                raw_page = data.get("page_number")
-                page_num: Optional[int] = None
-                if raw_page is not None and str(raw_page).strip() != "":
-                    try:
-                        page_num = int(raw_page)
-                    except (TypeError, ValueError):
-                        page_num = None
+        payload_lines.append("\nUNSUPPORTED CLAIMS (MUST REMOVE COMPLETELY):")
+        for c in unsupported:
+            payload_lines.append(f"- [{c.id}] {c.claim_text}")
 
-                quote_raw = data.get("evidence_quote")
-                quote = str(quote_raw).strip() if quote_raw is not None else None
-                if quote == "":
-                    quote = None
+        payload_lines.append("\nVERIFIED OMITTED MATERIAL RISKS (MUST DISCLOSE):")
+        for o in omissions:
+            payload_lines.append(
+                f"- [{o.id}] ({o.severity.value}) {o.title}: {o.omitted_detail} "
+                f"(Source p.{o.page_number}: {o.evidence_quote})"
+            )
 
-                claimed_raw = data.get("claimed_value")
-                claimed_val = str(claimed_raw).strip() if claimed_raw is not None else claim.claimed_value
-                if claimed_val == "":
-                    claimed_val = None
+        user_prompt = "\n".join(payload_lines)
 
-                source_raw = data.get("source_value")
-                source_val = str(source_raw).strip() if source_raw is not None else None
-                if source_val == "":
-                    source_val = None
+        def _parse(data: dict[str, Any]) -> CorrectedSummaryResponse:
+            summary = str(data.get("corrected_summary") or "").strip()
+            if len(summary) < 20:
+                raise ValueError("corrected_summary is empty or too short.")
+            raw_changes = data.get("changes_applied")
+            changes = (
+                [str(x).strip() for x in raw_changes if str(x).strip()]
+                if isinstance(raw_changes, list)
+                else []
+            )
+            return CorrectedSummaryResponse(
+                audit_id=audit.audit_id,
+                corrected_summary=summary,
+                changes_applied=changes,
+                contradictions_fixed=len(contradictions),
+                unsupported_removed=len(unsupported),
+                omissions_added=len(omissions),
+                verified_claims_used=len(supported) + len(contradictions),
+                mode="llm",
+            )
 
-                explanation = str(data.get("explanation") or "").strip()
-                if not explanation:
-                    explanation = "Evaluated against source document."
-
-                return RawLLMVerification(
-                    id=claim.id,
-                    claim_text=claim.claim_text,
-                    claim_type=ClaimType.OPINION if verdict == Verdict.OPINION else claim.claim_type,
-                    verdict=verdict,
-                    claimed_value=claimed_val,
-                    source_value=source_val,
-                    page_number=page_num,
-                    evidence_quote=quote,
-                    explanation=explanation,
-                )
-
-            async with semaphore:
-                return await self._call_json_with_retry(_VERIFY_SYSTEM_PROMPT, user_prompt, _parse)
-
-        return list(await asyncio.gather(*(_verify_one(claim) for claim in claims)))
+        return await self._call_json_with_retry(_REWRITE_SYSTEM_PROMPT, user_prompt, _parse)
 
     async def detect_omissions(
         self,
@@ -1285,3 +1388,71 @@ def _mock_detect_omissions(
                 return proposals
 
     return proposals
+
+
+def _ensure_period(text: str) -> str:
+    s = text.strip()
+    if not s:
+        return ""
+    return s if s[-1] in ".!?" else f"{s}."
+
+
+def _deterministic_corrected_summary(audit: AuditResponse) -> CorrectedSummaryResponse:
+    """Build a crisp, strictly verified summary directly from audited claims and omissions."""
+    sentences: list[str] = []
+    changes: list[str] = []
+
+    contradictions_fixed = 0
+    unsupported_removed = 0
+    verified_claims_used = 0
+
+    for claim in audit.claims:
+        if claim.verdict == Verdict.SUPPORTED:
+            sentences.append(_ensure_period(claim.claim_text))
+            verified_claims_used += 1
+        elif claim.verdict in (Verdict.CONTRADICTED, Verdict.PARTIAL):
+            contradictions_fixed += 1
+            verified_claims_used += 1
+            page_tag = f" (p.{claim.page_number})" if claim.page_number else ""
+            if claim.evidence_quote and len(claim.evidence_quote) <= 220:
+                # Use the exact verified source statement or explanation for zero hallucination
+                base = claim.explanation.split(" (Citation re-anchored")[0].strip()
+                sentences.append(_ensure_period(base))
+            else:
+                sentences.append(_ensure_period(claim.explanation))
+            if claim.claimed_value and claim.source_value:
+                changes.append(
+                    f"Corrected {claim.claimed_value} -> {claim.source_value}{page_tag}"
+                )
+            else:
+                changes.append(f"Corrected contradicted claim {claim.id.upper()}{page_tag}")
+        elif claim.verdict == Verdict.UNSUPPORTED:
+            unsupported_removed += 1
+            preview = claim.claim_text[:72].rstrip(".") + ("…" if len(claim.claim_text) > 72 else "")
+            changes.append(f"Removed unsupported claim: \"{preview}\"")
+
+    omissions_added = 0
+    for omission in audit.omissions:
+        omissions_added += 1
+        sentences.append(_ensure_period(omission.omitted_detail))
+        changes.append(
+            f"Added omitted {omission.severity.value.lower()}-risk clause: {omission.title} (p.{omission.page_number})"
+        )
+
+    if not sentences:
+        corrected = (
+            f"No verifiable claims from the submitted summary could be confirmed in '{audit.document_title}'."
+        )
+    else:
+        corrected = " ".join(sentences)
+
+    return CorrectedSummaryResponse(
+        audit_id=audit.audit_id,
+        corrected_summary=corrected,
+        changes_applied=changes,
+        contradictions_fixed=contradictions_fixed,
+        unsupported_removed=unsupported_removed,
+        omissions_added=omissions_added,
+        verified_claims_used=verified_claims_used,
+        mode="deterministic",
+    )

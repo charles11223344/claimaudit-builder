@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
 import unicodedata
 from dataclasses import dataclass
 from typing import Iterable, Optional
@@ -196,13 +198,32 @@ def validate_pdf_bytes(
     return doc
 
 
+def is_ocr_available() -> bool:
+    """Return True if Tesseract OCR binary is installed for PyMuPDF OCR fallback."""
+    if not hasattr(fitz.Page, "get_textpage_ocr"):
+        return False
+    return bool(shutil.which("tesseract") or os.environ.get("TESSDATA_PREFIX"))
+
+
+def _ocr_page_text(page: fitz.Page, dpi: int = 200) -> str:
+    """Run PyMuPDF's built-in Tesseract OCR on a scanned page if available."""
+    if not is_ocr_available():
+        return ""
+    try:
+        tp = page.get_textpage_ocr(flags=0, language="eng", dpi=dpi, full=True)
+        return (page.get_text("text", textpage=tp) or "").replace("\r\n", "\n").strip()
+    except Exception:
+        return ""
+
+
 def extract_pdf(
     pdf_bytes: bytes,
     fallback_title: Optional[str] = None,
     max_file_bytes: Optional[int] = None,
     max_pages: Optional[int] = None,
+    enable_ocr: bool = True,
 ) -> ExtractedDocument:
-    """Extract per-page text and structured tables from a PDF using PyMuPDF."""
+    """Extract per-page text and structured tables from a PDF using PyMuPDF (with optional OCR)."""
     doc = validate_pdf_bytes(
         pdf_bytes=pdf_bytes,
         max_file_bytes=max_file_bytes,
@@ -211,6 +232,7 @@ def extract_pdf(
     try:
         pages: list[ExtractedPage] = []
         total_chars = 0
+        ocr_used = False
 
         for idx in range(doc.page_count):
             page = doc.load_page(idx)
@@ -219,6 +241,18 @@ def extract_pdf(
             raw_text = raw_text.replace("\r\n", "\n").strip()
 
             tables = _extract_tables_from_page(page, page_num)
+            char_count = len(re.sub(r"\s+", "", raw_text))
+            page_ocr_applied = False
+
+            # Automatic OCR fallback for scanned / image-only pages when Tesseract is available
+            if enable_ocr and char_count < 15 and not tables:
+                ocr_text = _ocr_page_text(page)
+                ocr_chars = len(re.sub(r"\s+", "", ocr_text))
+                if ocr_chars >= 15:
+                    raw_text = ocr_text
+                    char_count = ocr_chars
+                    page_ocr_applied = True
+                    ocr_used = True
 
             combined_parts = [raw_text] if raw_text else []
             for tbl in tables:
@@ -230,7 +264,6 @@ def extract_pdf(
                 combined_parts.append(table_block)
             combined_text = "\n\n".join(part for part in combined_parts if part).strip()
 
-            char_count = len(re.sub(r"\s+", "", raw_text))
             total_chars += char_count
             has_text = char_count >= 15 or bool(tables)
 
@@ -245,6 +278,7 @@ def extract_pdf(
                     height=float(rect.height),
                     char_count=char_count,
                     has_extractable_text=has_text,
+                    ocr_applied=page_ocr_applied,
                 )
             )
 
@@ -259,6 +293,7 @@ def extract_pdf(
             pages=pages,
             total_chars=total_chars,
             is_scanned_warning=is_scanned_warning,
+            ocr_used=ocr_used,
         )
     finally:
         doc.close()
@@ -454,6 +489,16 @@ def _find_highlight_rects(page: fitz.Page, quote: str) -> tuple[list[fitz.Rect],
                 chunk_rects.extend(found)
         if chunk_rects:
             return _dedupe_rects(chunk_rects), "ngram_search"
+
+    # Tier 6: OCR textpage fallback for scanned image-only pages when Tesseract is installed
+    if len(re.sub(r"\s+", "", page.get_text("text") or "")) < 15 and is_ocr_available():
+        try:
+            tp = page.get_textpage_ocr(flags=0, language="eng", dpi=200, full=True)
+            rects = page.search_for(normalized or raw_clean, flags=search_flags, textpage=tp)
+            if rects:
+                return _dedupe_rects(rects), "ocr_search"
+        except Exception:
+            pass
 
     return [], "fallback_none"
 

@@ -93,6 +93,24 @@ export interface AuditResponse {
   generated_summary: boolean;
   model_used: string | null;
   scanned_pdf_warning: boolean;
+  ocr_used?: boolean;
+}
+
+export interface CorrectedSummaryResponse {
+  audit_id: string;
+  corrected_summary: string;
+  changes_applied: string[];
+  contradictions_fixed: number;
+  unsupported_removed: number;
+  omissions_added: number;
+  verified_claims_used: number;
+  mode: string;
+}
+
+export interface ByokConfig {
+  apiKey: string;
+  baseUrl?: string;
+  model?: string;
 }
 
 export interface SamplePackMetadata {
@@ -111,6 +129,8 @@ export interface HealthResponse {
   status: string;
   model: string;
   mock_llm: boolean;
+  ocr_available?: boolean;
+  byok_supported?: boolean;
   limits: {
     max_file_mb: number;
     max_pages: number;
@@ -123,4 +143,5 @@ export interface RunAuditParams {
   sampleId?: string | null;
   summaryText?: string;
   autoGenerateSummary?: boolean;
+  byok?: ByokConfig | null;
 }

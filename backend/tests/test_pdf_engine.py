@@ -253,4 +253,29 @@ def test_pdf_guardrails_size_page_limit_and_scanned_warning():
 
     extracted = extract_pdf(blank_bytes)
     assert extracted.is_scanned_warning is True
+    assert extracted.ocr_used is False
     assert extracted.pages[0].has_extractable_text is False
+
+
+def test_pdf_ocr_fallback_populates_scanned_page_text(monkeypatch):
+    from backend.app import pdf_engine
+
+    blank_doc = fitz.open()
+    blank_doc.new_page()
+    blank_bytes = blank_doc.tobytes()
+    blank_doc.close()
+
+    monkeypatch.setattr(
+        pdf_engine,
+        "_ocr_page_text",
+        lambda page, dpi=200: (
+            "Scanned Lease Agreement: Early termination requires $2,700 buyout "
+            "and 60 days advance written notice."
+        ),
+    )
+
+    extracted = extract_pdf(blank_bytes, enable_ocr=True)
+    assert extracted.ocr_used is True
+    assert extracted.is_scanned_warning is False
+    assert extracted.pages[0].ocr_applied is True
+    assert "$2,700 buyout" in extracted.pages[0].text

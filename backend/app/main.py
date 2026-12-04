@@ -1,8 +1,9 @@
-"""FastAPI entrypoint for ClaimAudit: audit API, highlighted PNG server, and optional SPA mount."""
+"""FastAPI entrypoint for ClaimAudit: audit API, SSE stream, safe rewrite, PNG renderer, and SPA mount."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import time
 import uuid
@@ -10,11 +11,12 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import AsyncGenerator, Optional
+from urllib.parse import urlparse
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -24,12 +26,26 @@ from .pdf_engine import (
     PDFValidationError,
     RenderedPageResult,
     extract_pdf,
+    is_ocr_available,
     render_highlighted_page,
 )
 from .retriever import DocumentRetriever
 from .samples import ensure_sample_pdfs, list_sample_metadata, load_sample_pack
-from .schemas import AuditedClaim, AuditResponse, SamplePackMetadata, VerifiedOmission
-from .verifier import build_audit_response
+from .schemas import (
+    TRUST_SCORE_FORMULA_NOTE,
+    AuditedClaim,
+    AuditResponse,
+    CorrectedSummaryResponse,
+    SamplePackMetadata,
+    VerifiedOmission,
+)
+from .verifier import (
+    build_audit_response,
+    compute_trust_score,
+    tally_claim_counts,
+    verify_claim_proposal,
+    verify_omission_proposals,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -113,7 +129,7 @@ audit_cache = AuditCache(
 
 
 # ---------------------------------------------------------------------------
-# Response Models for Utility Endpoints
+# Utility Response Models & BYOK Request-Scoped LLM Resolver
 # ---------------------------------------------------------------------------
 
 
@@ -127,6 +143,8 @@ class HealthResponse(BaseModel):
     status: str
     model: str
     mock_llm: bool
+    ocr_available: bool
+    byok_supported: bool = True
     limits: HealthLimits
 
 
@@ -134,12 +152,45 @@ class SampleListResponse(BaseModel):
     samples: list[SamplePackMetadata]
 
 
-# ---------------------------------------------------------------------------
-# Dependencies & Application Setup
-# ---------------------------------------------------------------------------
+def _validate_custom_base_url(url: str) -> str:
+    """Reject unsafe schemes or cloud metadata endpoints for BYOK base URLs."""
+    cleaned = url.strip()
+    parsed = urlparse(cleaned)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "https" and host:
+        if host.startswith("169.254.") or host in {"metadata.google.internal", "100.100.100.200"}:
+            raise HTTPException(status_code=400, detail="Disallowed LLM base URL host.")
+        return cleaned
+    if parsed.scheme == "http" and host in {"localhost", "127.0.0.1"}:
+        return cleaned
+    raise HTTPException(
+        status_code=400,
+        detail="Custom X-LLM-Base-Url must use https:// (or http://localhost for local models).",
+    )
 
 
-def get_llm_client() -> LLMClient:
+def get_llm_client(
+    x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
+    x_llm_base_url: Optional[str] = Header(default=None, alias="X-LLM-Base-Url"),
+    x_llm_model: Optional[str] = Header(default=None, alias="X-LLM-Model"),
+) -> LLMClient:
+    """Resolve server-default or per-request BYOK LLM client without storing keys."""
+    byok_key = (x_llm_api_key or "").strip()
+    if byok_key:
+        base_url = (
+            _validate_custom_base_url(x_llm_base_url)
+            if x_llm_base_url and x_llm_base_url.strip()
+            else settings.llm_base_url
+        )
+        model = (x_llm_model or "").strip() or settings.llm_model
+        return LLMClient(
+            api_key=byok_key,
+            base_url=base_url,
+            model=model,
+            mock_llm=False,
+            max_concurrency=settings.max_concurrent_verifications,
+        )
+
     return LLMClient(
         api_key=settings.llm_api_key,
         base_url=settings.llm_base_url,
@@ -158,7 +209,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(
     title="ClaimAudit API",
     description="Verifiable anti-hallucination claim auditor for PDF reports and papers.",
-    version="0.2.0",
+    version="0.4.0",
     lifespan=lifespan,
 )
 
@@ -178,29 +229,8 @@ app.add_middleware(
 
 
 # ---------------------------------------------------------------------------
-# API Routes
+# Shared Input Ingestion Helper
 # ---------------------------------------------------------------------------
-
-
-@app.get("/api/health", response_model=HealthResponse)
-async def health_check() -> HealthResponse:
-    """Return service health and active model name without ever exposing secrets."""
-    return HealthResponse(
-        status="ok",
-        model=settings.llm_model,
-        mock_llm=settings.mock_llm,
-        limits=HealthLimits(
-            max_file_mb=settings.max_file_mb,
-            max_pages=settings.max_pages,
-            max_claims=settings.max_claims,
-        ),
-    )
-
-
-@app.get("/api/samples", response_model=SampleListResponse)
-async def get_samples() -> SampleListResponse:
-    """List the 3 prebuilt synthetic demo packs with metadata and pre-filled summaries."""
-    return SampleListResponse(samples=list_sample_metadata())
 
 
 async def _read_upload_with_limit(upload: UploadFile, max_bytes: int) -> bytes:
@@ -223,15 +253,13 @@ async def _read_upload_with_limit(upload: UploadFile, max_bytes: int) -> bytes:
     return b"".join(chunks)
 
 
-@app.post("/api/audit", response_model=AuditResponse)
-async def run_audit(
-    file: Optional[UploadFile] = File(default=None),
-    sample_id: Optional[str] = Form(default=None),
-    summary_text: Optional[str] = Form(default=None),
-    auto_generate_summary: bool = Form(default=False),
-    llm: LLMClient = Depends(get_llm_client),
-) -> AuditResponse:
-    """Run the full verifiable claim-audit pipeline and cache PDF bytes for PNG rendering."""
+async def _resolve_audit_inputs(
+    file: Optional[UploadFile],
+    sample_id: Optional[str],
+    summary_text: Optional[str],
+    auto_generate_summary: bool,
+) -> tuple[bytes, Optional[str], Optional[str]]:
+    """Validate and resolve (pdf_bytes, fallback_title, summary_text) for audit endpoints."""
     sample_id_clean = (sample_id or "").strip() or None
     summary_clean = (summary_text or "").strip() or None
 
@@ -274,7 +302,58 @@ async def run_audit(
             detail="Provide 'summary_text' to audit or set 'auto_generate_summary=true'.",
         )
 
-    # PDF text/table extraction and size/page validation
+    return pdf_bytes, fallback_title, summary_clean
+
+
+def _format_sse(event_name: str, payload: dict) -> str:
+    return f"event: {event_name}\ndata: {json.dumps(payload)}\n\n"
+
+
+# ---------------------------------------------------------------------------
+# API Routes
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/health", response_model=HealthResponse)
+async def health_check() -> HealthResponse:
+    """Return service health, capabilities, and active model name (never exposes secrets)."""
+    return HealthResponse(
+        status="ok",
+        model=settings.llm_model,
+        mock_llm=settings.mock_llm,
+        ocr_available=is_ocr_available(),
+        byok_supported=True,
+        limits=HealthLimits(
+            max_file_mb=settings.max_file_mb,
+            max_pages=settings.max_pages,
+            max_claims=settings.max_claims,
+        ),
+    )
+
+
+@app.get("/api/samples", response_model=SampleListResponse)
+async def get_samples() -> SampleListResponse:
+    """List the 3 prebuilt synthetic demo packs with metadata and pre-filled summaries."""
+    return SampleListResponse(samples=list_sample_metadata())
+
+
+@app.post("/api/audit", response_model=AuditResponse)
+async def run_audit(
+    file: Optional[UploadFile] = File(default=None),
+    sample_id: Optional[str] = Form(default=None),
+    summary_text: Optional[str] = Form(default=None),
+    auto_generate_summary: bool = Form(default=False),
+    llm: LLMClient = Depends(get_llm_client),
+) -> AuditResponse:
+    """Run the full verifiable claim-audit pipeline and cache PDF bytes for PNG rendering."""
+    pdf_bytes, fallback_title, summary_clean = await _resolve_audit_inputs(
+        file=file,
+        sample_id=sample_id,
+        summary_text=summary_text,
+        auto_generate_summary=auto_generate_summary,
+    )
+
+    # PDF text/table extraction (with automatic OCR fallback when available)
     try:
         document = extract_pdf(
             pdf_bytes=pdf_bytes,
@@ -289,7 +368,6 @@ async def run_audit(
 
     retriever = DocumentRetriever(document, full_doc_page_limit=5)
 
-    # LLM summary (optional) + atomic claim decomposition + parallel claim verification
     try:
         active_summary = (
             await llm.generate_summary(document)
@@ -300,7 +378,6 @@ async def run_audit(
             active_summary,
             max_claims=settings.max_claims,
         )
-        # Run forward claim verification and reverse omission detection in parallel
         proposals, omission_proposals = await asyncio.gather(
             llm.verify_claims(
                 claims=decomposed_claims,
@@ -319,7 +396,6 @@ async def run_audit(
     except LLMClientError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    # Deterministic verification: quote re-anchoring, numeric diff, omission filter, and Trust Score
     audit_id = str(uuid.uuid4())
     response = build_audit_response(
         audit_id=audit_id,
@@ -333,6 +409,207 @@ async def run_audit(
 
     audit_cache.put(audit_id=audit_id, pdf_bytes=pdf_bytes, response=response)
     return response
+
+
+@app.post("/api/audit/stream")
+async def run_audit_stream(
+    file: Optional[UploadFile] = File(default=None),
+    sample_id: Optional[str] = Form(default=None),
+    summary_text: Optional[str] = Form(default=None),
+    auto_generate_summary: bool = Form(default=False),
+    llm: LLMClient = Depends(get_llm_client),
+) -> StreamingResponse:
+    """Real-time SSE streaming audit endpoint pushing stage progress and verified claims live."""
+    pdf_bytes, fallback_title, summary_clean = await _resolve_audit_inputs(
+        file=file,
+        sample_id=sample_id,
+        summary_text=summary_text,
+        auto_generate_summary=auto_generate_summary,
+    )
+
+    async def event_stream() -> AsyncGenerator[str, None]:
+        try:
+            yield _format_sse(
+                "stage",
+                {"percent": 12, "stage": "extracting", "message": "Extracting PDF text & tables…"},
+            )
+
+            try:
+                document = await asyncio.to_thread(
+                    extract_pdf,
+                    pdf_bytes,
+                    fallback_title,
+                    settings.max_file_bytes,
+                    settings.max_pages,
+                )
+            except PDFValidationError as exc:
+                msg = str(exc)
+                status = 413 if "maximum allowed size" in msg.lower() else 400
+                yield _format_sse("error", {"status": status, "detail": msg})
+                return
+
+            table_count = sum(len(p.tables) for p in document.pages)
+            ocr_note = " (OCR applied)" if document.ocr_used else ""
+            yield _format_sse(
+                "stage",
+                {
+                    "percent": 26,
+                    "stage": "extracted",
+                    "message": (
+                        f"Parsed {document.page_count} page(s) & {table_count} table(s){ocr_note} · "
+                        + ("Generating summary…" if auto_generate_summary else "Decomposing claims…")
+                    ),
+                    "page_count": document.page_count,
+                    "ocr_used": document.ocr_used,
+                },
+            )
+
+            retriever = DocumentRetriever(document, full_doc_page_limit=5)
+            audit_id = str(uuid.uuid4())
+
+            active_summary = (
+                await llm.generate_summary(document)
+                if auto_generate_summary
+                else (summary_clean or "")
+            )
+            decomposed_claims = await llm.decompose_claims(
+                active_summary,
+                max_claims=settings.max_claims,
+            )
+            total_claims = max(len(decomposed_claims), 1)
+            claim_order = {c.id: idx for idx, c in enumerate(decomposed_claims)}
+
+            yield _format_sse(
+                "stage",
+                {
+                    "percent": 38,
+                    "stage": "verifying",
+                    "message": f"Verifying {len(decomposed_claims)} claims & scanning omitted risks…",
+                    "total_claims": len(decomposed_claims),
+                },
+            )
+
+            semaphore = asyncio.Semaphore(max(1, llm.max_concurrency))
+
+            async def _verify_and_gate(claim_item) -> AuditedClaim:
+                proposal = await llm.verify_single_claim(
+                    claim=claim_item,
+                    document=document,
+                    retriever=retriever,
+                    semaphore=semaphore,
+                )
+                return verify_claim_proposal(
+                    proposal=proposal,
+                    document=document,
+                    audit_id=audit_id,
+                )
+
+            omission_task = asyncio.create_task(
+                llm.detect_omissions(
+                    summary_text=active_summary,
+                    document=document,
+                    retriever=retriever,
+                    max_omissions=5,
+                )
+            )
+            claim_tasks = [asyncio.create_task(_verify_and_gate(c)) for c in decomposed_claims]
+
+            verified_claims: list[AuditedClaim] = []
+            completed_count = 0
+
+            for fut in asyncio.as_completed(claim_tasks):
+                audited_claim = await fut
+                verified_claims.append(audited_claim)
+                completed_count += 1
+                pct = 38 + int((completed_count / total_claims) * 48)
+                yield _format_sse(
+                    "claim",
+                    {
+                        "completed": completed_count,
+                        "total": len(decomposed_claims),
+                        "percent": min(88, pct),
+                        "message": f"Verified {completed_count} of {len(decomposed_claims)} claims…",
+                        "claim": audited_claim.model_dump(mode="json"),
+                    },
+                )
+
+            verified_claims.sort(key=lambda c: claim_order.get(c.id, 999))
+
+            raw_omissions = await omission_task
+            verified_omissions = verify_omission_proposals(
+                proposals=raw_omissions,
+                document=document,
+                summary_text=active_summary,
+                audit_id=audit_id,
+            )
+
+            yield _format_sse(
+                "omissions",
+                {
+                    "percent": 95,
+                    "message": f"Checked omitted risks ({len(verified_omissions)} found) · Finalizing score…",
+                    "omissions": [o.model_dump(mode="json") for o in verified_omissions],
+                },
+            )
+
+            counts = tally_claim_counts(verified_claims)
+            trust_score = compute_trust_score(counts)
+            response = AuditResponse(
+                audit_id=audit_id,
+                document_title=document.title,
+                page_count=document.page_count,
+                trust_score=trust_score,
+                formula_note=TRUST_SCORE_FORMULA_NOTE,
+                counts=counts,
+                claims=verified_claims,
+                omissions=verified_omissions,
+                summary_text=active_summary,
+                generated_summary=auto_generate_summary,
+                model_used=llm.active_model_label,
+                scanned_pdf_warning=document.is_scanned_warning,
+                ocr_used=document.ocr_used,
+            )
+            audit_cache.put(audit_id=audit_id, pdf_bytes=pdf_bytes, response=response)
+
+            yield _format_sse("complete", response.model_dump(mode="json"))
+
+        except LLMConfigurationError as exc:
+            yield _format_sse("error", {"status": 503, "detail": str(exc)})
+        except LLMClientError as exc:
+            yield _format_sse("error", {"status": 502, "detail": str(exc)})
+        except Exception as exc:
+            yield _format_sse("error", {"status": 500, "detail": f"Audit stream error: {exc}"})
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/api/audit/{audit_id}/rewrite", response_model=CorrectedSummaryResponse)
+async def rewrite_corrected_summary(
+    audit_id: str,
+    llm: LLMClient = Depends(get_llm_client),
+) -> CorrectedSummaryResponse:
+    """Generate a verified corrected brief fixing contradictions, removing unsupported claims, and adding omissions."""
+    entry = audit_cache.get(audit_id)
+    if entry is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Audit session not found or expired from in-memory cache. Please re-run the audit.",
+        )
+
+    try:
+        return await llm.generate_corrected_summary(entry.response)
+    except LLMConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except LLMClientError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @app.get("/api/audit/{audit_id}/page/{page_num}")

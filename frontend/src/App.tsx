@@ -9,8 +9,15 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import { ApiError, fetchHealth, fetchSamples, runAudit } from "./api";
+import {
+  ApiError,
+  fetchHealth,
+  fetchSamples,
+  requestCorrectedSummary,
+  runAuditStream,
+} from "./api";
 import { ClaimCard } from "./components/ClaimCard";
+import { CorrectedSummaryModal } from "./components/CorrectedSummaryModal";
 import { EvidenceViewer } from "./components/EvidenceViewer";
 import { OmissionCard } from "./components/OmissionCard";
 import { SampleSelector } from "./components/SampleSelector";
@@ -19,6 +26,8 @@ import { UploadPanel } from "./components/UploadPanel";
 import type {
   AuditedClaim,
   AuditResponse,
+  ByokConfig,
+  CorrectedSummaryResponse,
   HealthResponse,
   RunAuditParams,
   SamplePackMetadata,
@@ -29,20 +38,6 @@ import {
   downloadJsonReport,
   downloadMarkdownReport,
 } from "./utils/exportReport";
-
-const AUDIT_STEPS = [
-  { upTo: 28, label: "Extracting PDF text & tables…" },
-  { upTo: 55, label: "Decomposing summary into claims…" },
-  { upTo: 82, label: "Verifying citations & checking omitted risks…" },
-  { upTo: 100, label: "Computing Trust Score…" },
-];
-
-function getProgressLabel(percent: number): string {
-  return (
-    AUDIT_STEPS.find((step) => percent <= step.upTo)?.label ??
-    AUDIT_STEPS[AUDIT_STEPS.length - 1].label
-  );
-}
 
 function pickDefaultClaim(claims: AuditedClaim[]): AuditedClaim | null {
   if (claims.length === 0) return null;
@@ -63,7 +58,17 @@ export default function App() {
   const [loadingSampleId, setLoadingSampleId] = useState<string | null>(null);
   const [isAuditing, setIsAuditing] = useState<boolean>(false);
   const [auditProgress, setAuditProgress] = useState<number>(0);
+  const [auditProgressMessage, setAuditProgressMessage] = useState<string>(
+    "Starting audit…"
+  );
+  const [streamedClaims, setStreamedClaims] = useState<AuditedClaim[]>([]);
   const [auditError, setAuditError] = useState<string | null>(null);
+
+  const [byok, setByok] = useState<ByokConfig | null>(null);
+  const [rewriteOpen, setRewriteOpen] = useState<boolean>(false);
+  const [rewriteLoading, setRewriteLoading] = useState<boolean>(false);
+  const [rewriteError, setRewriteError] = useState<string | null>(null);
+  const [rewriteData, setRewriteData] = useState<CorrectedSummaryResponse | null>(null);
 
   const [activeFilter, setActiveFilter] = useState<VerdictFilter>("ALL");
   const [selectedClaimId, setSelectedClaimId] = useState<string | null>(null);
@@ -92,38 +97,65 @@ export default function App() {
     void loadBootstrap();
   }, [loadBootstrap]);
 
-  useEffect(() => {
-    if (!isAuditing) {
-      setAuditProgress(0);
-      return;
-    }
-    setAuditProgress(14);
-    const interval = window.setInterval(() => {
-      setAuditProgress((prev) => {
-        if (prev >= 92) return prev;
-        const step = prev < 45 ? 7 : prev < 75 ? 4 : 2;
-        return Math.min(92, prev + step);
-      });
-    }, 350);
-    return () => window.clearInterval(interval);
-  }, [isAuditing]);
-
   const executeAudit = useCallback(
-    async (params: RunAuditParams, closeDrawerOnSuccess = false) => {
+    async (
+      params: RunAuditParams,
+      closeDrawerOnSuccess = false,
+      focusId?: string | null
+    ) => {
       setIsAuditing(true);
       setAuditError(null);
+      setAuditProgress(8);
+      setAuditProgressMessage("Connecting to verification stream…");
+      setStreamedClaims([]);
+      setRewriteData(null);
+      setRewriteError(null);
       setLoadingSampleId(params.sampleId ?? null);
 
+      const effectiveByok = params.byok !== undefined ? params.byok : byok;
+      if (params.byok !== undefined) {
+        setByok(params.byok);
+      }
+
       try {
-        const result = await runAudit(params);
+        const result = await runAuditStream(
+          { ...params, byok: effectiveByok },
+          {
+            onProgress: (percent, message) => {
+              setAuditProgress(percent);
+              setAuditProgressMessage(message);
+            },
+            onClaim: (claim) => {
+              setStreamedClaims((prev) => [...prev, claim]);
+            },
+          }
+        );
         setAudit(result);
         setActiveSampleId(params.file ? null : params.sampleId ?? null);
         setActiveFilter("ALL");
 
-        const initialClaim = pickDefaultClaim(result.claims);
-        setSelectedClaimId(initialClaim?.id ?? null);
-        setSelectedOmissionId(null);
-        setCurrentPage(initialClaim?.page_number ?? 1);
+        const focusedOmission = focusId
+          ? result.omissions.find((o) => o.id === focusId) ?? null
+          : null;
+        const focusedClaim =
+          !focusedOmission && focusId
+            ? result.claims.find((c) => c.id === focusId) ?? null
+            : null;
+
+        if (focusedOmission) {
+          setSelectedClaimId(null);
+          setSelectedOmissionId(focusedOmission.id);
+          setCurrentPage(focusedOmission.page_number);
+        } else if (focusedClaim) {
+          setSelectedOmissionId(null);
+          setSelectedClaimId(focusedClaim.id);
+          setCurrentPage(focusedClaim.page_number ?? 1);
+        } else {
+          const initialClaim = pickDefaultClaim(result.claims);
+          setSelectedClaimId(initialClaim?.id ?? null);
+          setSelectedOmissionId(null);
+          setCurrentPage(initialClaim?.page_number ?? 1);
+        }
 
         if (closeDrawerOnSuccess) {
           setUploadOpen(false);
@@ -137,10 +169,50 @@ export default function App() {
       } finally {
         setIsAuditing(false);
         setLoadingSampleId(null);
+        setStreamedClaims([]);
       }
     },
-    []
+    [byok]
   );
+
+  // Support shareable deep links such as /?demo=student_lease&focus=o1
+  useEffect(() => {
+    if (samples.length === 0 || audit || isAuditing) return;
+    const params = new URLSearchParams(window.location.search);
+    const demoId = params.get("demo");
+    if (!demoId) return;
+    const match = samples.find((s) => s.sample_id === demoId);
+    if (!match) return;
+    const focusId = params.get("focus");
+    window.history.replaceState({}, "", window.location.pathname);
+    void executeAudit(
+      { sampleId: match.sample_id, autoGenerateSummary: false },
+      false,
+      focusId
+    );
+  }, [samples, audit, isAuditing, executeAudit]);
+
+  const handleOpenRewrite = useCallback(async () => {
+    if (!audit) return;
+    setRewriteOpen(true);
+    if (rewriteData && rewriteData.audit_id === audit.audit_id) {
+      return;
+    }
+    setRewriteLoading(true);
+    setRewriteError(null);
+    try {
+      const res = await requestCorrectedSummary(audit.audit_id, byok);
+      setRewriteData(res);
+    } catch (err: unknown) {
+      setRewriteError(
+        err instanceof ApiError
+          ? err.detail
+          : "Could not generate corrected summary."
+      );
+    } finally {
+      setRewriteLoading(false);
+    }
+  }, [audit, byok, rewriteData]);
 
   const handleOneClickSample = useCallback(
     (sample: SamplePackMetadata) => {
@@ -346,12 +418,12 @@ export default function App() {
           <div
             role="status"
             aria-live="polite"
-            className="rounded-xl border border-slate-200 bg-white px-4 py-3.5 space-y-2"
+            className="rounded-xl border border-slate-200 bg-white px-4 py-3.5 space-y-2.5"
           >
             <div className="flex items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-2 font-medium text-slate-700">
                 <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-900 shrink-0" />
-                <span>{getProgressLabel(auditProgress)}</span>
+                <span>{auditProgressMessage}</span>
               </div>
               <span className="font-mono text-[11px] font-medium text-slate-500">
                 {auditProgress}%
@@ -369,6 +441,29 @@ export default function App() {
                 style={{ width: `${auditProgress}%` }}
               />
             </div>
+            {streamedClaims.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                {streamedClaims.slice(-5).map((c) => (
+                  <span
+                    key={c.id}
+                    className="inline-flex items-center gap-1 rounded-md bg-slate-50 border border-slate-200 px-2 py-0.5 text-[11px] text-slate-600"
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        c.verdict === "CONTRADICTED"
+                          ? "bg-rose-500"
+                          : c.verdict === "SUPPORTED"
+                            ? "bg-emerald-500"
+                            : c.verdict === "PARTIAL"
+                              ? "bg-amber-500"
+                              : "bg-slate-400"
+                      }`}
+                    />
+                    <span className="font-mono">{c.id.toUpperCase()}</span>
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -420,6 +515,7 @@ export default function App() {
               audit={audit}
               activeFilter={activeFilter}
               onFilterChange={handleFilterChange}
+              onOpenRewrite={() => void handleOpenRewrite()}
             />
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -493,8 +589,10 @@ export default function App() {
       <footer className="mt-auto border-t border-slate-200/70 bg-white">
         <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-2 px-4 sm:px-6 py-3 text-xs text-slate-400">
           <span>
-            Digital PDFs only (no OCR)
-            {health ? ` · ${health.mock_llm ? "Demo mode" : health.model}` : ""}
+            {health?.ocr_available ? "Digital & scanned PDFs (OCR enabled)" : "Digital PDFs (install Tesseract for OCR)"}
+            {health
+              ? ` · ${byok?.apiKey ? `Live BYOK (${byok.model || health.model})` : health.mock_llm ? "Demo mode" : health.model}`
+              : ""}
           </span>
           <button
             type="button"
@@ -511,10 +609,23 @@ export default function App() {
         onClose={() => setUploadOpen(false)}
         onSubmit={(params) => executeAudit(params, true)}
         samples={samples}
+        initialByok={byok}
         isLoading={isAuditing}
         maxFileMb={health?.limits.max_file_mb ?? 10}
         maxPages={health?.limits.max_pages ?? 30}
         errorMessage={auditError}
+      />
+
+      <CorrectedSummaryModal
+        isOpen={rewriteOpen}
+        isLoading={rewriteLoading}
+        error={rewriteError}
+        data={rewriteData}
+        onClose={() => setRewriteOpen(false)}
+        onRetry={() => {
+          setRewriteData(null);
+          void handleOpenRewrite();
+        }}
       />
 
       {limitationsOpen && (
@@ -540,10 +651,10 @@ export default function App() {
               </button>
             </div>
             <ul className="space-y-2 text-xs leading-relaxed text-slate-600 list-disc pl-4">
-              <li>Requires digital PDFs with embedded text; scanned image-only PDFs are not OCR-parsed.</li>
+              <li>Embedded text and vector tables are parsed natively; scanned PDFs fall back to Tesseract OCR when available (included in Docker).</li>
               <li>Multi-page cross-table arithmetic should still receive human review.</li>
-              <li>Quotes and scores are verified deterministically in Python; semantic nuance depends on the configured LLM.</li>
-              <li>Stateless limits: 10 MB, 30 pages, 25 claims, 60-minute in-memory cache.</li>
+              <li>Quotes, omissions, and Trust Scores are verified deterministically in Python; semantic nuance depends on the configured LLM.</li>
+              <li>Stateless limits: 10 MB, 30 pages, 25 claims, 60-minute in-memory cache; BYOK keys are sent via header only and never stored.</li>
             </ul>
           </div>
         </div>

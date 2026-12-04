@@ -81,6 +81,7 @@ class ExtractedPage(BaseModel):
     height: float = 0.0
     char_count: int = 0
     has_extractable_text: bool = True
+    ocr_applied: bool = False
 
 
 class ExtractedDocument(BaseModel):
@@ -91,6 +92,7 @@ class ExtractedDocument(BaseModel):
     pages: list[ExtractedPage] = Field(default_factory=list)
     total_chars: int = 0
     is_scanned_warning: bool = False
+    ocr_used: bool = False
 
 
 class NumericDiff(BaseModel):
@@ -278,6 +280,20 @@ class AuditResponse(BaseModel):
     generated_summary: bool = False
     model_used: Optional[str] = None
     scanned_pdf_warning: bool = False
+    ocr_used: bool = False
+
+
+class CorrectedSummaryResponse(BaseModel):
+    """Verified safe-rewrite summary generated from audited claims and omissions."""
+
+    audit_id: str
+    corrected_summary: str
+    changes_applied: list[str] = Field(default_factory=list)
+    contradictions_fixed: int = 0
+    unsupported_removed: int = 0
+    omissions_added: int = 0
+    verified_claims_used: int = 0
+    mode: str = "deterministic"
 
 
 class SamplePackMetadata(BaseModel):

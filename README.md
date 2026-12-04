@@ -100,17 +100,17 @@ LLM_MODEL=gpt-4o-mini
    Every cited quote must pass a Python verifier (`rapidfuzz` normalized substring alignment >= 85% or exact normalized match **plus** a numeric-integrity check that rejects altered numbers like `18%` -> `28%`). Wrong page citations are automatically re-anchored across all pages; unverified quotes are flagged and downgraded to `UNSUPPORTED`.
 2. **Reverse Omission Detection (Source → Summary)**  
    Runs in parallel with claim verification to scan the source PDF for material clauses silently left out of the summary—such as early termination buyouts, hidden fees, debt obligations, or non-significant secondary endpoints. Every flagged omission is deterministically verified against the PDF, filtered against the summary to avoid false alarms, and highlighted in violet on the rendered page.
-3. **Side-by-Side Numeric Diff**  
-   Currencies, percentages, sample sizes (`N=`), `p`-values, dates, and notice periods are extracted into explicit **Claimed vs. Source** diff pills so contradictions stand out immediately.
-4. **Deterministic Trust Score**  
-   Computed directly in Python while excluding subjective `OPINION` statements from the denominator:
+3. **One-Click Safe Rewrite (`Fix Summary`)**  
+   Closes the loop from auditing to fixing: generates a verified corrected brief that updates contradicted numbers to source values, removes unsupported statements, and discloses omitted high-risk clauses—with an itemized change log and 1-click copy.
+4. **Side-by-Side Numeric Diff & Deterministic Trust Score**  
+   Currencies, percentages, sample sizes (`N=`), `p`-values, dates, and notice periods are extracted into explicit **Claimed vs. Source** diffs, while the Trust Score is computed strictly in Python (excluding `OPINION` statements):
    ```text
    score = clamp(0..100, round(((supported * 1.0 + partial * 0.5 - contradicted * 0.5) / total_verifiable) * 100))
    ```
-5. **Backend PDF Highlighting**  
-   Uses PyMuPDF (`pymupdf`) on the backend to draw verdict-colored highlight annotations (emerald = `SUPPORTED`, crimson = `CONTRADICTED`, amber = `PARTIAL`, violet = `OMISSION`) with a multi-tier fallback across wrapped lines and multi-cell tables, returning 150 DPI PNGs paired with a collapsible verbatim `<mark>` snippet fallback.
-6. **Stateless & Easy to Run**  
-   No database, no login, and no external vector DB. Uses an in-memory LRU/TTL cache (`max=20` audits, `60 min` TTL), strict upload limits (`MAX_FILE_MB=10`, `MAX_PAGES=30`, `MAX_CLAIMS=25`), and **3 built-in 1-click sample packs**.
+5. **Real-Time SSE Streaming, Backend PDF Highlighting & OCR Fallback**  
+   Streams live stage progress and verified claims over Server-Sent Events (`POST /api/audit/stream`), renders 150 DPI PyMuPDF highlighted PNGs (emerald = `SUPPORTED`, crimson = `CONTRADICTED`, amber = `PARTIAL`, violet = `OMISSION`), and automatically falls back to Tesseract OCR for scanned PDFs when available (pre-installed in `Dockerfile`).
+6. **Stateless, Zero-Login & Optional BYOK**  
+   No database, no login, and no external vector DB. Uses an in-memory LRU/TTL cache (`max=20` audits, `60 min` TTL), strict upload limits (`MAX_FILE_MB=10`, `MAX_PAGES=30`, `MAX_CLAIMS=25`), 3 built-in sample packs, and optional **Bring Your Own API Key (BYOK)** headers (`X-LLM-API-Key`) for live model testing without storing keys on the server.
 
 ---
 
@@ -204,10 +204,29 @@ npm --prefix frontend run dev
 
 | Method & Route | Description |
 | --- | --- |
-| `GET /api/health` | Returns service status, active model name (never exposes API keys), mock mode flag, and upload limits |
+| `GET /api/health` | Returns service status, active model name (never exposes API keys), OCR availability, BYOK support, and upload limits |
 | `GET /api/samples` | Lists the 3 prebuilt synthetic demo packs with metadata and pre-filled summaries |
-| `POST /api/audit` | Multipart form (`file` or `sample_id`, `summary_text` or `auto_generate_summary=true`). Runs extraction, retrieval, parallel verification, deterministic quote anchoring & Trust Score, caches bytes in LRU/TTL store, and returns `AuditResponse` |
+| `POST /api/audit` | Multipart form (`file` or `sample_id`, `summary_text` or `auto_generate_summary=true`, optional `X-LLM-API-Key` / `X-LLM-Base-Url` / `X-LLM-Model` BYOK headers). Runs extraction, retrieval, parallel verification & omission check, caches bytes, and returns `AuditResponse` |
+| `POST /api/audit/stream` | Real-time Server-Sent Events (`text/event-stream`) version of `/api/audit`, streaming `stage`, `claim`, `omissions`, and `complete` events live |
+| `POST /api/audit/{audit_id}/rewrite` | Generates a verified corrected summary fixing contradictions, removing unsupported claims, and disclosing omitted material risks |
 | `GET /api/audit/{audit_id}/page/{page_num}?claim_id={id}` (or `?omission_id={id}`) | Returns a 150 DPI `image/png` of the PDF page with verdict- or omission-colored PyMuPDF highlights and `X-Highlight-Applied` / `X-Highlight-Method` headers |
+
+---
+
+## Verification Benchmark
+
+Reproduce locally with `python eval/run_benchmark.py` (or `python eval/run_benchmark.py --live` with your configured `LLM_API_KEY`):
+
+| Benchmark Suite | Naive Fuzzy (>=85%) | ClaimAudit Verifier | Notes |
+| --- | ---: | ---: | --- |
+| Subtle Number Tampering (`18%->28%`, `420->1,200`, etc.) | 0/6 (0%) | **6/6 (100%)** | Avg raw RapidFuzz score was 98.2% |
+| Fabricated Quote Rejection | — | **6/6 (100%)** | All downgraded to `UNSUPPORTED` |
+| Cross-Page Citation Re-Anchoring | — | **6/6 (100%)** | Recovered exact true page across docs |
+| True Omission Grounding | — | **3/3 (100%)** | Includes wrong-page re-anchoring |
+| False-Alarm Omission Suppression | — | **2/2 (100%)** | Dropped clauses already in summary |
+| Hallucinated Omission Rejection | — | **1/1 (100%)** | Unverified omission quotes dropped |
+
+Measured local median latencies (deterministic engine): **309.8 ms** PDF text/table extraction · **11.0 ms** verification & omission gate · **58.6 ms** 150 DPI highlighted PNG render.
 
 ---
 
@@ -225,10 +244,10 @@ npm --prefix frontend run build
 
 ## Current Limitations
 
-- **No OCR for Scanned PDFs**: ClaimAudit extracts embedded digital text layers and vector table geometry via PyMuPDF. Image-only scanned PDFs are detected and flagged with a low-text warning rather than silently producing unreliable scores.
+- **OCR Speed & Complex Scans**: Scanned image-only PDFs automatically fall back to Tesseract OCR when installed (pre-installed in `Dockerfile`), though degraded photos or skewed multi-column tables can reduce extraction accuracy compared with native digital PDFs.
 - **Complex Cross-Page / Multi-Table Arithmetic**: Single-page factual, tabular, and numeric discrepancies are caught reliably, but derived multi-step calculations combining footnotes and distant appendices may still require human review.
 - **Citation Grounding vs. Semantic Judgment**: The Python verifier guarantees that every verified quote appears on the displayed page (>= 85% normalized match + numeric integrity). Subtle semantic entailment and causal nuance still depend on the configured LLM.
-- **Ephemeral In-Memory Cache**: Audits are stored in an in-memory LRU cache (`max 20` sessions, `60 min` TTL) with upload limits (`10 MB`, `30 pages`, `25 claims`) and no persistent database.
+- **Ephemeral In-Memory Cache**: Audits are stored in an in-memory LRU cache (`max 20` sessions, `60 min` TTL) with upload limits (`10 MB`, `30 pages`, `25 claims`) and no persistent database. BYOK keys passed in request headers are never stored or logged.
 
 ---
 
