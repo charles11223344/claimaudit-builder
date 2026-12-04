@@ -9,6 +9,9 @@ from backend.app.samples import ensure_sample_pdfs, load_sample_pack
 from backend.app.schemas import (
     ClaimCounts,
     ClaimType,
+    OmissionCategory,
+    OmissionSeverity,
+    RawLLMOmission,
     RawLLMVerification,
     Verdict,
 )
@@ -17,6 +20,7 @@ from backend.app.verifier import (
     build_numeric_diff,
     compute_trust_score,
     verify_claim_proposal,
+    verify_omission_proposals,
     verify_quote_against_document,
 )
 
@@ -328,3 +332,81 @@ def test_cross_pack_quotes_verify_on_clinical_and_lease_pdfs(clinical_doc, lease
     assert lease_anchor.verified is True
     assert lease_anchor.matched_page == 2
     assert lease_anchor.reanchored is True
+
+
+# ---------------------------------------------------------------------------
+# Deterministic Omission Verification (Anti-Hallucination & Anti-False-Alarm)
+# ---------------------------------------------------------------------------
+
+
+def test_omission_verifier_anchors_reanchors_and_filters_hallucinations_and_false_alarms(lease_doc):
+    summary = (
+        "Monthly rent is $1,350 with a $1,350 security deposit returned within 30 days. "
+        "Water and trash are included. Pet deposit is $300 non-refundable plus $35/month pet rent."
+    )
+
+    proposals = [
+        # Valid high-risk omission (actually omitted from summary)
+        RawLLMOmission(
+            id="o1",
+            title="Early Lease Termination Buyout ($2,700)",
+            category=OmissionCategory.TERMINATION_LOCKIN,
+            severity=OmissionSeverity.HIGH,
+            omitted_detail="Early termination requires 60 days notice and $2,700 buyout.",
+            key_value="$2,700 buyout",
+            page_number=2,
+            evidence_quote="Early Lease Termination Buyout equal to 2 months' rent ($2,700) 60 days advance written notice",
+            why_it_matters="Major financial exit penalty omitted.",
+        ),
+        # Valid omission with WRONG page number (page 1 -> should re-anchor to page 2)
+        RawLLMOmission(
+            id="o2",
+            title="Returned Payment NSF Fee ($35)",
+            category=OmissionCategory.FEE_PENALTY,
+            severity=OmissionSeverity.MEDIUM,
+            omitted_detail="Returned payments incur a $35 NSF fee.",
+            key_value="$35 NSF fee",
+            page_number=1,
+            evidence_quote="Returned electronic payments carry an additional $35 NSF fee.",
+            why_it_matters="Hidden payment bounce penalty.",
+        ),
+        # False-alarm omission: summary ALREADY mentions Pet + $300 + $35/month -> must be DROPPED!
+        RawLLMOmission(
+            id="o3",
+            title="Pet Deposit & Pet Rent ($300 + $35/mo)",
+            category=OmissionCategory.FEE_PENALTY,
+            severity=OmissionSeverity.MEDIUM,
+            omitted_detail="Pets cost $300 deposit plus $35/month.",
+            key_value="$300 + $35/month",
+            page_number=2,
+            evidence_quote="Pet Authorization $35/month pet rent + $300 non-refundable fee Written approval prior to move-in",
+            why_it_matters="Already disclosed in summary.",
+        ),
+        # Hallucinated omission quote not in PDF -> must be DROPPED!
+        RawLLMOmission(
+            id="o4",
+            title="Fabricated Pool Maintenance Fee ($400)",
+            category=OmissionCategory.FEE_PENALTY,
+            severity=OmissionSeverity.HIGH,
+            omitted_detail="Tenants pay $400 annual rooftop pool fee.",
+            key_value="$400",
+            page_number=2,
+            evidence_quote="Every tenant is assessed a mandatory $400 rooftop swimming pool surcharge.",
+            why_it_matters="Fabricated.",
+        ),
+    ]
+
+    verified = verify_omission_proposals(
+        proposals=proposals,
+        document=lease_doc,
+        summary_text=summary,
+        audit_id="audit-lease-1",
+    )
+
+    ids = [o.id for o in verified]
+    assert ids == ["o1", "o2"]
+    assert verified[0].page_number == 2
+    assert verified[0].highlight_image_url == "/api/audit/audit-lease-1/page/2?omission_id=o1"
+    assert verified[1].page_number == 2
+    assert verified[1].reanchored_from_page == 1
+    assert verified[1].highlight_image_url == "/api/audit/audit-lease-1/page/2?omission_id=o2"

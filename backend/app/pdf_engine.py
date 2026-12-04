@@ -26,6 +26,8 @@ VERDICT_HIGHLIGHT_COLORS: dict[Verdict, tuple[float, float, float]] = {
     Verdict.OPINION: (0.58, 0.64, 0.72),        # Neutral slate
 }
 
+OMISSION_HIGHLIGHT_COLOR: tuple[float, float, float] = (0.55, 0.36, 0.96)  # Violet
+
 
 @dataclass(frozen=True)
 class RenderedPageResult:
@@ -460,8 +462,11 @@ def _resolve_verdict_color(verdict: Verdict | str | None) -> tuple[float, float,
     if isinstance(verdict, Verdict):
         return VERDICT_HIGHLIGHT_COLORS.get(verdict, (0.96, 0.62, 0.04))
     if isinstance(verdict, str):
+        upper = verdict.upper()
+        if upper == "OMISSION":
+            return OMISSION_HIGHLIGHT_COLOR
         try:
-            v = Verdict(verdict.upper())
+            v = Verdict(upper)
             return VERDICT_HIGHLIGHT_COLORS[v]
         except ValueError:
             pass

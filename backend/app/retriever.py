@@ -115,5 +115,21 @@ class DocumentRetriever:
         pages = self.retrieve_pages_for_claim(claim_text, top_k=top_k)
         return self.format_pages(pages), [p.page_number for p in pages]
 
+    def format_risk_context(self, top_k: int = 5) -> tuple[str, list[int]]:
+        """Return intact pages most likely to contain fees, penalties, risks, or limitations."""
+        if not self.document.pages:
+            return "", []
+        if self._bm25 is None:
+            return self.get_full_context(), [p.page_number for p in self.document.pages]
+
+        risk_query = (
+            "penalty fee fine late buyout termination early notice cancellation "
+            "deposit non-refundable nsf interest debt liability risk factor headwind "
+            "limitation excluded observational randomized specificity ppv adverse "
+            "restriction covenant waiver auto-renew"
+        )
+        pages = self.retrieve_pages_for_claim(risk_query, top_k=top_k)
+        return self.format_pages(pages), [p.page_number for p in pages]
+
     def format_pages(self, pages: Sequence[ExtractedPage]) -> str:
         return "\n\n".join(self._page_blocks[p.page_number] for p in pages)

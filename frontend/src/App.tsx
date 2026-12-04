@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Check,
   Download,
+  EyeOff,
   FileJson,
   FileUp,
   Info,
@@ -16,6 +17,7 @@ import {
 import { ApiError, fetchHealth, fetchSamples, runAudit } from "./api";
 import { ClaimCard } from "./components/ClaimCard";
 import { EvidenceViewer } from "./components/EvidenceViewer";
+import { OmissionCard } from "./components/OmissionCard";
 import { SampleSelector } from "./components/SampleSelector";
 import { ScoreHeader } from "./components/ScoreHeader";
 import { UploadPanel } from "./components/UploadPanel";
@@ -26,6 +28,7 @@ import type {
   RunAuditParams,
   SamplePackMetadata,
   VerdictFilter,
+  VerifiedOmission,
 } from "./types";
 import {
   downloadJsonReport,
@@ -35,7 +38,7 @@ import {
 const PROGRESS_STAGES = [
   "Extracting PDF text & structured tables",
   "Decomposing summary into atomic claims",
-  "Verifying quotes & cross-page citations",
+  "Verifying quotes & scanning omitted risks",
   "Computing numeric diffs & deterministic Trust Score",
 ];
 
@@ -62,6 +65,7 @@ export default function App() {
 
   const [activeFilter, setActiveFilter] = useState<VerdictFilter>("ALL");
   const [selectedClaimId, setSelectedClaimId] = useState<string | null>(null);
+  const [selectedOmissionId, setSelectedOmissionId] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState<number>(1);
 
   const [uploadOpen, setUploadOpen] = useState<boolean>(false);
@@ -117,6 +121,7 @@ export default function App() {
 
         const initialClaim = pickDefaultClaim(result.claims);
         setSelectedClaimId(initialClaim?.id ?? null);
+        setSelectedOmissionId(null);
         setCurrentPage(initialClaim?.page_number ?? 1);
 
         if (closeDrawerOnSuccess) {
@@ -159,9 +164,17 @@ export default function App() {
   }, []);
 
   const filteredClaims = useMemo(() => {
-    if (!audit) return [];
+    if (!audit || activeFilter === "OMISSIONS") return [];
     if (activeFilter === "ALL") return audit.claims;
     return audit.claims.filter((c) => c.verdict === activeFilter);
+  }, [audit, activeFilter]);
+
+  const visibleOmissions = useMemo(() => {
+    if (!audit || !audit.omissions) return [];
+    if (activeFilter === "ALL" || activeFilter === "OMISSIONS") {
+      return audit.omissions;
+    }
+    return [];
   }, [audit, activeFilter]);
 
   const selectedClaim = useMemo(() => {
@@ -169,30 +182,57 @@ export default function App() {
     return audit.claims.find((c) => c.id === selectedClaimId) ?? null;
   }, [audit, selectedClaimId]);
 
+  const selectedOmission = useMemo(() => {
+    if (!audit || !selectedOmissionId) return null;
+    return audit.omissions.find((o) => o.id === selectedOmissionId) ?? null;
+  }, [audit, selectedOmissionId]);
+
   const handleSelectClaim = useCallback((claim: AuditedClaim) => {
+    setSelectedOmissionId(null);
     setSelectedClaimId(claim.id);
     if (claim.citation_verified && claim.page_number !== null) {
       setCurrentPage(claim.page_number);
     }
   }, []);
 
+  const handleSelectOmission = useCallback((omission: VerifiedOmission) => {
+    setSelectedClaimId(null);
+    setSelectedOmissionId(omission.id);
+    setCurrentPage(omission.page_number);
+  }, []);
+
   const handleFilterChange = useCallback(
     (nextFilter: VerdictFilter) => {
       setActiveFilter(nextFilter);
       if (!audit) return;
+
+      if (nextFilter === "OMISSIONS") {
+        if (audit.omissions.length > 0) {
+          const first = audit.omissions[0];
+          setSelectedClaimId(null);
+          setSelectedOmissionId(first.id);
+          setCurrentPage(first.page_number);
+        }
+        return;
+      }
+
       const matching =
         nextFilter === "ALL"
           ? audit.claims
           : audit.claims.filter((c) => c.verdict === nextFilter);
-      if (matching.length > 0 && !matching.some((c) => c.id === selectedClaimId)) {
+      if (
+        matching.length > 0 &&
+        (selectedOmissionId !== null || !matching.some((c) => c.id === selectedClaimId))
+      ) {
         const nextClaim = matching[0];
+        setSelectedOmissionId(null);
         setSelectedClaimId(nextClaim.id);
         if (nextClaim.citation_verified && nextClaim.page_number !== null) {
           setCurrentPage(nextClaim.page_number);
         }
       }
     },
-    [audit, selectedClaimId]
+    [audit, selectedClaimId, selectedOmissionId]
   );
 
   return (
@@ -457,12 +497,12 @@ export default function App() {
             <section className="grid grid-cols-1 md:grid-cols-3 gap-4 border-t border-slate-200/80 pt-6">
               <div className="rounded-xl border border-slate-200/70 bg-white/80 p-4">
                 <div className="font-mono text-[11px] font-semibold text-emerald-700 mb-1">
-                  01 · NO META-HALLUCINATION
+                  01 · VERIFIED CITATIONS &amp; RE-ANCHORING
                 </div>
                 <p className="text-xs leading-relaxed text-slate-600">
-                  Every LLM-cited quote must pass a deterministic Python substring match
-                  (&ge;85% RapidFuzz + numeric integrity). Wrong pages are automatically
-                  re-anchored; fabricated quotes are downgraded to <code className="font-mono">UNSUPPORTED</code>.
+                  Every cited quote must pass deterministic Python matching (&ge;85% RapidFuzz
+                  + numeric integrity). Wrong pages are automatically re-anchored; unverified
+                  quotes are downgraded to <code className="font-mono">UNSUPPORTED</code>.
                 </p>
               </div>
               <div className="rounded-xl border border-slate-200/70 bg-white/80 p-4">
@@ -471,18 +511,18 @@ export default function App() {
                 </div>
                 <p className="text-xs leading-relaxed text-slate-600">
                   Percentages, currencies, sample sizes, p-values, and notice periods are
-                  extracted into explicit <strong>Claimed vs. Source</strong> pills so
-                  contradictions jump off the screen.
+                  extracted into explicit <strong>Claimed vs. Source</strong> pills alongside a
+                  formula-based Trust Score computed in Python.
                 </p>
               </div>
               <div className="rounded-xl border border-slate-200/70 bg-white/80 p-4">
-                <div className="font-mono text-[11px] font-semibold text-amber-700 mb-1">
-                  03 · DETERMINISTIC TRUST SCORE
+                <div className="font-mono text-[11px] font-semibold text-violet-700 mb-1">
+                  03 · REVERSE OMISSION CHECK
                 </div>
                 <p className="text-xs leading-relaxed text-slate-600">
-                  Never invented by an LLM. Computed transparently in Python from verified
-                  counts while excluding non-verifiable <code className="font-mono">OPINION</code> filler
-                  from the denominator.
+                  Scans the source PDF in reverse to catch material penalties, buyout clauses,
+                  debt, or study limitations completely left out of the summary—verified and
+                  highlighted in violet on the exact page.
                 </p>
               </div>
             </section>
@@ -519,45 +559,93 @@ export default function App() {
             {/* Main Split Pane: 45% Claims List / 55% Evidence Viewer */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
               {/* Left Column (45% -> 5 of 12 cols) */}
-              <div className="lg:col-span-5 space-y-3">
-                <div className="flex items-center justify-between px-0.5">
-                  <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    Audited Claims ({filteredClaims.length} of {audit.claims.length})
-                  </h2>
-                  {activeFilter !== "ALL" && (
-                    <button
-                      type="button"
-                      onClick={() => handleFilterChange("ALL")}
-                      className="text-xs font-medium text-slate-600 underline hover:text-slate-900 cursor-pointer"
-                    >
-                      Show all
-                    </button>
-                  )}
-                </div>
+              <div className="lg:col-span-5 space-y-5">
+                {activeFilter !== "OMISSIONS" && (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between px-0.5">
+                      <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                        Audited Claims ({filteredClaims.length} of {audit.claims.length})
+                      </h2>
+                      {activeFilter !== "ALL" && (
+                        <button
+                          type="button"
+                          onClick={() => handleFilterChange("ALL")}
+                          className="text-xs font-medium text-slate-600 underline hover:text-slate-900 cursor-pointer"
+                        >
+                          Show all
+                        </button>
+                      )}
+                    </div>
 
-                {filteredClaims.length === 0 ? (
+                    {filteredClaims.length === 0 ? (
+                      <div className="rounded-xl border border-slate-200 bg-white p-8 text-center">
+                        <p className="text-sm font-medium text-slate-700">
+                          No claims match the <span className="font-mono">{activeFilter}</span> filter.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => handleFilterChange("ALL")}
+                          className="mt-2.5 text-xs font-semibold text-slate-900 underline cursor-pointer"
+                        >
+                          Reset filter
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {filteredClaims.map((claim) => (
+                          <ClaimCard
+                            key={claim.id}
+                            claim={claim}
+                            isSelected={
+                              selectedOmissionId === null && claim.id === selectedClaimId
+                            }
+                            onSelect={handleSelectClaim}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {visibleOmissions.length > 0 && (
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between px-0.5">
+                      <div className="flex items-center gap-1.5">
+                        <EyeOff className="h-3.5 w-3.5 text-violet-600" />
+                        <h2 className="text-xs font-semibold uppercase tracking-wider text-violet-800">
+                          Material Omissions ({visibleOmissions.length})
+                        </h2>
+                      </div>
+                      <span className="text-[11px] text-slate-500">
+                        In PDF · Missing from summary
+                      </span>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {visibleOmissions.map((omission) => (
+                        <OmissionCard
+                          key={omission.id}
+                          omission={omission}
+                          isSelected={omission.id === selectedOmissionId}
+                          onSelect={handleSelectOmission}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {activeFilter === "OMISSIONS" && visibleOmissions.length === 0 && (
                   <div className="rounded-xl border border-slate-200 bg-white p-8 text-center">
                     <p className="text-sm font-medium text-slate-700">
-                      No claims match the <span className="font-mono">{activeFilter}</span> filter.
+                      No omitted risk clauses detected for this audit.
                     </p>
                     <button
                       type="button"
                       onClick={() => handleFilterChange("ALL")}
                       className="mt-2.5 text-xs font-semibold text-slate-900 underline cursor-pointer"
                     >
-                      Reset filter
+                      Show all claims
                     </button>
-                  </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {filteredClaims.map((claim) => (
-                      <ClaimCard
-                        key={claim.id}
-                        claim={claim}
-                        isSelected={claim.id === selectedClaimId}
-                        onSelect={handleSelectClaim}
-                      />
-                    ))}
                   </div>
                 )}
               </div>
@@ -569,6 +657,7 @@ export default function App() {
                   documentTitle={audit.document_title}
                   pageCount={audit.page_count}
                   selectedClaim={selectedClaim}
+                  selectedOmission={selectedOmission}
                   currentPage={currentPage}
                   onPageChange={setCurrentPage}
                 />

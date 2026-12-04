@@ -121,6 +121,8 @@ def test_audit_earnings_sample_runs_real_verifier_and_renders_pngs(client):
     assert parsed.counts.unsupported >= 1
     assert parsed.counts.opinion >= 1
     assert parsed.trust_score == compute_trust_score(parsed.counts)
+    assert len(parsed.omissions) >= 2
+    assert any("$1.1 billion" in (o.key_value or "") for o in parsed.omissions)
 
     # Confirm real verifier.py cross-page re-anchoring fired on the $5.4B cash claim (p1 -> p3)
     reanchored = [c for c in parsed.claims if c.reanchored_from_page is not None]
@@ -150,6 +152,13 @@ def test_audit_earnings_sample_runs_real_verifier_and_renders_pngs(client):
     assert png_resp.headers.get("x-highlight-applied") == "true"
     assert int(png_resp.headers.get("x-highlight-rects", "0")) >= 1
 
+    # Also verify omission PNG rendering on earnings pack ($1.1B debt omission on Page 3)
+    debt_omission = next(o for o in parsed.omissions if "$1.1 billion" in (o.key_value or ""))
+    debt_png = client.get(debt_omission.highlight_image_url)
+    assert debt_png.status_code == 200
+    assert debt_png.content.startswith(b"\x89PNG\r\n\x1a\n")
+    assert debt_png.headers.get("x-highlight-applied") == "true"
+
     cash_png_resp = client.get(cash_claim.highlight_image_url)
     assert cash_png_resp.status_code == 200
     assert cash_png_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
@@ -171,6 +180,22 @@ def test_audit_clinical_and_lease_samples_work_end_to_end(client):
         assert png_resp.status_code == 200
         assert png_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
 
+        # Confirm reverse omission detection surfaced verified omissions & renders violet PNG
+        assert len(parsed.omissions) >= 2
+        first_omission = parsed.omissions[0]
+        assert first_omission.citation_verified is True
+        omission_png = client.get(first_omission.highlight_image_url)
+        assert omission_png.status_code == 200
+        assert omission_png.headers["content-type"] == "image/png"
+        assert omission_png.content.startswith(b"\x89PNG\r\n\x1a\n")
+        assert omission_png.headers.get("x-highlight-applied") == "true"
+
+        if sample_id == "student_lease":
+            assert any("$2,700" in (o.key_value or "") for o in parsed.omissions)
+            nsf = next(o for o in parsed.omissions if "$35 NSF" in (o.key_value or ""))
+            assert nsf.reanchored_from_page == 1
+            assert nsf.page_number == 2
+
 
 def test_audit_multipart_pdf_upload_with_supported_contradicted_and_unsupported(client):
     custom_pdf = _make_custom_pdf(
@@ -186,7 +211,8 @@ def test_audit_multipart_pdf_upload_with_supported_contradicted_and_unsupported(
                 ],
             ),
             (
-                "Safety compliance audits were completed with zero OSHA recordable incidents in Q4 2026.",
+                "Safety compliance audits were completed with zero OSHA recordable incidents in Q4 2026.\n"
+                "Early contract termination incurs a mandatory $500,000 penalty and 90 days written notice.",
                 None,
             ),
         ]
@@ -218,6 +244,14 @@ def test_audit_multipart_pdf_upload_with_supported_contradicted_and_unsupported(
     assert png_resp.status_code == 200
     assert png_resp.headers["content-type"] == "image/png"
     assert png_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+    # Generic uploaded PDF must also detect the omitted $500,000 termination penalty!
+    assert len(parsed.omissions) >= 1
+    assert any("500,000" in o.evidence_quote for o in parsed.omissions)
+    om_png = client.get(parsed.omissions[0].highlight_image_url)
+    assert om_png.status_code == 200
+    assert om_png.content.startswith(b"\x89PNG\r\n\x1a\n")
+    assert om_png.headers.get("x-highlight-applied") == "true"
 
 
 def test_audit_auto_generate_summary_mode(client):
@@ -301,6 +335,7 @@ def test_page_endpoint_error_cases(client):
     aid = audit["audit_id"]
     assert client.get(f"/api/audit/{aid}/page/99").status_code == 400
     assert client.get(f"/api/audit/{aid}/page/1?claim_id=invalid_claim").status_code == 404
+    assert client.get(f"/api/audit/{aid}/page/1?omission_id=invalid_omission").status_code == 404
 
     # Page render without claim_id still succeeds as clean PNG
     clean_png = client.get(f"/api/audit/{aid}/page/1")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 import uuid
@@ -27,7 +28,7 @@ from .pdf_engine import (
 )
 from .retriever import DocumentRetriever
 from .samples import ensure_sample_pdfs, list_sample_metadata, load_sample_pack
-from .schemas import AuditedClaim, AuditResponse, SamplePackMetadata
+from .schemas import AuditedClaim, AuditResponse, SamplePackMetadata, VerifiedOmission
 from .verifier import build_audit_response
 
 
@@ -42,6 +43,7 @@ class CachedAuditEntry:
     pdf_bytes: bytes
     response: AuditResponse
     claims_by_id: dict[str, AuditedClaim]
+    omissions_by_id: dict[str, VerifiedOmission]
     created_at: float
     rendered_pages: dict[tuple[int, Optional[str]], RenderedPageResult] = field(
         default_factory=dict
@@ -73,6 +75,7 @@ class AuditCache:
             pdf_bytes=pdf_bytes,
             response=response,
             claims_by_id={c.id: c for c in response.claims},
+            omissions_by_id={o.id: o for o in response.omissions},
             created_at=now,
         )
         with self._lock:
@@ -297,22 +300,32 @@ async def run_audit(
             active_summary,
             max_claims=settings.max_claims,
         )
-        proposals = await llm.verify_claims(
-            claims=decomposed_claims,
-            document=document,
-            retriever=retriever,
+        # Run forward claim verification and reverse omission detection in parallel
+        proposals, omission_proposals = await asyncio.gather(
+            llm.verify_claims(
+                claims=decomposed_claims,
+                document=document,
+                retriever=retriever,
+            ),
+            llm.detect_omissions(
+                summary_text=active_summary,
+                document=document,
+                retriever=retriever,
+                max_omissions=5,
+            ),
         )
     except LLMConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except LLMClientError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    # Deterministic verification: quote re-anchoring, numeric diff, and Trust Score
+    # Deterministic verification: quote re-anchoring, numeric diff, omission filter, and Trust Score
     audit_id = str(uuid.uuid4())
     response = build_audit_response(
         audit_id=audit_id,
         document=document,
         proposals=proposals,
+        omission_proposals=omission_proposals,
         summary_text=active_summary,
         generated_summary=auto_generate_summary,
         model_used=llm.active_model_label,
@@ -327,6 +340,7 @@ async def get_highlighted_page(
     audit_id: str,
     page_num: int,
     claim_id: Optional[str] = Query(default=None),
+    omission_id: Optional[str] = Query(default=None),
 ) -> Response:
     """Render a 1-indexed PDF page PNG with color-coded PyMuPDF highlight annotations."""
     entry = audit_cache.get(audit_id)
@@ -343,10 +357,23 @@ async def get_highlighted_page(
         )
 
     claim_id_clean = (claim_id or "").strip() or None
+    omission_id_clean = (omission_id or "").strip() or None
     quote_to_highlight: Optional[str] = None
-    verdict_for_color = None
+    verdict_for_color: Optional[object] = None
+    highlight_cache_tag: Optional[str] = None
 
-    if claim_id_clean is not None:
+    if omission_id_clean is not None:
+        omission = entry.omissions_by_id.get(omission_id_clean)
+        if omission is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Omission '{omission_id_clean}' was not found in audit '{audit_id}'.",
+            )
+        if omission.citation_verified and omission.page_number == page_num:
+            quote_to_highlight = omission.evidence_quote
+            verdict_for_color = "OMISSION"
+            highlight_cache_tag = f"omission:{omission_id_clean}"
+    elif claim_id_clean is not None:
         claim = entry.claims_by_id.get(claim_id_clean)
         if claim is None:
             raise HTTPException(
@@ -360,8 +387,9 @@ async def get_highlighted_page(
         ):
             quote_to_highlight = claim.evidence_quote
             verdict_for_color = claim.verdict
+            highlight_cache_tag = f"claim:{claim_id_clean}"
 
-    cache_key = (page_num, claim_id_clean if quote_to_highlight else None)
+    cache_key = (page_num, highlight_cache_tag)
     rendered = entry.rendered_pages.get(cache_key)
     if rendered is None:
         try:
@@ -369,7 +397,7 @@ async def get_highlighted_page(
                 pdf_bytes=entry.pdf_bytes,
                 page_number=page_num,
                 quote=quote_to_highlight,
-                verdict=verdict_for_color,
+                verdict=verdict_for_color,  # type: ignore[arg-type]
                 dpi=settings.render_dpi,
             )
         except ValueError as exc:

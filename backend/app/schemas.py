@@ -162,6 +162,96 @@ class AuditedClaim(BaseModel):
     numeric_diff: Optional[NumericDiff] = None
 
 
+class OmissionCategory(str, Enum):
+    """Category of a material clause omitted from the summary."""
+
+    FEE_PENALTY = "fee_penalty"
+    TERMINATION_LOCKIN = "termination_lockin"
+    LEGAL_RESTRICTION = "legal_restriction"
+    FINANCIAL_RISK = "financial_risk"
+    METHODOLOGY_LIMITATION = "methodology_limitation"
+    MATERIAL_TERM = "material_term"
+
+    @classmethod
+    def coerce(cls, value: str | None) -> "OmissionCategory":
+        if not value:
+            return cls.MATERIAL_TERM
+        lowered = value.strip().lower().replace("-", "_").replace(" ", "_")
+        mapping = {
+            "fee_penalty": cls.FEE_PENALTY,
+            "fee": cls.FEE_PENALTY,
+            "penalty": cls.FEE_PENALTY,
+            "late_fee": cls.FEE_PENALTY,
+            "termination_lockin": cls.TERMINATION_LOCKIN,
+            "termination": cls.TERMINATION_LOCKIN,
+            "buyout": cls.TERMINATION_LOCKIN,
+            "lockin": cls.TERMINATION_LOCKIN,
+            "legal_restriction": cls.LEGAL_RESTRICTION,
+            "legal": cls.LEGAL_RESTRICTION,
+            "restriction": cls.LEGAL_RESTRICTION,
+            "policy": cls.LEGAL_RESTRICTION,
+            "financial_risk": cls.FINANCIAL_RISK,
+            "financial": cls.FINANCIAL_RISK,
+            "risk": cls.FINANCIAL_RISK,
+            "debt": cls.FINANCIAL_RISK,
+            "methodology_limitation": cls.METHODOLOGY_LIMITATION,
+            "limitation": cls.METHODOLOGY_LIMITATION,
+            "methodology": cls.METHODOLOGY_LIMITATION,
+            "statistical": cls.METHODOLOGY_LIMITATION,
+            "material_term": cls.MATERIAL_TERM,
+        }
+        return mapping.get(lowered, cls.MATERIAL_TERM)
+
+
+class OmissionSeverity(str, Enum):
+    """Risk severity of an omitted material clause."""
+
+    HIGH = "HIGH"
+    MEDIUM = "MEDIUM"
+
+    @classmethod
+    def coerce(cls, value: str | None) -> "OmissionSeverity":
+        if not value:
+            return cls.MEDIUM
+        upper = value.strip().upper()
+        if upper in ("HIGH", "CRITICAL", "SEVERE"):
+            return cls.HIGH
+        return cls.MEDIUM
+
+
+class RawLLMOmission(BaseModel):
+    """Unverified LLM proposal for a material clause omitted from the summary."""
+
+    id: str
+    title: str
+    category: OmissionCategory = OmissionCategory.MATERIAL_TERM
+    severity: OmissionSeverity = OmissionSeverity.MEDIUM
+    omitted_detail: str
+    key_value: Optional[str] = None
+    page_number: Optional[int] = None
+    evidence_quote: Optional[str] = None
+    why_it_matters: str = ""
+
+
+class VerifiedOmission(BaseModel):
+    """Deterministically verified material clause omitted from the audited summary."""
+
+    id: str
+    title: str
+    category: OmissionCategory
+    severity: OmissionSeverity
+    omitted_detail: str
+    key_value: Optional[str] = None
+    page_number: int = Field(..., ge=1)
+    evidence_quote: str
+    citation_verified: bool = True
+    reanchored_from_page: Optional[int] = None
+    match_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    why_it_matters: str
+    highlight_image_url: str
+    source_snippet: Optional[str] = None
+
+
 class ClaimCounts(BaseModel):
     """Exact verdict breakdown used to compute the deterministic Trust Score."""
 
@@ -183,6 +273,7 @@ class AuditResponse(BaseModel):
     formula_note: str = TRUST_SCORE_FORMULA_NOTE
     counts: ClaimCounts
     claims: list[AuditedClaim]
+    omissions: list[VerifiedOmission] = Field(default_factory=list)
     summary_text: Optional[str] = None
     generated_summary: bool = False
     model_used: Optional[str] = None

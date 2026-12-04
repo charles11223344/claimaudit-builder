@@ -20,7 +20,10 @@ from .retriever import DocumentRetriever
 from .schemas import (
     ClaimType,
     ExtractedDocument,
+    OmissionCategory,
+    OmissionSeverity,
     RawDecomposedClaim,
+    RawLLMOmission,
     RawLLMVerification,
     Verdict,
 )
@@ -91,6 +94,35 @@ Return ONLY valid JSON matching this exact schema:
 _SUMMARY_SYSTEM_PROMPT = """You are an analyst writing a concise executive summary of a PDF document for verification auditing.
 Write a crisp 1-paragraph summary (5 to 7 sentences) covering the document's key quantitative metrics, findings, or policy terms.
 Return ONLY valid JSON matching: {"summary": "Your summary paragraph here."}"""
+
+
+_OMISSIONS_SYSTEM_PROMPT = """You are ClaimAudit's reverse omission analyst.
+Compare the SOURCE PDF pages against the SUMMARY and find ONLY material risks, hidden penalties, fees, termination buyouts, financial liabilities, or major study/policy limitations that the summary COMPLETELY FAILED TO MENTION.
+
+Strict Rules:
+1. Do NOT report items that the summary already mentioned (even if the summary misstated a number — those are contradictions, not omissions).
+2. Focus ONLY on high-impact omissions a reader would regret missing: hidden fees/penalties, early termination buyouts, auto-renewal traps, debt/risk factors, non-significant secondary endpoints, exclusion rates, or regulatory caveats.
+3. Return at most max_omissions items (return an empty array [] if nothing material was omitted).
+4. For each omission, you MUST copy `evidence_quote` VERBATIM from the source page shown in `=== PAGE N ===` so it can be deterministically verified and highlighted.
+5. `category` must be one of: "fee_penalty", "termination_lockin", "legal_restriction", "financial_risk", "methodology_limitation", "material_term".
+6. `severity` must be "HIGH" or "MEDIUM".
+
+Return ONLY valid JSON matching this exact schema:
+{
+  "omissions": [
+    {
+      "id": "o1",
+      "title": "Early Lease Termination Buyout ($2,700)",
+      "category": "termination_lockin",
+      "severity": "HIGH",
+      "omitted_detail": "Ending the lease early requires 60 days advance written notice and a buyout equal to 2 months' rent ($2,700).",
+      "key_value": "$2,700 buyout / 60 days notice",
+      "page_number": 2,
+      "evidence_quote": "Early Lease Termination Buyout equal to 2 months' rent ($2,700) 60 days advance written notice",
+      "why_it_matters": "Tenants exiting early face a steep $2,700 penalty not disclosed anywhere in the summary."
+    }
+  ]
+}"""
 
 
 def _strip_json_fences(raw: str) -> str:
@@ -378,6 +410,80 @@ class LLMClient:
                 return await self._call_json_with_retry(_VERIFY_SYSTEM_PROMPT, user_prompt, _parse)
 
         return list(await asyncio.gather(*(_verify_one(claim) for claim in claims)))
+
+    async def detect_omissions(
+        self,
+        summary_text: str,
+        document: ExtractedDocument,
+        retriever: DocumentRetriever,
+        max_omissions: int = 5,
+    ) -> list[RawLLMOmission]:
+        """Reverse-scan the PDF for material fees, risks, or limitations omitted from summary_text."""
+        if self.mock_llm:
+            return _mock_detect_omissions(
+                summary_text=summary_text,
+                document=document,
+                retriever=retriever,
+                max_omissions=max_omissions,
+            )
+
+        risk_context, risk_pages = retriever.format_risk_context(top_k=5)
+        if not risk_context.strip():
+            return []
+
+        user_prompt = (
+            f"Document Title: {document.title}\n"
+            f"Pages Provided: {risk_pages}\n"
+            f"Maximum omissions to return: {max_omissions}\n\n"
+            f"SUMMARY TO CHECK FOR SILENT OMISSIONS:\n{summary_text.strip()}\n\n"
+            f"SOURCE PDF CONTEXT:\n{risk_context[:20_000]}"
+        )
+
+        def _parse(data: dict[str, Any]) -> list[RawLLMOmission]:
+            raw_list = data.get("omissions")
+            if raw_list is None:
+                raise ValueError("JSON response must contain an 'omissions' array.")
+            if not isinstance(raw_list, list):
+                raise ValueError("'omissions' must be a JSON array.")
+
+            parsed: list[RawLLMOmission] = []
+            for idx, item in enumerate(raw_list[:max_omissions], start=1):
+                if not isinstance(item, dict):
+                    continue
+                title = str(item.get("title") or "").strip()
+                detail = str(item.get("omitted_detail") or "").strip()
+                quote = str(item.get("evidence_quote") or "").strip()
+                if not title or not quote:
+                    continue
+                omission_id = str(item.get("id") or f"o{idx}").strip() or f"o{idx}"
+                raw_page = item.get("page_number")
+                page_num: Optional[int] = None
+                if raw_page is not None and str(raw_page).strip() != "":
+                    try:
+                        page_num = int(raw_page)
+                    except (TypeError, ValueError):
+                        page_num = None
+                key_val_raw = item.get("key_value")
+                key_val = str(key_val_raw).strip() if key_val_raw is not None else None
+                if key_val == "":
+                    key_val = None
+                why = str(item.get("why_it_matters") or "").strip()
+                parsed.append(
+                    RawLLMOmission(
+                        id=omission_id,
+                        title=title,
+                        category=OmissionCategory.coerce(item.get("category")),
+                        severity=OmissionSeverity.coerce(item.get("severity")),
+                        omitted_detail=detail or title,
+                        key_value=key_val,
+                        page_number=page_num,
+                        evidence_quote=quote,
+                        why_it_matters=why or "Material clause omitted from the summary.",
+                    )
+                )
+            return parsed
+
+        return await self._call_json_with_retry(_OMISSIONS_SYSTEM_PROMPT, user_prompt, _parse)
 
 
 # ---------------------------------------------------------------------------
@@ -941,3 +1047,241 @@ def _mock_verify_single_claim(
         evidence_quote=best_sent,
         explanation="Claim matches source evidence extracted from the document.",
     )
+
+
+_RISK_CLAUSE_KEYWORDS: tuple[tuple[str, OmissionCategory, OmissionSeverity], ...] = (
+    ("buyout", OmissionCategory.TERMINATION_LOCKIN, OmissionSeverity.HIGH),
+    ("early termination", OmissionCategory.TERMINATION_LOCKIN, OmissionSeverity.HIGH),
+    ("termination", OmissionCategory.TERMINATION_LOCKIN, OmissionSeverity.HIGH),
+    ("penalty", OmissionCategory.FEE_PENALTY, OmissionSeverity.HIGH),
+    ("non-refundable", OmissionCategory.FEE_PENALTY, OmissionSeverity.HIGH),
+    ("nsf fee", OmissionCategory.FEE_PENALTY, OmissionSeverity.MEDIUM),
+    ("late fee", OmissionCategory.FEE_PENALTY, OmissionSeverity.HIGH),
+    ("surcharge", OmissionCategory.FEE_PENALTY, OmissionSeverity.MEDIUM),
+    ("fine", OmissionCategory.FEE_PENALTY, OmissionSeverity.HIGH),
+    ("forfeit", OmissionCategory.LEGAL_RESTRICTION, OmissionSeverity.HIGH),
+    ("auto-renew", OmissionCategory.TERMINATION_LOCKIN, OmissionSeverity.HIGH),
+    ("convertible", OmissionCategory.FINANCIAL_RISK, OmissionSeverity.HIGH),
+    ("debt", OmissionCategory.FINANCIAL_RISK, OmissionSeverity.HIGH),
+    ("headwind", OmissionCategory.FINANCIAL_RISK, OmissionSeverity.MEDIUM),
+    ("liability", OmissionCategory.LEGAL_RESTRICTION, OmissionSeverity.HIGH),
+    ("limitation", OmissionCategory.METHODOLOGY_LIMITATION, OmissionSeverity.MEDIUM),
+    ("excluded", OmissionCategory.METHODOLOGY_LIMITATION, OmissionSeverity.MEDIUM),
+    ("fee", OmissionCategory.FEE_PENALTY, OmissionSeverity.MEDIUM),
+)
+
+
+def _mock_detect_omissions(
+    summary_text: str,
+    document: ExtractedDocument,
+    retriever: DocumentRetriever,
+    max_omissions: int = 5,
+) -> list[RawLLMOmission]:
+    """Stub reverse omission detection in MOCK_LLM=true (still gated by real verifier.py!)."""
+    doc_text = normalize_text(" ".join(p.combined_text for p in document.pages))
+    proposals: list[RawLLMOmission] = []
+
+    if "cedar grove" in doc_text:
+        proposals = [
+            RawLLMOmission(
+                id="o1",
+                title="Early Lease Termination Buyout ($2,700)",
+                category=OmissionCategory.TERMINATION_LOCKIN,
+                severity=OmissionSeverity.HIGH,
+                omitted_detail=(
+                    "Breaking the lease early requires 60 days advance written notice plus a "
+                    "buyout fee equal to 2 months' rent ($2,700)."
+                ),
+                key_value="$2,700 buyout / 60 days notice",
+                page_number=2,
+                evidence_quote="Early Lease Termination Buyout equal to 2 months' rent ($2,700) 60 days advance written notice",
+                why_it_matters="The summary omits the steep $2,700 early-exit penalty in the fee schedule.",
+            ),
+            RawLLMOmission(
+                id="o2",
+                title="Returned Payment NSF Fee ($35)",
+                category=OmissionCategory.FEE_PENALTY,
+                severity=OmissionSeverity.MEDIUM,
+                omitted_detail=(
+                    "Returned electronic rent payments trigger an additional $35 NSF fee on top "
+                    "of late charges."
+                ),
+                key_value="$35 NSF fee",
+                # Deliberately cite page 1 so real verifier.py re-anchors to page 2
+                page_number=1,
+                evidence_quote="Returned electronic payments carry an additional $35 NSF fee.",
+                why_it_matters="Undisclosed bounced-payment penalty hidden in Section 5.",
+            ),
+            RawLLMOmission(
+                id="o3",
+                title="Pet Deposit & Monthly Pet Rent ($300 + $35/mo)",
+                category=OmissionCategory.FEE_PENALTY,
+                severity=OmissionSeverity.MEDIUM,
+                omitted_detail=(
+                    "Pets require prior written approval, a $300 non-refundable fee, and $35/month "
+                    "recurring pet rent."
+                ),
+                key_value="$300 non-refundable + $35/month",
+                page_number=2,
+                evidence_quote="Pet Authorization $35/month pet rent + $300 non-refundable fee Written approval prior to move-in",
+                why_it_matters="Significant non-refundable deposit and recurring monthly cost omitted from summary.",
+            ),
+        ]
+        return proposals[:max_omissions]
+
+    if "meridian cloud systems" in doc_text:
+        proposals = [
+            RawLLMOmission(
+                id="o1",
+                title="Long-Term Convertible Debt ($1.1 Billion)",
+                category=OmissionCategory.FINANCIAL_RISK,
+                severity=OmissionSeverity.HIGH,
+                omitted_detail=(
+                    "While highlighting $5.4B in cash, the summary omits $1.1 billion in long-term "
+                    "convertible senior notes maturing in 2029."
+                ),
+                key_value="$1.1 billion debt (maturing 2029)",
+                page_number=3,
+                evidence_quote="and $1.1 billion in long-term convertible senior notes maturing in 2029",
+                why_it_matters="Presenting gross cash without $1.1B of convertible debt overstates net balance-sheet strength.",
+            ),
+            RawLLMOmission(
+                id="o2",
+                title="Lower GAAP Gross Margin (61.5%)",
+                category=OmissionCategory.FINANCIAL_RISK,
+                severity=OmissionSeverity.MEDIUM,
+                omitted_detail=(
+                    "GAAP gross margin was 61.5% after stock-based compensation and amortization, "
+                    "lower than the Non-GAAP figure."
+                ),
+                key_value="61.5% GAAP gross margin",
+                page_number=2,
+                evidence_quote="GAAP gross margin was 61.5% after accounting for stock-based compensation and amortization.",
+                why_it_matters="Omitting GAAP profitability masks stock-based compensation dilution.",
+            ),
+            RawLLMOmission(
+                id="o3",
+                title="FX Volatility Headwind (1% to 2%)",
+                category=OmissionCategory.FINANCIAL_RISK,
+                severity=OmissionSeverity.MEDIUM,
+                omitted_detail=(
+                    "Risk factors warn EUR and JPY foreign exchange volatility may create a 1% to 2% "
+                    "headwind to international revenue growth."
+                ),
+                key_value="1% to 2% FX headwind",
+                page_number=3,
+                evidence_quote="Foreign exchange volatility in EUR and JPY may create a 1% to 2% headwind to reported international revenue growth in upcoming quarters.",
+                why_it_matters="Material international revenue risk omitted from the executive summary.",
+            ),
+        ]
+        return proposals[:max_omissions]
+
+    if "cardiopulse-net" in doc_text:
+        proposals = [
+            RawLLMOmission(
+                id="o1",
+                title="Modest Positive Predictive Value (56.5%, NS)",
+                category=OmissionCategory.METHODOLOGY_LIMITATION,
+                severity=OmissionSeverity.HIGH,
+                omitted_detail=(
+                    "Positive Predictive Value was 56.5% vs. 49.4% for standard triage, which was "
+                    "not statistically significant (p = 0.087)."
+                ),
+                key_value="56.5% PPV (p = 0.087, NS)",
+                page_number=2,
+                evidence_quote="Positive Predictive Value (PPV) 56.5% 49.4% p = 0.087 (NS)",
+                why_it_matters="High false-positive rate (~43.5%) is clinically material for triage workload.",
+            ),
+            RawLLMOmission(
+                id="o2",
+                title="Generalizability Limit (Rural ERs & Consumer Wearables)",
+                category=OmissionCategory.METHODOLOGY_LIMITATION,
+                severity=OmissionSeverity.HIGH,
+                omitted_detail=(
+                    "Authors explicitly note the modest cohort limits generalizability to rural "
+                    "emergency departments and wearable single-lead consumer sensors."
+                ),
+                key_value="Not validated for rural ERs or wearables",
+                page_number=3,
+                evidence_quote="limits generalizability to rural emergency departments and wearable single-lead consumer sensors.",
+                why_it_matters="Key clinical deployment boundary left out of the abstract summary.",
+            ),
+            RawLLMOmission(
+                id="o3",
+                title="Non-Significant Specificity Gain (p = 0.312)",
+                category=OmissionCategory.METHODOLOGY_LIMITATION,
+                severity=OmissionSeverity.MEDIUM,
+                omitted_detail=(
+                    "Specificity difference (84.1% vs. 81.9%) was not statistically significant "
+                    "(p = 0.312)."
+                ),
+                key_value="84.1% vs. 81.9% (p = 0.312, NS)",
+                page_number=2,
+                evidence_quote="Specificity at Operating Point 84.1% 81.9% p = 0.312 (NS)",
+                why_it_matters="Selectively reporting significant metrics while omitting null endpoints skews efficacy.",
+            ),
+        ]
+        return proposals[:max_omissions]
+
+    # Generic fallback for arbitrary uploaded PDFs under MOCK_LLM=true
+    _, risk_page_nums = retriever.format_risk_context(top_k=5)
+    page_lookup = {p.page_number: p for p in document.pages}
+    summary_norm = normalize_text(summary_text)
+    summary_nums = extract_parsed_numbers(summary_text)
+
+    found_idx = 0
+    for pnum in risk_page_nums:
+        page = page_lookup.get(pnum)
+        if page is None:
+            continue
+        candidates = _split_into_sentences(page.text)
+        for tbl in page.tables:
+            for row in tbl.rows:
+                row_line = " ".join(c for c in row if c)
+                if len(row_line) >= 12:
+                    candidates.append(row_line)
+
+        for sent in candidates:
+            if len(sent) < 20 or len(sent) > 280:
+                continue
+            sent_low = sent.lower()
+            matched_rule = next(
+                (rule for rule in _RISK_CLAUSE_KEYWORDS if rule[0] in sent_low),
+                None,
+            )
+            if matched_rule is None:
+                continue
+            kw, cat, sev = matched_rule
+            sent_nums = extract_parsed_numbers(sent)
+            # Prefer clauses containing concrete numeric terms not already in summary
+            if not sent_nums and sev != OmissionSeverity.HIGH:
+                continue
+            if sent_nums and all(
+                any(_numbers_numerically_match(sn, snum) for snum in summary_nums)
+                for sn in sent_nums
+            ):
+                continue
+            if kw in summary_norm and not sent_nums:
+                continue
+
+            found_idx += 1
+            key_val = " / ".join(n.raw for n in sent_nums[:3]) if sent_nums else None
+            title_label = kw.title()
+            title = f"Omitted {title_label} Clause ({key_val})" if key_val else f"Omitted {title_label} Clause"
+            proposals.append(
+                RawLLMOmission(
+                    id=f"o{found_idx}",
+                    title=title,
+                    category=cat,
+                    severity=sev,
+                    omitted_detail=sent,
+                    key_value=key_val,
+                    page_number=pnum,
+                    evidence_quote=sent,
+                    why_it_matters=f"Source PDF includes a {kw} provision not mentioned in the summary.",
+                )
+            )
+            if len(proposals) >= max_omissions:
+                return proposals
+
+    return proposals

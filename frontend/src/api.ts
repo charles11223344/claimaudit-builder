@@ -89,13 +89,22 @@ export interface PageImagePayload {
   highlightRects: number;
 }
 
+export interface PageHighlightTarget {
+  kind: "claim" | "omission";
+  id: string;
+}
+
 export async function fetchPageImage(
   auditId: string,
   pageNum: number,
-  claimId?: string | null,
+  target?: PageHighlightTarget | null,
   signal?: AbortSignal
 ): Promise<PageImagePayload> {
-  const query = claimId ? `?claim_id=${encodeURIComponent(claimId)}` : "";
+  const query = target
+    ? target.kind === "omission"
+      ? `?omission_id=${encodeURIComponent(target.id)}`
+      : `?claim_id=${encodeURIComponent(target.id)}`
+    : "";
   const url = `${API_BASE}/api/audit/${encodeURIComponent(auditId)}/page/${pageNum}${query}`;
   const res = await fetch(url, { signal });
   if (!res.ok) {

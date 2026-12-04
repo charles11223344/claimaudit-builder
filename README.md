@@ -98,16 +98,18 @@ LLM_MODEL=gpt-4o-mini
 
 1. **Deterministic Quote Verification**  
    Every cited quote must pass a Python verifier (`rapidfuzz` normalized substring alignment >= 85% or exact normalized match **plus** a numeric-integrity check that rejects altered numbers like `18%` -> `28%`). Wrong page citations are automatically re-anchored across all pages; unverified quotes are flagged and downgraded to `UNSUPPORTED`.
-2. **Side-by-Side Numeric Diff**  
+2. **Reverse Omission Detection (Source → Summary)**  
+   Runs in parallel with claim verification to scan the source PDF for material clauses silently left out of the summary—such as early termination buyouts, hidden fees, debt obligations, or non-significant secondary endpoints. Every flagged omission is deterministically verified against the PDF, filtered against the summary to avoid false alarms, and highlighted in violet on the rendered page.
+3. **Side-by-Side Numeric Diff**  
    Currencies, percentages, sample sizes (`N=`), `p`-values, dates, and notice periods are extracted into explicit **Claimed vs. Source** diff pills so contradictions stand out immediately.
-3. **Deterministic Trust Score**  
+4. **Deterministic Trust Score**  
    Computed directly in Python while excluding subjective `OPINION` statements from the denominator:
    ```text
    score = clamp(0..100, round(((supported * 1.0 + partial * 0.5 - contradicted * 0.5) / total_verifiable) * 100))
    ```
-4. **Backend PDF Highlighting**  
-   Uses PyMuPDF (`pymupdf`) on the backend to draw verdict-colored highlight annotations (emerald = `SUPPORTED`, crimson = `CONTRADICTED`, amber = `PARTIAL`) with a multi-tier fallback across wrapped lines and multi-cell tables, returning 150 DPI PNGs paired with a collapsible verbatim `<mark>` snippet fallback.
-5. **Stateless & Easy to Run**  
+5. **Backend PDF Highlighting**  
+   Uses PyMuPDF (`pymupdf`) on the backend to draw verdict-colored highlight annotations (emerald = `SUPPORTED`, crimson = `CONTRADICTED`, amber = `PARTIAL`, violet = `OMISSION`) with a multi-tier fallback across wrapped lines and multi-cell tables, returning 150 DPI PNGs paired with a collapsible verbatim `<mark>` snippet fallback.
+6. **Stateless & Easy to Run**  
    No database, no login, and no external vector DB. Uses an in-memory LRU/TTL cache (`max=20` audits, `60 min` TTL), strict upload limits (`MAX_FILE_MB=10`, `MAX_PAGES=30`, `MAX_CLAIMS=25`), and **3 built-in 1-click sample packs**.
 
 ---
@@ -161,7 +163,7 @@ claimaudit-builder/
 │       ├── api.ts           # Typed API client & highlight header parser
 │       ├── types.ts         # Strict TypeScript data models
 │       ├── utils/           # Markdown (.md) & JSON (.json) report exporter
-│       └── components/      # SampleSelector, UploadPanel, ScoreHeader, ClaimCard, EvidenceViewer
+│       └── components/      # SampleSelector, UploadPanel, ScoreHeader, ClaimCard, OmissionCard, EvidenceViewer
 ├── Dockerfile               # Multi-stage build (Node 20 -> Python 3.12 single service)
 ├── docker-compose.yml       # 1-command local Docker startup
 ├── .env.example             # Secret-free configuration template
@@ -205,7 +207,7 @@ npm --prefix frontend run dev
 | `GET /api/health` | Returns service status, active model name (never exposes API keys), mock mode flag, and upload limits |
 | `GET /api/samples` | Lists the 3 prebuilt synthetic demo packs with metadata and pre-filled summaries |
 | `POST /api/audit` | Multipart form (`file` or `sample_id`, `summary_text` or `auto_generate_summary=true`). Runs extraction, retrieval, parallel verification, deterministic quote anchoring & Trust Score, caches bytes in LRU/TTL store, and returns `AuditResponse` |
-| `GET /api/audit/{audit_id}/page/{page_num}?claim_id={id}` | Returns a 150 DPI `image/png` of the PDF page with verdict-colored PyMuPDF highlights and `X-Highlight-Applied` / `X-Highlight-Method` headers |
+| `GET /api/audit/{audit_id}/page/{page_num}?claim_id={id}` (or `?omission_id={id}`) | Returns a 150 DPI `image/png` of the PDF page with verdict- or omission-colored PyMuPDF highlights and `X-Highlight-Applied` / `X-Highlight-Method` headers |
 
 ---
 

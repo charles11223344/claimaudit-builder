@@ -134,9 +134,12 @@ def test_render_highlighted_page_applies_verdict_colors(sample_packs):
     amber_res = render_highlighted_page(
         pdf_bytes, page_number=1, quote=quote, verdict=Verdict.PARTIAL, dpi=150
     )
+    violet_res = render_highlighted_page(
+        pdf_bytes, page_number=1, quote=quote, verdict="OMISSION", dpi=150
+    )
 
     # All renders must be valid PNGs at 150 DPI US Letter (~1275x1650)
-    for res in (baseline, green_res, red_res, amber_res):
+    for res in (baseline, green_res, red_res, amber_res, violet_res):
         assert res.png_bytes[:8] == b"\x89PNG\r\n\x1a\n"
         img = Image.open(BytesIO(res.png_bytes))
         assert img.format == "PNG"
@@ -148,6 +151,7 @@ def test_render_highlighted_page_applies_verdict_colors(sample_packs):
     assert green_res.highlight_applied and green_res.highlight_rect_count >= 1
     assert red_res.highlight_applied and red_res.highlight_rect_count >= 1
     assert amber_res.highlight_applied and amber_res.highlight_rect_count >= 1
+    assert violet_res.highlight_applied and violet_res.highlight_rect_count >= 1
 
     # Verify visual pixel tint in the highlighted bbox matches the verdict color!
     bbox = green_res.matched_bboxes[0]
@@ -155,6 +159,7 @@ def test_render_highlighted_page_applies_verdict_colors(sample_packs):
     green_rgb = _mean_rgb_in_bbox(green_res.png_bytes, bbox, dpi=150)
     red_rgb = _mean_rgb_in_bbox(red_res.png_bytes, bbox, dpi=150)
     amber_rgb = _mean_rgb_in_bbox(amber_res.png_bytes, bbox, dpi=150)
+    violet_rgb = _mean_rgb_in_bbox(violet_res.png_bytes, bbox, dpi=150)
 
     # Green highlight lowers R & B relative to G compared to white background
     assert green_rgb[1] > green_rgb[0] + 15 and green_rgb[1] > green_rgb[2] + 10
@@ -162,8 +167,10 @@ def test_render_highlighted_page_applies_verdict_colors(sample_packs):
     assert red_rgb[0] > red_rgb[1] + 20 and red_rgb[0] > red_rgb[2] + 20
     # Amber highlight keeps R & G higher than B
     assert amber_rgb[0] > amber_rgb[2] + 20 and amber_rgb[1] > amber_rgb[2] + 10
+    # Violet omission highlight keeps B dominant over G
+    assert violet_rgb[2] > violet_rgb[1] + 20
     # Highlighted renders visually differ from unhighlighted baseline
-    assert green_rgb != base_rgb and red_rgb != base_rgb
+    assert green_rgb != base_rgb and red_rgb != base_rgb and violet_rgb != base_rgb
 
 
 def test_render_highlighted_page_handles_table_quote_and_missing_quote_gracefully(sample_packs):

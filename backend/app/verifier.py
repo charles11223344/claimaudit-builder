@@ -21,8 +21,10 @@ from .schemas import (
     ExtractedPage,
     NumericDiff,
     QuoteAnchorResult,
+    RawLLMOmission,
     RawLLMVerification,
     Verdict,
+    VerifiedOmission,
 )
 
 
@@ -705,16 +707,212 @@ def verify_claim_proposal(
     )
 
 
+# ---------------------------------------------------------------------------
+# Deterministic Omission Verification (Source -> Summary Reverse Gate)
+# ---------------------------------------------------------------------------
+
+_GENERIC_OMISSION_WORDS = {
+    "omitted",
+    "hidden",
+    "undisclosed",
+    "missing",
+    "unmentioned",
+    "clause",
+    "policy",
+    "term",
+    "terms",
+    "risk",
+    "risks",
+    "summary",
+    "document",
+    "report",
+    "section",
+    "study",
+    "lease",
+    "contract",
+    "material",
+    "critical",
+    "important",
+    "factor",
+    "factors",
+    "additional",
+    "other",
+    "with",
+    "from",
+    "that",
+    "this",
+    "over",
+    "under",
+    "and",
+    "the",
+    "for",
+    "per",
+    "fee",
+    "fees",
+    "cost",
+    "costs",
+    "returned",
+    "monthly",
+    "annual",
+    "long",
+    "lower",
+    "modest",
+    "gain",
+    "limit",
+}
+
+
+def _is_omission_already_covered_in_summary(
+    proposal: RawLLMOmission,
+    summary_text: Optional[str],
+) -> bool:
+    """Deterministically drop false-alarm omissions already addressed in summary_text."""
+    if not summary_text or not summary_text.strip():
+        return False
+
+    summary_norm = normalize_text(summary_text)
+    summary_nums = extract_parsed_numbers(summary_text)
+    summary_words = set(re.findall(r"[a-z]{3,}", summary_norm))
+
+    # Deduplicated distinctive topic words (including 3-letter domain terms like nsf, ppv, pet)
+    seen_kw: set[str] = set()
+    title_keywords: list[str] = []
+    for w in re.findall(r"[a-z]{3,}", normalize_text(proposal.title)):
+        if w not in _GENERIC_OMISSION_WORDS and w not in seen_kw:
+            seen_kw.add(w)
+            title_keywords.append(w)
+
+    key_nums = [
+        n
+        for n in extract_parsed_numbers(proposal.key_value or "")
+        if n.kind != "date"
+    ]
+
+    # Case 1: Omission specifies key numeric terms (e.g. $2,700, $1.1B, 56.5%)
+    if key_nums:
+        all_nums_present = all(
+            any(_numbers_numerically_match(kn, sn) for sn in summary_nums)
+            for kn in key_nums
+        )
+        if not all_nums_present:
+            return False
+        if not title_keywords:
+            return True
+        matched_kw = sum(1 for kw in title_keywords if kw in summary_words)
+        required_kw = min(2, len(title_keywords))
+        return matched_kw >= required_kw and (matched_kw / len(title_keywords)) >= 0.50
+
+    # Case 2: Purely qualitative omission -> covered only if most distinctive title terms appear in summary
+    if len(title_keywords) >= 2:
+        matched_kw = sum(1 for kw in title_keywords if kw in summary_words)
+        return (matched_kw / len(title_keywords)) >= 0.70
+
+    return False
+
+
+def verify_omission_proposal(
+    proposal: RawLLMOmission,
+    document: ExtractedDocument,
+    summary_text: Optional[str],
+    audit_id: str,
+    threshold: Optional[float] = None,
+) -> Optional[VerifiedOmission]:
+    """Deterministically verify a proposed omission against the PDF and summary.
+
+    Returns None (dropping the proposal) if:
+    - The quoted clause does not exist in the PDF (>=85% + numeric integrity), OR
+    - The summary already covers the clause's key figures and topic.
+    """
+    if not proposal.evidence_quote or not proposal.evidence_quote.strip():
+        return None
+
+    if _is_omission_already_covered_in_summary(proposal, summary_text):
+        return None
+
+    anchor = verify_quote_against_document(
+        quote=proposal.evidence_quote,
+        claimed_page=proposal.page_number,
+        document=document,
+        threshold=threshold,
+    )
+    if not anchor.verified or anchor.matched_page is None:
+        return None
+
+    verified_quote = (
+        proposal.evidence_quote.strip()
+        if anchor.method.endswith("exact_normalized")
+        else (anchor.matched_text or proposal.evidence_quote.strip())
+    )
+
+    why = (proposal.why_it_matters or "").strip()
+    if anchor.reanchored and anchor.original_page is not None:
+        note = (
+            f"Citation re-anchored from page {anchor.original_page} "
+            f"to page {anchor.matched_page}."
+        )
+        why = f"{why} ({note})" if why else note
+
+    return VerifiedOmission(
+        id=proposal.id,
+        title=proposal.title.strip(),
+        category=proposal.category,
+        severity=proposal.severity,
+        omitted_detail=proposal.omitted_detail.strip(),
+        key_value=proposal.key_value.strip() if proposal.key_value and proposal.key_value.strip() else None,
+        page_number=anchor.matched_page,
+        evidence_quote=verified_quote,
+        citation_verified=True,
+        reanchored_from_page=anchor.original_page if anchor.reanchored else None,
+        match_confidence=anchor.match_confidence,
+        why_it_matters=why or "Material clause present in source PDF but omitted from summary.",
+        highlight_image_url=f"/api/audit/{audit_id}/page/{anchor.matched_page}?omission_id={proposal.id}",
+        source_snippet=anchor.source_snippet,
+    )
+
+
+def verify_omission_proposals(
+    proposals: list[RawLLMOmission],
+    document: ExtractedDocument,
+    summary_text: Optional[str],
+    audit_id: str,
+    threshold: Optional[float] = None,
+) -> list[VerifiedOmission]:
+    """Verify, filter, and deduplicate proposed material omissions."""
+    verified: list[VerifiedOmission] = []
+    seen_keys: set[tuple[int, str]] = set()
+
+    for proposal in proposals:
+        item = verify_omission_proposal(
+            proposal=proposal,
+            document=document,
+            summary_text=summary_text,
+            audit_id=audit_id,
+            threshold=threshold,
+        )
+        if item is None:
+            continue
+        dedupe_key = (item.page_number, normalize_text(item.evidence_quote)[:80])
+        if dedupe_key in seen_keys:
+            continue
+        seen_keys.add(dedupe_key)
+        verified.append(item)
+
+    # Sort HIGH severity first, then by page number
+    verified.sort(key=lambda o: (0 if o.severity.value == "HIGH" else 1, o.page_number, o.id))
+    return verified
+
+
 def build_audit_response(
     audit_id: str,
     document: ExtractedDocument,
     proposals: list[RawLLMVerification],
+    omission_proposals: Optional[list[RawLLMOmission]] = None,
     summary_text: Optional[str] = None,
     generated_summary: bool = False,
     model_used: Optional[str] = None,
     threshold: Optional[float] = None,
 ) -> AuditResponse:
-    """Verify all proposed claims deterministically and construct AuditResponse."""
+    """Verify all proposed claims and omissions deterministically and build AuditResponse."""
     audited_claims = [
         verify_claim_proposal(
             proposal=proposal,
@@ -724,6 +922,17 @@ def build_audit_response(
         )
         for proposal in proposals[: settings.max_claims]
     ]
+    verified_omissions = (
+        verify_omission_proposals(
+            proposals=omission_proposals,
+            document=document,
+            summary_text=summary_text,
+            audit_id=audit_id,
+            threshold=threshold,
+        )
+        if omission_proposals
+        else []
+    )
     counts = tally_claim_counts(audited_claims)
     trust_score = compute_trust_score(counts)
     return AuditResponse(
@@ -734,6 +943,7 @@ def build_audit_response(
         formula_note=TRUST_SCORE_FORMULA_NOTE,
         counts=counts,
         claims=audited_claims,
+        omissions=verified_omissions,
         summary_text=summary_text,
         generated_summary=generated_summary,
         model_used=model_used,

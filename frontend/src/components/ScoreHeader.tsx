@@ -118,6 +118,17 @@ export function ScoreHeader({
     });
   }
 
+  if (audit.omissions && audit.omissions.length > 0) {
+    filters.push({
+      key: "OMISSIONS",
+      label: "Omitted Risks",
+      count: audit.omissions.length,
+      activeClass: "bg-violet-600 text-white border-violet-600",
+      idleClass:
+        "bg-violet-50/90 text-violet-800 border-violet-200/90 hover:bg-violet-100/80",
+    });
+  }
+
   return (
     <section className="rounded-2xl border border-slate-200/90 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.04)]">
       {audit.scanned_pdf_warning && (
@@ -219,6 +230,9 @@ export function ScoreHeader({
                       {counts.opinion > 0 && (
                         <> {counts.opinion} opinion claim(s) excluded.</>
                       )}
+                      {audit.omissions.length > 0 && (
+                        <> {audit.omissions.length} omitted risk clause(s) flagged separately.</>
+                      )}
                     </p>
                   </div>
                 )}
@@ -233,6 +247,14 @@ export function ScoreHeader({
               <span className="font-mono">{audit.page_count} pages</span>
               <span>·</span>
               <span className="font-mono">{counts.total_verifiable} verifiable claims</span>
+              {audit.omissions.length > 0 && (
+                <>
+                  <span>·</span>
+                  <span className="font-mono font-medium text-violet-700">
+                    {audit.omissions.length} omitted risk{audit.omissions.length === 1 ? "" : "s"}
+                  </span>
+                </>
+              )}
               {audit.model_used && (
                 <>
                   <span>·</span>

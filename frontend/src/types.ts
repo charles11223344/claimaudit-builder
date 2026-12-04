@@ -13,7 +13,34 @@ export type ClaimType =
   | "date"
   | "opinion";
 
-export type VerdictFilter = "ALL" | Verdict;
+export type VerdictFilter = "ALL" | Verdict | "OMISSIONS";
+
+export type OmissionCategory =
+  | "fee_penalty"
+  | "termination_lockin"
+  | "legal_restriction"
+  | "financial_risk"
+  | "methodology_limitation"
+  | "material_term";
+
+export type OmissionSeverity = "HIGH" | "MEDIUM";
+
+export interface VerifiedOmission {
+  id: string;
+  title: string;
+  category: OmissionCategory;
+  severity: OmissionSeverity;
+  omitted_detail: string;
+  key_value: string | null;
+  page_number: number;
+  evidence_quote: string;
+  citation_verified: boolean;
+  reanchored_from_page: number | null;
+  match_confidence: number;
+  why_it_matters: string;
+  highlight_image_url: string;
+  source_snippet: string | null;
+}
 
 export interface NumericDiff {
   has_numeric: boolean;
@@ -61,6 +88,7 @@ export interface AuditResponse {
   formula_note: string;
   counts: ClaimCounts;
   claims: AuditedClaim[];
+  omissions: VerifiedOmission[];
   summary_text: string | null;
   generated_summary: boolean;
   model_used: string | null;
