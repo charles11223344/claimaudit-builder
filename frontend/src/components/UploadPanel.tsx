@@ -1,10 +1,31 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, ChevronDown, ChevronUp, FileUp, KeyRound, Loader2, X } from "lucide-react";
-import type { ByokConfig, RunAuditParams, SamplePackMetadata } from "../types";
+import type { ByokConfig, HealthQuota, RunAuditParams, SamplePackMetadata } from "../types";
+
+export const BYOK_STORAGE_KEY = "claimaudit_byok_v1";
+
+export function loadSavedByok(): ByokConfig | null {
+  try {
+    const raw = window.localStorage.getItem(BYOK_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ByokConfig>;
+    if (typeof parsed.apiKey === "string" && parsed.apiKey.trim()) {
+      return {
+        apiKey: parsed.apiKey.trim(),
+        baseUrl: typeof parsed.baseUrl === "string" ? parsed.baseUrl.trim() : undefined,
+        model: typeof parsed.model === "string" ? parsed.model.trim() : undefined,
+      };
+    }
+  } catch {
+    // Ignore storage access errors in private browsing contexts
+  }
+  return null;
+}
 
 const PROVIDER_PRESETS = [
-  { label: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" },
   { label: "Groq", baseUrl: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile" },
+  { label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini" },
+  { label: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-4o-mini" },
   { label: "Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai/", model: "gemini-2.5-flash" },
   { label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" },
 ] as const;
@@ -15,6 +36,8 @@ interface UploadPanelProps {
   onSubmit: (params: RunAuditParams) => Promise<void>;
   samples: SamplePackMetadata[];
   initialByok?: ByokConfig | null;
+  quota?: HealthQuota | null;
+  autoExpandByok?: boolean;
   isLoading: boolean;
   maxFileMb?: number;
   maxPages?: number;
@@ -27,6 +50,8 @@ export function UploadPanel({
   onSubmit,
   samples,
   initialByok = null,
+  quota = null,
+  autoExpandByok = false,
   isLoading,
   maxFileMb = 10,
   maxPages = 30,
@@ -39,7 +64,9 @@ export function UploadPanel({
     samples[0]?.sample_id ?? ""
   );
   const [summaryText, setSummaryText] = useState<string>("");
-  const [byokOpen, setByokOpen] = useState<boolean>(Boolean(initialByok?.apiKey));
+  const [byokOpen, setByokOpen] = useState<boolean>(
+    Boolean(initialByok?.apiKey) || autoExpandByok
+  );
   const [apiKey, setApiKey] = useState<string>(initialByok?.apiKey ?? "");
   const [baseUrl, setBaseUrl] = useState<string>(
     initialByok?.baseUrl ?? PROVIDER_PRESETS[0].baseUrl
@@ -47,6 +74,7 @@ export function UploadPanel({
   const [modelName, setModelName] = useState<string>(
     initialByok?.model ?? PROVIDER_PRESETS[0].model
   );
+  const [rememberKey, setRememberKey] = useState<boolean>(() => Boolean(loadSavedByok()));
   const [localError, setLocalError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -57,8 +85,14 @@ export function UploadPanel({
       if (!selectedSampleId && samples[0]) {
         setSelectedSampleId(samples[0].sample_id);
       }
+      if (
+        autoExpandByok ||
+        (quota?.enabled && quota.remaining_today === 0 && !apiKey.trim())
+      ) {
+        setByokOpen(true);
+      }
     }
-  }, [isOpen, samples, selectedSampleId]);
+  }, [isOpen, samples, selectedSampleId, autoExpandByok, quota, apiKey]);
 
   if (!isOpen) return null;
 
@@ -102,18 +136,30 @@ export function UploadPanel({
       return;
     }
 
+    const nextByok: ByokConfig | null = apiKey.trim()
+      ? {
+          apiKey: apiKey.trim(),
+          baseUrl: baseUrl.trim() || undefined,
+          model: modelName.trim() || undefined,
+        }
+      : null;
+
+    try {
+      if (rememberKey && nextByok) {
+        window.localStorage.setItem(BYOK_STORAGE_KEY, JSON.stringify(nextByok));
+      } else {
+        window.localStorage.removeItem(BYOK_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage access errors in private browsing contexts
+    }
+
     await onSubmit({
       file: sourceMode === "upload" ? selectedFile : null,
       sampleId: sourceMode === "sample" ? selectedSampleId : null,
       summaryText: mode === "paste" ? summaryText.trim() : undefined,
       autoGenerateSummary: mode === "self_audit",
-      byok: apiKey.trim()
-        ? {
-            apiKey: apiKey.trim(),
-            baseUrl: baseUrl.trim() || undefined,
-            model: modelName.trim() || undefined,
-          }
-        : null,
+      byok: nextByok,
     });
   };
 
@@ -361,12 +407,76 @@ export function UploadPanel({
                     />
                   </div>
                 </div>
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={rememberKey}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setRememberKey(checked);
+                        if (!checked) {
+                          try {
+                            window.localStorage.removeItem(BYOK_STORAGE_KEY);
+                          } catch {
+                            // ignore
+                          }
+                        }
+                      }}
+                      className="h-3.5 w-3.5 rounded border-slate-300 accent-slate-900"
+                    />
+                    <span>Remember key on this device</span>
+                  </label>
+                  {apiKey.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setApiKey("");
+                        setRememberKey(false);
+                        try {
+                          window.localStorage.removeItem(BYOK_STORAGE_KEY);
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      className="text-[11px] text-slate-400 hover:text-slate-700 underline cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
                 <p className="text-[11px] text-slate-400">
-                  Leave blank to use the server default. Your key stays in memory only for this request.
+                  Leave blank to use the server default. Keys are sent via header only and never stored on the server.
                 </p>
               </div>
             )}
           </div>
+
+          {quota?.enabled && !apiKey.trim() && (
+            <div
+              className={`rounded-lg border px-3 py-2 text-[11px] ${
+                quota.remaining_today === 0
+                  ? "border-amber-200 bg-amber-50 text-amber-800"
+                  : "border-slate-200 bg-slate-50 text-slate-600"
+              }`}
+            >
+              {quota.remaining_today === 0 ? (
+                <span>
+                  {quota.global_exhausted
+                    ? "Today's shared free AI quota is full. Add your own API key above for unlimited audits."
+                    : `All ${quota.per_visitor_limit} free live AI audits used today. Add your own API key above for unlimited audits.`}
+                </span>
+              ) : (
+                <span>
+                  Free live AI audits today:{" "}
+                  <strong className="font-semibold text-slate-900">
+                    {quota.remaining_today} / {quota.per_visitor_limit}
+                  </strong>{" "}
+                  remaining (built-in demos are always free).
+                </span>
+              )}
+            </div>
+          )}
 
           {displayedError && (
             <div

@@ -21,6 +21,11 @@ class Settings(BaseSettings):
     llm_model: str = "gpt-4o-mini"
     mock_llm: bool = False
 
+    # Optional automatic fallback LLM (e.g. OpenRouter when Groq hits rate/quota limits)
+    llm_fallback_base_url: str = "https://openrouter.ai/api/v1"
+    llm_fallback_api_key: str = ""
+    llm_fallback_model: str = "openai/gpt-4o-mini"
+
     # Hard guardrails (stateless MVP limits)
     max_file_mb: int = 10
     max_pages: int = 30
@@ -34,6 +39,12 @@ class Settings(BaseSettings):
     # Ephemeral in-memory LRU cache limits
     audit_cache_max_size: int = 20
     audit_cache_ttl_seconds: int = 3600
+
+    # Public live-AI quota guardrails (prevent API bill spikes on public deployments)
+    daily_live_limit_per_visitor: int = 3
+    daily_global_live_limit: int = 50
+    demo_samples_use_mock: bool = True
+    owner_access_code: str = ""
 
     # Paths
     sample_pdf_dir: Path = Path(__file__).resolve().parent / "sample_pdfs"

@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 from backend.app.config import settings
 from backend.app.llm_client import LLMClient, LLMClientError, LLMConfigurationError
-from backend.app.main import AuditCache, app, audit_cache
+from backend.app.main import AuditCache, app, audit_cache, quota_tracker
 from backend.app.pdf_engine import extract_pdf
 from backend.app.retriever import DocumentRetriever
 from backend.app.samples import ensure_sample_pdfs, load_sample_pack
@@ -28,11 +28,14 @@ from backend.app.verifier import compute_trust_score
 
 @pytest.fixture(autouse=True)
 def reset_runtime_state(monkeypatch):
-    """Ensure clean cache and MOCK_LLM=true by default for API tests."""
+    """Ensure clean cache, quota counters, and MOCK_LLM=true by default for API tests."""
     audit_cache.clear()
+    quota_tracker.reset()
     monkeypatch.setattr(settings, "mock_llm", True)
+    monkeypatch.setattr(settings, "llm_fallback_api_key", "")
     yield
     audit_cache.clear()
+    quota_tracker.reset()
 
 
 @pytest.fixture(scope="module")
@@ -553,6 +556,35 @@ def test_frontend_static_mount_serves_spa_without_shadowing_api(client):
     assert "application/json" in missing_api.headers["content-type"]
 
 
+def test_pwa_manifest_service_worker_and_icons_served(client):
+    from backend.app.main import FRONTEND_INDEX_FILE
+
+    if not FRONTEND_INDEX_FILE.is_file():
+        pytest.skip("frontend/dist not built yet")
+
+    manifest_resp = client.get("/manifest.webmanifest")
+    assert manifest_resp.status_code == 200
+    assert "application/manifest+json" in manifest_resp.headers["content-type"]
+    manifest = manifest_resp.json()
+    assert manifest["name"] == "ClaimAudit"
+    assert manifest["display"] == "standalone"
+    assert len(manifest["icons"]) >= 3
+
+    sw_resp = client.get("/sw.js")
+    assert sw_resp.status_code == 200
+    assert "javascript" in sw_resp.headers["content-type"]
+    assert "no-cache" in sw_resp.headers.get("cache-control", "")
+    assert 'url.pathname.startsWith("/api/")' in sw_resp.text
+
+    apple_icon = client.get("/icons/apple-touch-icon.png")
+    assert apple_icon.status_code == 200
+    assert apple_icon.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+    favicon = client.get("/favicon.svg")
+    assert favicon.status_code == 200
+    assert "<svg" in favicon.text
+
+
 # ---------------------------------------------------------------------------
 # SSE Streaming, Safe Rewrite, and BYOK Security Tests
 # ---------------------------------------------------------------------------
@@ -659,3 +691,233 @@ def test_byok_headers_override_mock_mode_and_block_unsafe_base_urls(client):
     health = client.get("/api/health").json()
     assert health["byok_supported"] is True
     assert "ocr_available" in health
+    assert resolved.max_concurrency <= 2
+
+
+def test_live_quota_enforces_3_per_visitor_global_cap_demo_free_and_byok_bypass(client, monkeypatch):
+    monkeypatch.setattr(settings, "mock_llm", False)
+    monkeypatch.setattr(settings, "llm_api_key", "gsk-fake-server-key-for-test")
+    monkeypatch.setattr(settings, "llm_base_url", "https://api.groq.com/openai/v1")
+    monkeypatch.setattr(settings, "llm_model", "llama-3.3-70b-versatile")
+    monkeypatch.setattr(settings, "daily_live_limit_per_visitor", 3)
+    monkeypatch.setattr(settings, "daily_global_live_limit", 4)
+    monkeypatch.setattr(settings, "demo_samples_use_mock", True)
+    monkeypatch.setattr(settings, "owner_access_code", "owner-secret-123")
+
+    fail_upstream = {"flag": False}
+
+    class _QuotaFakeCompletions:
+        async def create(self, **kwargs: Any) -> Any:
+            if fail_upstream["flag"]:
+                raise RuntimeError("Simulated upstream outage")
+            sys_prompt = kwargs["messages"][0]["content"]
+            if "claim decomposer" in sys_prompt:
+                body = {
+                    "claims": [
+                        {
+                            "id": "c1",
+                            "claim_text": "Fleet uptime reached 99.4%.",
+                            "claim_type": "numeric",
+                            "claimed_value": "99.4%",
+                        }
+                    ]
+                }
+            elif "reverse omission" in sys_prompt:
+                body = {"omissions": []}
+            else:
+                body = {
+                    "verdict": "SUPPORTED",
+                    "claimed_value": "99.4%",
+                    "source_value": "99.4%",
+                    "page_number": 1,
+                    "evidence_quote": "Fleet uptime reached 99.4% in 2026.",
+                    "explanation": "Matches source.",
+                }
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(body)))]
+            )
+
+    fake_openai = SimpleNamespace(chat=SimpleNamespace(completions=_QuotaFakeCompletions()))
+    monkeypatch.setattr(LLMClient, "_get_async_client", lambda self: fake_openai)
+
+    sample_pdf = _make_custom_pdf([("Fleet uptime reached 99.4% in 2026.", None)])
+
+    # 1. Unmodified 1-click built-in demo stays zero-cost and does NOT consume quota
+    demo_resp = client.post(
+        "/api/audit",
+        data={"sample_id": "earnings_q3"},
+        headers={"X-Forwarded-For": "203.0.113.10"},
+    )
+    assert demo_resp.status_code == 200
+    assert (demo_resp.json().get("model_used") or "").startswith("mock (")
+
+    health_before = client.get(
+        "/api/health", headers={"X-Forwarded-For": "203.0.113.10"}
+    ).json()
+    assert health_before["quota"]["enabled"] is True
+    assert health_before["quota"]["remaining_today"] == 3
+
+    # 2. Failed upstream LLM call refunds quota (still 3 left)
+    fail_upstream["flag"] = True
+    failed_resp = client.post(
+        "/api/audit",
+        files={"file": ("fleet.pdf", sample_pdf, "application/pdf")},
+        data={"summary_text": "Fleet uptime reached 99.4%."},
+        headers={"X-Forwarded-For": "203.0.113.10"},
+    )
+    assert failed_resp.status_code == 502
+    fail_upstream["flag"] = False
+    assert (
+        client.get("/api/health", headers={"X-Forwarded-For": "203.0.113.10"})
+        .json()["quota"]["remaining_today"]
+        == 3
+    )
+
+    # 3. Visitor A succeeds 3 times; 4th hits HTTP 429
+    for expected_left in (2, 1, 0):
+        r = client.post(
+            "/api/audit",
+            files={"file": ("fleet.pdf", sample_pdf, "application/pdf")},
+            data={"summary_text": "Fleet uptime reached 99.4%."},
+            headers={"X-Forwarded-For": "203.0.113.10"},
+        )
+        assert r.status_code == 200
+        assert r.json()["model_used"] == "llama-3.3-70b-versatile"
+        q = client.get("/api/health", headers={"X-Forwarded-For": "203.0.113.10"}).json()["quota"]
+        assert q["remaining_today"] == expected_left
+
+    blocked = client.post(
+        "/api/audit/stream",
+        files={"file": ("fleet.pdf", sample_pdf, "application/pdf")},
+        data={"summary_text": "Fleet uptime reached 99.4%."},
+        headers={"X-Forwarded-For": "203.0.113.10"},
+    )
+    assert blocked.status_code == 429
+    assert "3 free live AI audits" in blocked.json()["detail"]
+
+    # 4. BYOK bypasses quota completely for the same visitor
+    byok_ok = client.post(
+        "/api/audit",
+        files={"file": ("fleet.pdf", sample_pdf, "application/pdf")},
+        data={"summary_text": "Fleet uptime reached 99.4%."},
+        headers={
+            "X-Forwarded-For": "203.0.113.10",
+            "X-LLM-API-Key": "sk-visitor-own-key",
+            "X-LLM-Base-Url": "https://api.groq.com/openai/v1",
+            "X-LLM-Model": "llama-3.3-70b-versatile",
+        },
+    )
+    assert byok_ok.status_code == 200
+
+    # 5. Owner access code also bypasses quota
+    owner_ok = client.post(
+        "/api/audit",
+        files={"file": ("fleet.pdf", sample_pdf, "application/pdf")},
+        data={"summary_text": "Fleet uptime reached 99.4%."},
+        headers={
+            "X-Forwarded-For": "203.0.113.10",
+            "X-Owner-Code": "owner-secret-123",
+        },
+    )
+    assert owner_ok.status_code == 200
+
+    # 6. Global daily circuit breaker (limit=4) triggers after visitor B uses the 4th shared slot
+    client.cookies.clear()
+    visitor_b = client.post(
+        "/api/audit",
+        files={"file": ("fleet.pdf", sample_pdf, "application/pdf")},
+        data={"summary_text": "Fleet uptime reached 99.4%."},
+        headers={"X-Forwarded-For": "203.0.113.20"},
+    )
+    assert visitor_b.status_code == 200
+
+    client.cookies.clear()
+    visitor_c = client.post(
+        "/api/audit",
+        files={"file": ("fleet.pdf", sample_pdf, "application/pdf")},
+        data={"summary_text": "Fleet uptime reached 99.4%."},
+        headers={"X-Forwarded-For": "203.0.113.30"},
+    )
+    assert visitor_c.status_code == 429
+    assert "shared free AI quota is full" in visitor_c.json()["detail"]
+
+
+def test_llm_client_fails_over_to_openrouter_fallback_and_isolates_byok(client, monkeypatch):
+    from backend.app.main import get_llm_client
+
+    primary_calls = 0
+    fallback_calls = 0
+
+    class _FailingPrimaryCompletions:
+        async def create(self, **kwargs: Any) -> Any:
+            nonlocal primary_calls
+            primary_calls += 1
+            raise RuntimeError("429 Groq quota exhausted")
+
+    class _HealthyFallbackCompletions:
+        async def create(self, **kwargs: Any) -> Any:
+            nonlocal fallback_calls
+            fallback_calls += 1
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(
+                            content=json.dumps(
+                                {
+                                    "claims": [
+                                        {
+                                            "id": "c1",
+                                            "claim_text": "Revenue was $4.2 billion.",
+                                            "claim_type": "numeric",
+                                            "claimed_value": "$4.2 billion",
+                                        }
+                                    ]
+                                }
+                            )
+                        )
+                    )
+                ]
+            )
+
+    llm = LLMClient(
+        api_key="gsk-primary",
+        base_url="https://api.groq.com/openai/v1",
+        model="llama-3.3-70b-versatile",
+        mock_llm=False,
+        openai_client=SimpleNamespace(chat=SimpleNamespace(completions=_FailingPrimaryCompletions())),
+        fallback_api_key="sk-or-v1-fallback",
+        fallback_base_url="https://openrouter.ai/api/v1",
+        fallback_model="openai/gpt-4o-mini",
+        fallback_openai_client=SimpleNamespace(
+            chat=SimpleNamespace(completions=_HealthyFallbackCompletions())
+        ),
+    )
+
+    claims = asyncio.run(llm.decompose_claims("Revenue was $4.2 billion."))
+    assert len(claims) == 1
+    assert primary_calls == 1
+    assert fallback_calls == 1
+    assert llm.active_model_label == "openai/gpt-4o-mini (fallback)"
+
+    # Subsequent calls on the same audit stick to fallback without re-hitting failing primary
+    claims_second = asyncio.run(llm.decompose_claims("Revenue was $4.2 billion."))
+    assert len(claims_second) == 1
+    assert primary_calls == 1
+    assert fallback_calls == 2
+
+    # Server client inherits fallback key; BYOK client does NOT inherit server's fallback key
+    monkeypatch.setattr(settings, "llm_fallback_api_key", "sk-or-v1-secret-fallback")
+    server_client = get_llm_client(x_llm_api_key=None, x_llm_base_url=None, x_llm_model=None)
+    assert server_client.has_fallback is True
+    byok_client = get_llm_client(
+        x_llm_api_key="sk-user-own",
+        x_llm_base_url="https://api.openai.com/v1",
+        x_llm_model="gpt-4o-mini",
+    )
+    assert byok_client.has_fallback is False
+
+    # Health exposes boolean only, never leaks fallback key
+    health_resp = client.get("/api/health")
+    assert health_resp.status_code == 200
+    assert health_resp.json()["fallback_configured"] is True
+    assert "sk-or-v1-secret-fallback" not in health_resp.text

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import threading
 import time
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import AsyncGenerator, Optional
 from urllib.parse import urlparse
 
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -29,6 +30,7 @@ from .pdf_engine import (
     is_ocr_available,
     render_highlighted_page,
 )
+from .quota import DailyQuotaTracker, VISITOR_COOKIE_NAME, extract_client_ip
 from .retriever import DocumentRetriever
 from .samples import ensure_sample_pdfs, list_sample_metadata, load_sample_pack
 from .schemas import (
@@ -61,6 +63,8 @@ class CachedAuditEntry:
     claims_by_id: dict[str, AuditedClaim]
     omissions_by_id: dict[str, VerifiedOmission]
     created_at: float
+    was_zero_cost_demo: bool = False
+    cached_rewrite: Optional[CorrectedSummaryResponse] = None
     rendered_pages: dict[tuple[int, Optional[str]], RenderedPageResult] = field(
         default_factory=dict
     )
@@ -84,7 +88,13 @@ class AuditCache:
         for key in expired_keys:
             self._store.pop(key, None)
 
-    def put(self, audit_id: str, pdf_bytes: bytes, response: AuditResponse) -> CachedAuditEntry:
+    def put(
+        self,
+        audit_id: str,
+        pdf_bytes: bytes,
+        response: AuditResponse,
+        was_zero_cost_demo: bool = False,
+    ) -> CachedAuditEntry:
         now = time.monotonic()
         entry = CachedAuditEntry(
             audit_id=audit_id,
@@ -93,6 +103,7 @@ class AuditCache:
             claims_by_id={c.id: c for c in response.claims},
             omissions_by_id={o.id: o for o in response.omissions},
             created_at=now,
+            was_zero_cost_demo=was_zero_cost_demo,
         )
         with self._lock:
             self._evict_expired_locked(now)
@@ -126,10 +137,11 @@ audit_cache = AuditCache(
     max_size=settings.audit_cache_max_size,
     ttl_seconds=settings.audit_cache_ttl_seconds,
 )
+quota_tracker = DailyQuotaTracker()
 
 
 # ---------------------------------------------------------------------------
-# Utility Response Models & BYOK Request-Scoped LLM Resolver
+# Utility Response Models, Quota Helpers & BYOK LLM Resolver
 # ---------------------------------------------------------------------------
 
 
@@ -139,17 +151,93 @@ class HealthLimits(BaseModel):
     max_claims: int
 
 
+class HealthQuota(BaseModel):
+    enabled: bool
+    per_visitor_limit: int
+    used_today: int
+    remaining_today: int
+    global_exhausted: bool
+    owner_unlocked: bool = False
+
+
 class HealthResponse(BaseModel):
     status: str
     model: str
     mock_llm: bool
     ocr_available: bool
     byok_supported: bool = True
+    fallback_configured: bool = False
     limits: HealthLimits
+    quota: Optional[HealthQuota] = None
 
 
 class SampleListResponse(BaseModel):
     samples: list[SamplePackMetadata]
+
+
+def _effective_concurrency(base_url: str) -> int:
+    if "groq.com" in (base_url or "").lower():
+        return min(settings.max_concurrent_verifications, 2)
+    return settings.max_concurrent_verifications
+
+
+def _is_owner_request(owner_code: Optional[str]) -> bool:
+    configured = (settings.owner_access_code or "").strip()
+    supplied = (owner_code or "").strip()
+    return bool(configured and supplied and hmac.compare_digest(configured, supplied))
+
+
+def _quota_enabled() -> bool:
+    return (
+        (not settings.mock_llm)
+        and bool(settings.llm_api_key.strip())
+        and (
+            settings.daily_live_limit_per_visitor > 0
+            or settings.daily_global_live_limit > 0
+        )
+    )
+
+
+def _should_use_zero_cost_demo(
+    file: Optional[UploadFile],
+    sample_id: Optional[str],
+    summary_text: Optional[str],
+    auto_generate_summary: bool,
+    has_byok: bool,
+) -> bool:
+    """Keep unmodified 1-click sample packs zero-cost so they don't burn server LLM quota."""
+    return (
+        settings.demo_samples_use_mock
+        and not settings.mock_llm
+        and bool(settings.llm_api_key.strip())
+        and not has_byok
+        and file is None
+        and bool((sample_id or "").strip())
+        and not auto_generate_summary
+        and not (summary_text or "").strip()
+    )
+
+
+def _resolve_visitor_cookie(request: Request) -> tuple[str, bool]:
+    existing = (request.cookies.get(VISITOR_COOKIE_NAME) or "").strip()
+    if existing and 16 <= len(existing) <= 64 and existing.isalnum():
+        return existing, False
+    return uuid.uuid4().hex, True
+
+
+def _attach_visitor_cookie(response: Response, visitor_id: str, request: Request) -> None:
+    is_https = (
+        request.url.scheme == "https"
+        or (request.headers.get("x-forwarded-proto") or "").lower() == "https"
+    )
+    response.set_cookie(
+        key=VISITOR_COOKIE_NAME,
+        value=visitor_id,
+        max_age=365 * 24 * 3600,
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+    )
 
 
 def _validate_custom_base_url(url: str) -> str:
@@ -188,7 +276,7 @@ def get_llm_client(
             base_url=base_url,
             model=model,
             mock_llm=False,
-            max_concurrency=settings.max_concurrent_verifications,
+            max_concurrency=_effective_concurrency(base_url),
         )
 
     return LLMClient(
@@ -196,7 +284,10 @@ def get_llm_client(
         base_url=settings.llm_base_url,
         model=settings.llm_model,
         mock_llm=settings.mock_llm,
-        max_concurrency=settings.max_concurrent_verifications,
+        max_concurrency=_effective_concurrency(settings.llm_base_url),
+        fallback_api_key=settings.llm_fallback_api_key,
+        fallback_base_url=settings.llm_fallback_base_url,
+        fallback_model=settings.llm_fallback_model,
     )
 
 
@@ -315,18 +406,46 @@ def _format_sse(event_name: str, payload: dict) -> str:
 
 
 @app.get("/api/health", response_model=HealthResponse)
-async def health_check() -> HealthResponse:
-    """Return service health, capabilities, and active model name (never exposes secrets)."""
+async def health_check(
+    request: Request,
+    response: Response,
+    x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
+) -> HealthResponse:
+    """Return service health, capabilities, quota status, and active model name (never exposes secrets)."""
+    visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
+    if is_new_cookie:
+        _attach_visitor_cookie(response, visitor_id, request)
+
+    owner_unlocked = _is_owner_request(x_owner_code)
+    quota_on = _quota_enabled()
+    client_ip = extract_client_ip(request)
+    q = quota_tracker.get_status(
+        ip=client_ip,
+        visitor_id=visitor_id,
+        per_visitor_limit=settings.daily_live_limit_per_visitor,
+        global_limit=settings.daily_global_live_limit,
+        enabled=quota_on,
+    )
+
     return HealthResponse(
         status="ok",
         model=settings.llm_model,
         mock_llm=settings.mock_llm,
         ocr_available=is_ocr_available(),
         byok_supported=True,
+        fallback_configured=bool(settings.llm_fallback_api_key.strip()),
         limits=HealthLimits(
             max_file_mb=settings.max_file_mb,
             max_pages=settings.max_pages,
             max_claims=settings.max_claims,
+        ),
+        quota=HealthQuota(
+            enabled=q.enabled,
+            per_visitor_limit=q.per_visitor_limit,
+            used_today=q.used_today,
+            remaining_today=q.per_visitor_limit if owner_unlocked else q.remaining_today,
+            global_exhausted=False if owner_unlocked else q.global_exhausted,
+            owner_unlocked=owner_unlocked,
         ),
     )
 
@@ -339,13 +458,42 @@ async def get_samples() -> SampleListResponse:
 
 @app.post("/api/audit", response_model=AuditResponse)
 async def run_audit(
+    request: Request,
+    http_response: Response,
     file: Optional[UploadFile] = File(default=None),
     sample_id: Optional[str] = Form(default=None),
     summary_text: Optional[str] = Form(default=None),
     auto_generate_summary: bool = Form(default=False),
+    x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
+    x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
     llm: LLMClient = Depends(get_llm_client),
 ) -> AuditResponse:
     """Run the full verifiable claim-audit pipeline and cache PDF bytes for PNG rendering."""
+    visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
+    if is_new_cookie:
+        _attach_visitor_cookie(http_response, visitor_id, request)
+
+    has_byok = bool((x_llm_api_key or "").strip())
+    is_owner = _is_owner_request(x_owner_code)
+    zero_cost_demo = _should_use_zero_cost_demo(
+        file=file,
+        sample_id=sample_id,
+        summary_text=summary_text,
+        auto_generate_summary=auto_generate_summary,
+        has_byok=has_byok,
+    )
+    active_llm = (
+        LLMClient(
+            api_key=llm.api_key,
+            base_url=llm.base_url,
+            model=llm.model,
+            mock_llm=True,
+            max_concurrency=llm.max_concurrency,
+        )
+        if zero_cost_demo
+        else llm
+    )
+
     pdf_bytes, fallback_title, summary_clean = await _resolve_audit_inputs(
         file=file,
         sample_id=sample_id,
@@ -353,7 +501,7 @@ async def run_audit(
         auto_generate_summary=auto_generate_summary,
     )
 
-    # PDF text/table extraction (with automatic OCR fallback when available)
+    # PDF text/table extraction (validate BEFORE consuming any free-tier quota)
     try:
         document = extract_pdf(
             pdf_bytes=pdf_bytes,
@@ -366,25 +514,42 @@ async def run_audit(
         status_code = 413 if "maximum allowed size" in msg.lower() else 400
         raise HTTPException(status_code=status_code, detail=msg) from exc
 
+    client_ip = extract_client_ip(request)
+    charge_quota = (
+        (not active_llm.mock_llm)
+        and (not has_byok)
+        and (not is_owner)
+        and _quota_enabled()
+    )
+    if charge_quota:
+        allowed, reason, _ = quota_tracker.check_and_consume(
+            ip=client_ip,
+            visitor_id=visitor_id,
+            per_visitor_limit=settings.daily_live_limit_per_visitor,
+            global_limit=settings.daily_global_live_limit,
+        )
+        if not allowed:
+            raise HTTPException(status_code=429, detail=reason)
+
     retriever = DocumentRetriever(document, full_doc_page_limit=5)
 
     try:
         active_summary = (
-            await llm.generate_summary(document)
+            await active_llm.generate_summary(document)
             if auto_generate_summary
             else (summary_clean or "")
         )
-        decomposed_claims = await llm.decompose_claims(
+        decomposed_claims = await active_llm.decompose_claims(
             active_summary,
             max_claims=settings.max_claims,
         )
         proposals, omission_proposals = await asyncio.gather(
-            llm.verify_claims(
+            active_llm.verify_claims(
                 claims=decomposed_claims,
                 document=document,
                 retriever=retriever,
             ),
-            llm.detect_omissions(
+            active_llm.detect_omissions(
                 summary_text=active_summary,
                 document=document,
                 retriever=retriever,
@@ -392,8 +557,12 @@ async def run_audit(
             ),
         )
     except LLMConfigurationError as exc:
+        if charge_quota:
+            quota_tracker.refund(client_ip, visitor_id)
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except LLMClientError as exc:
+        if charge_quota:
+            quota_tracker.refund(client_ip, visitor_id)
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     audit_id = str(uuid.uuid4())
@@ -404,22 +573,52 @@ async def run_audit(
         omission_proposals=omission_proposals,
         summary_text=active_summary,
         generated_summary=auto_generate_summary,
-        model_used=llm.active_model_label,
+        model_used=active_llm.active_model_label,
     )
 
-    audit_cache.put(audit_id=audit_id, pdf_bytes=pdf_bytes, response=response)
+    audit_cache.put(
+        audit_id=audit_id,
+        pdf_bytes=pdf_bytes,
+        response=response,
+        was_zero_cost_demo=zero_cost_demo,
+    )
     return response
 
 
 @app.post("/api/audit/stream")
 async def run_audit_stream(
+    request: Request,
     file: Optional[UploadFile] = File(default=None),
     sample_id: Optional[str] = Form(default=None),
     summary_text: Optional[str] = Form(default=None),
     auto_generate_summary: bool = Form(default=False),
+    x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
+    x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
     llm: LLMClient = Depends(get_llm_client),
 ) -> StreamingResponse:
     """Real-time SSE streaming audit endpoint pushing stage progress and verified claims live."""
+    visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
+    has_byok = bool((x_llm_api_key or "").strip())
+    is_owner = _is_owner_request(x_owner_code)
+    zero_cost_demo = _should_use_zero_cost_demo(
+        file=file,
+        sample_id=sample_id,
+        summary_text=summary_text,
+        auto_generate_summary=auto_generate_summary,
+        has_byok=has_byok,
+    )
+    active_llm = (
+        LLMClient(
+            api_key=llm.api_key,
+            base_url=llm.base_url,
+            model=llm.model,
+            mock_llm=True,
+            max_concurrency=llm.max_concurrency,
+        )
+        if zero_cost_demo
+        else llm
+    )
+
     pdf_bytes, fallback_title, summary_clean = await _resolve_audit_inputs(
         file=file,
         sample_id=sample_id,
@@ -427,7 +626,32 @@ async def run_audit_stream(
         auto_generate_summary=auto_generate_summary,
     )
 
+    client_ip = extract_client_ip(request)
+    charge_quota = (
+        (not active_llm.mock_llm)
+        and (not has_byok)
+        and (not is_owner)
+        and _quota_enabled()
+    )
+    if charge_quota:
+        allowed, reason, _ = quota_tracker.check_and_consume(
+            ip=client_ip,
+            visitor_id=visitor_id,
+            per_visitor_limit=settings.daily_live_limit_per_visitor,
+            global_limit=settings.daily_global_live_limit,
+        )
+        if not allowed:
+            raise HTTPException(status_code=429, detail=reason)
+
     async def event_stream() -> AsyncGenerator[str, None]:
+        quota_refunded = False
+
+        def _refund_once() -> None:
+            nonlocal quota_refunded
+            if charge_quota and not quota_refunded:
+                quota_tracker.refund(client_ip, visitor_id)
+                quota_refunded = True
+
         try:
             yield _format_sse(
                 "stage",
@@ -443,6 +667,7 @@ async def run_audit_stream(
                     settings.max_pages,
                 )
             except PDFValidationError as exc:
+                _refund_once()
                 msg = str(exc)
                 status = 413 if "maximum allowed size" in msg.lower() else 400
                 yield _format_sse("error", {"status": status, "detail": msg})
@@ -468,11 +693,11 @@ async def run_audit_stream(
             audit_id = str(uuid.uuid4())
 
             active_summary = (
-                await llm.generate_summary(document)
+                await active_llm.generate_summary(document)
                 if auto_generate_summary
                 else (summary_clean or "")
             )
-            decomposed_claims = await llm.decompose_claims(
+            decomposed_claims = await active_llm.decompose_claims(
                 active_summary,
                 max_claims=settings.max_claims,
             )
@@ -489,10 +714,10 @@ async def run_audit_stream(
                 },
             )
 
-            semaphore = asyncio.Semaphore(max(1, llm.max_concurrency))
+            semaphore = asyncio.Semaphore(max(1, active_llm.max_concurrency))
 
             async def _verify_and_gate(claim_item) -> AuditedClaim:
-                proposal = await llm.verify_single_claim(
+                proposal = await active_llm.verify_single_claim(
                     claim=claim_item,
                     document=document,
                     retriever=retriever,
@@ -505,7 +730,7 @@ async def run_audit_stream(
                 )
 
             omission_task = asyncio.create_task(
-                llm.detect_omissions(
+                active_llm.detect_omissions(
                     summary_text=active_summary,
                     document=document,
                     retriever=retriever,
@@ -565,22 +790,30 @@ async def run_audit_stream(
                 omissions=verified_omissions,
                 summary_text=active_summary,
                 generated_summary=auto_generate_summary,
-                model_used=llm.active_model_label,
+                model_used=active_llm.active_model_label,
                 scanned_pdf_warning=document.is_scanned_warning,
                 ocr_used=document.ocr_used,
             )
-            audit_cache.put(audit_id=audit_id, pdf_bytes=pdf_bytes, response=response)
+            audit_cache.put(
+                audit_id=audit_id,
+                pdf_bytes=pdf_bytes,
+                response=response,
+                was_zero_cost_demo=zero_cost_demo,
+            )
 
             yield _format_sse("complete", response.model_dump(mode="json"))
 
         except LLMConfigurationError as exc:
+            _refund_once()
             yield _format_sse("error", {"status": 503, "detail": str(exc)})
         except LLMClientError as exc:
+            _refund_once()
             yield _format_sse("error", {"status": 502, "detail": str(exc)})
         except Exception as exc:
+            _refund_once()
             yield _format_sse("error", {"status": 500, "detail": f"Audit stream error: {exc}"})
 
-    return StreamingResponse(
+    streaming_resp = StreamingResponse(
         event_stream(),
         media_type="text/event-stream",
         headers={
@@ -589,11 +822,15 @@ async def run_audit_stream(
             "X-Accel-Buffering": "no",
         },
     )
+    if is_new_cookie:
+        _attach_visitor_cookie(streaming_resp, visitor_id, request)
+    return streaming_resp
 
 
 @app.post("/api/audit/{audit_id}/rewrite", response_model=CorrectedSummaryResponse)
 async def rewrite_corrected_summary(
     audit_id: str,
+    x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
     llm: LLMClient = Depends(get_llm_client),
 ) -> CorrectedSummaryResponse:
     """Generate a verified corrected brief fixing contradictions, removing unsupported claims, and adding omissions."""
@@ -604,12 +841,32 @@ async def rewrite_corrected_summary(
             detail="Audit session not found or expired from in-memory cache. Please re-run the audit.",
         )
 
+    has_byok = bool((x_llm_api_key or "").strip())
+    if not has_byok and entry.cached_rewrite is not None:
+        return entry.cached_rewrite
+
+    active_llm = (
+        LLMClient(
+            api_key=llm.api_key,
+            base_url=llm.base_url,
+            model=llm.model,
+            mock_llm=True,
+            max_concurrency=llm.max_concurrency,
+        )
+        if (entry.was_zero_cost_demo and not has_byok)
+        else llm
+    )
+
     try:
-        return await llm.generate_corrected_summary(entry.response)
+        result = await active_llm.generate_corrected_summary(entry.response)
     except LLMConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except LLMClientError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    if not has_byok:
+        entry.cached_rewrite = result
+    return result
 
 
 @app.get("/api/audit/{audit_id}/page/{page_num}")
@@ -720,5 +977,17 @@ if FRONTEND_DIST_DIR.is_dir() and FRONTEND_INDEX_FILE.is_file():
             and candidate.is_file()
             and FRONTEND_DIST_DIR.resolve() in candidate.parents
         ):
+            if candidate.suffix == ".webmanifest":
+                return FileResponse(
+                    str(candidate),
+                    media_type="application/manifest+json",
+                    headers={"Cache-Control": "public, max-age=3600"},
+                )
+            if candidate.name == "sw.js":
+                return FileResponse(
+                    str(candidate),
+                    media_type="application/javascript",
+                    headers={"Cache-Control": "no-cache"},
+                )
             return FileResponse(str(candidate))
         return FileResponse(str(FRONTEND_INDEX_FILE))
