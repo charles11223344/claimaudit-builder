@@ -30,6 +30,20 @@ import {
   downloadMarkdownReport,
 } from "./utils/exportReport";
 
+const AUDIT_STEPS = [
+  { upTo: 28, label: "Extracting PDF text & tables…" },
+  { upTo: 55, label: "Decomposing summary into claims…" },
+  { upTo: 82, label: "Verifying citations & checking omitted risks…" },
+  { upTo: 100, label: "Computing Trust Score…" },
+];
+
+function getProgressLabel(percent: number): string {
+  return (
+    AUDIT_STEPS.find((step) => percent <= step.upTo)?.label ??
+    AUDIT_STEPS[AUDIT_STEPS.length - 1].label
+  );
+}
+
 function pickDefaultClaim(claims: AuditedClaim[]): AuditedClaim | null {
   if (claims.length === 0) return null;
   return (
@@ -48,6 +62,7 @@ export default function App() {
   const [activeSampleId, setActiveSampleId] = useState<string | null>(null);
   const [loadingSampleId, setLoadingSampleId] = useState<string | null>(null);
   const [isAuditing, setIsAuditing] = useState<boolean>(false);
+  const [auditProgress, setAuditProgress] = useState<number>(0);
   const [auditError, setAuditError] = useState<string | null>(null);
 
   const [activeFilter, setActiveFilter] = useState<VerdictFilter>("ALL");
@@ -76,6 +91,22 @@ export default function App() {
   useEffect(() => {
     void loadBootstrap();
   }, [loadBootstrap]);
+
+  useEffect(() => {
+    if (!isAuditing) {
+      setAuditProgress(0);
+      return;
+    }
+    setAuditProgress(14);
+    const interval = window.setInterval(() => {
+      setAuditProgress((prev) => {
+        if (prev >= 92) return prev;
+        const step = prev < 45 ? 7 : prev < 75 ? 4 : 2;
+        return Math.min(92, prev + step);
+      });
+    }, 350);
+    return () => window.clearInterval(interval);
+  }, [isAuditing]);
 
   const executeAudit = useCallback(
     async (params: RunAuditParams, closeDrawerOnSuccess = false) => {
@@ -315,10 +346,29 @@ export default function App() {
           <div
             role="status"
             aria-live="polite"
-            className="flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs font-medium text-slate-700"
+            className="rounded-xl border border-slate-200 bg-white px-4 py-3.5 space-y-2"
           >
-            <Loader2 className="h-4 w-4 animate-spin text-slate-900 shrink-0" />
-            <span>Extracting tables, verifying citations, and checking for omitted risks…</span>
+            <div className="flex items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2 font-medium text-slate-700">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-900 shrink-0" />
+                <span>{getProgressLabel(auditProgress)}</span>
+              </div>
+              <span className="font-mono text-[11px] font-medium text-slate-500">
+                {auditProgress}%
+              </span>
+            </div>
+            <div
+              className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100"
+              role="progressbar"
+              aria-valuenow={auditProgress}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <div
+                className="h-full rounded-full bg-slate-900 transition-all duration-300 ease-out"
+                style={{ width: `${auditProgress}%` }}
+              />
+            </div>
           </div>
         )}
 
