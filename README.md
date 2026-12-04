@@ -1,6 +1,6 @@
 # ClaimAudit
 
-[![Live Demo](https://img.shields.io/badge/Live%20Demo-claimaudit--builder.onrender.com-10b981?style=flat&logo=render&logoColor=white)](https://claimaudit-builder.onrender.com)
+[![Live Demo](https://img.shields.io/badge/Live%20App-www.claimaudit--builder.me-10b981?style=flat)](https://www.claimaudit-builder.me)
 [![CI](https://github.com/charles11223344/claimaudit-builder/actions/workflows/ci.yml/badge.svg)](https://github.com/charles11223344/claimaudit-builder/actions/workflows/ci.yml)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](backend/requirements.txt)
@@ -9,7 +9,8 @@
 
 **Verifiable Anti-Hallucination Claim Auditor for PDF Reports, Research Papers, and Policies.**
 
-> **Live Demo:** **[https://claimaudit-builder.onrender.com](https://claimaudit-builder.onrender.com)** *(Hosted on Render Free Tier — first load after idle may take ~30s to wake up. Runs in zero-cost `MOCK_LLM=true` mode with the real PyMuPDF parser, deterministic verifier, and highlighted page renderer.)*
+> **Live App:** **[https://www.claimaudit-builder.me](https://www.claimaudit-builder.me)** · Render mirror: **[https://claimaudit-builder.onrender.com](https://claimaudit-builder.onrender.com)**  
+> *(Hosted on Render Free Tier — first load after idle may take ~30s to wake up. Built-in sample demos are instant and free; custom PDF uploads include free daily live AI audits or unlimited audits with your own API key.)*
 
 ClaimAudit is a stateless web application that audits an AI-generated summary, memo, or executive brief against a source PDF. It decomposes the summary into atomic factual and numeric claims, verifies every cited quote deterministically against the PDF text, highlights numeric discrepancies (`Claimed` vs. `Source`), renders color-coded evidence highlights directly on the PDF page, and computes a transparent Trust Score in Python.
 
@@ -73,7 +74,7 @@ Then open **http://127.0.0.1:8000** in your browser.
 
 ClaimAudit is an installable Progressive Web App with standalone full-screen mode, home-screen icons, and safe-area support:
 
-- **iPhone / iPad (Safari)**: Open **[https://claimaudit-builder.onrender.com](https://claimaudit-builder.onrender.com)** -> tap **Share** -> **Add to Home Screen**.
+- **iPhone / iPad (Safari)**: Open **[https://www.claimaudit-builder.me](https://www.claimaudit-builder.me)** (or [https://claimaudit-builder.onrender.com](https://claimaudit-builder.onrender.com)) -> tap **Share** -> **Add to Home Screen**.
 - **Android (Chrome / Edge)**: Open the site -> tap **Install app** in the browser menu or footer.
 
 ---
@@ -91,12 +92,17 @@ ClaimAudit is **not locked to any single model**. Edit `.env` (never commit `.en
 | **OpenRouter** | `https://openrouter.ai/api/v1` | `openai/gpt-4o-mini` |
 | **Local Ollama** | `http://localhost:11434/v1` | `llama3.1:8b` (`LLM_API_KEY=ollama`) |
 
-Example `.env` for live audits:
+Example `.env` for live audits (with optional automatic fallback provider):
 ```env
 MOCK_LLM=false
-LLM_BASE_URL=https://api.openai.com/v1
-LLM_API_KEY=your_api_key_here
-LLM_MODEL=gpt-4o-mini
+LLM_BASE_URL=https://api.groq.com/openai/v1
+LLM_API_KEY=your_primary_api_key_here
+LLM_MODEL=llama-3.3-70b-versatile
+
+# Optional automatic failover if the primary provider hits rate or quota limits
+LLM_FALLBACK_BASE_URL=https://openrouter.ai/api/v1
+LLM_FALLBACK_API_KEY=your_fallback_api_key_here
+LLM_FALLBACK_MODEL=openai/gpt-4o-mini
 ```
 
 ---
