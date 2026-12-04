@@ -13,7 +13,7 @@ import json
 import re
 from typing import Any, Callable, Optional, TypeVar
 
-from openai import AsyncOpenAI
+from openai import APIConnectionError, APITimeoutError, AsyncOpenAI, RateLimitError
 
 from .config import settings
 from .retriever import DocumentRetriever
@@ -183,6 +183,10 @@ class LLMClient:
         mock_llm: Optional[bool] = None,
         max_concurrency: Optional[int] = None,
         openai_client: Optional[AsyncOpenAI] = None,
+        fallback_api_key: Optional[str] = None,
+        fallback_base_url: Optional[str] = None,
+        fallback_model: Optional[str] = None,
+        fallback_openai_client: Optional[AsyncOpenAI] = None,
     ) -> None:
         self.api_key = settings.llm_api_key if api_key is None else api_key
         self.base_url = settings.llm_base_url if base_url is None else base_url
@@ -194,10 +198,42 @@ class LLMClient:
             else max_concurrency
         )
         self._client: Optional[AsyncOpenAI] = openai_client
+        self.fallback_api_key = (fallback_api_key or "").strip()
+        self.fallback_base_url = (
+            (fallback_base_url or "").strip() or settings.llm_fallback_base_url
+        )
+        self.fallback_model = (
+            (fallback_model or "").strip() or settings.llm_fallback_model
+        )
+        self._fallback_client: Optional[AsyncOpenAI] = fallback_openai_client
+        self._using_fallback: bool = False
+
+    @property
+    def has_fallback(self) -> bool:
+        return bool(self._fallback_client is not None or self.fallback_api_key)
 
     @property
     def active_model_label(self) -> str:
-        return f"mock ({self.model})" if self.mock_llm else self.model
+        if self.mock_llm:
+            return f"mock ({self.model})"
+        if self._using_fallback and self.has_fallback:
+            return f"{self.fallback_model} (fallback)"
+        return self.model
+
+    @staticmethod
+    def _build_async_client(api_key: str, base_url: str) -> AsyncOpenAI:
+        extra_headers: dict[str, str] = {}
+        if "openrouter.ai" in (base_url or "").lower():
+            extra_headers = {
+                "HTTP-Referer": "https://claimaudit-builder.onrender.com",
+                "X-Title": "ClaimAudit",
+            }
+        return AsyncOpenAI(
+            api_key=api_key,
+            base_url=base_url,
+            timeout=45.0,
+            default_headers=extra_headers or None,
+        )
 
     def _get_async_client(self) -> AsyncOpenAI:
         if self._client is not None:
@@ -207,12 +243,68 @@ class LLMClient:
                 "LLM_API_KEY is not configured. Set LLM_API_KEY in your environment "
                 "or enable MOCK_LLM=true for deterministic local testing."
             )
-        self._client = AsyncOpenAI(
-            api_key=self.api_key,
-            base_url=self.base_url,
-            timeout=45.0,
-        )
+        self._client = self._build_async_client(self.api_key, self.base_url)
         return self._client
+
+    def _get_fallback_async_client(self) -> Optional[AsyncOpenAI]:
+        if self._fallback_client is not None:
+            return self._fallback_client
+        if not self.fallback_api_key:
+            return None
+        self._fallback_client = self._build_async_client(
+            self.fallback_api_key, self.fallback_base_url
+        )
+        return self._fallback_client
+
+    async def _create_completion(
+        self,
+        client: AsyncOpenAI,
+        model_name: str,
+        messages: list[dict[str, str]],
+        max_transient_attempts: int = 3,
+    ) -> Any:
+        for api_attempt in range(max_transient_attempts):
+            try:
+                return await client.chat.completions.create(
+                    model=model_name,
+                    messages=messages,  # type: ignore[arg-type]
+                    response_format={"type": "json_object"},
+                    temperature=0.0,
+                )
+            except LLMConfigurationError:
+                raise
+            except (RateLimitError, APITimeoutError, APIConnectionError) as exc:
+                if api_attempt < max_transient_attempts - 1:
+                    retry_delay = 1.5 * (api_attempt + 1)
+                    resp_obj = getattr(exc, "response", None)
+                    headers = getattr(resp_obj, "headers", None)
+                    if headers and "retry-after" in headers:
+                        try:
+                            retry_delay = min(8.0, max(0.5, float(headers["retry-after"])))
+                        except ValueError:
+                            pass
+                    await asyncio.sleep(retry_delay)
+                    continue
+                raise LLMClientError(
+                    f"LLM API rate-limited or unreachable ({type(exc).__name__}): {exc}"
+                ) from exc
+            except Exception as exc:
+                err_text = str(exc).lower()
+                # Some OpenRouter free models reject json_object response_format; retry without it once
+                if "response_format" in err_text or "json_object" in err_text:
+                    try:
+                        return await client.chat.completions.create(
+                            model=model_name,
+                            messages=messages,  # type: ignore[arg-type]
+                            temperature=0.0,
+                        )
+                    except Exception as inner_exc:
+                        raise LLMClientError(
+                            f"LLM API request failed ({type(inner_exc).__name__}): {inner_exc}"
+                        ) from inner_exc
+                raise LLMClientError(
+                    f"LLM API request failed ({type(exc).__name__}): {exc}"
+                ) from exc
 
     async def _call_json_with_retry(
         self,
@@ -221,8 +313,7 @@ class LLMClient:
         parser: Callable[[dict[str, Any]], T],
         max_retries: int = 1,
     ) -> T:
-        """Call OpenAI-compatible chat completion with JSON mode and 1 automatic retry."""
-        client = self._get_async_client()
+        """Call OpenAI-compatible chat completion with JSON mode, retry, and automatic fallback."""
         messages: list[dict[str, str]] = [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -230,19 +321,33 @@ class LLMClient:
 
         last_error: Optional[Exception] = None
         for attempt in range(max_retries + 1):
-            try:
-                response = await client.chat.completions.create(
-                    model=self.model,
-                    messages=messages,  # type: ignore[arg-type]
-                    response_format={"type": "json_object"},
-                    temperature=0.0,
+            if self._using_fallback and self.has_fallback:
+                fb_client = self._get_fallback_async_client()
+                assert fb_client is not None
+                response = await self._create_completion(
+                    fb_client, self.fallback_model, messages, max_transient_attempts=3
                 )
-            except LLMConfigurationError:
-                raise
-            except Exception as exc:
-                raise LLMClientError(
-                    f"LLM API request failed ({type(exc).__name__}): {exc}"
-                ) from exc
+            else:
+                primary_client = self._get_async_client()
+                try:
+                    # Fewer primary waits when a fallback provider is ready to take over fast
+                    primary_attempts = 2 if self.has_fallback else 3
+                    response = await self._create_completion(
+                        primary_client,
+                        self.model,
+                        messages,
+                        max_transient_attempts=primary_attempts,
+                    )
+                except LLMClientError:
+                    fb_client = self._get_fallback_async_client()
+                    if fb_client is None:
+                        raise
+                    self._using_fallback = True
+                    response = await self._create_completion(
+                        fb_client, self.fallback_model, messages, max_transient_attempts=3
+                    )
+
+            assert response is not None
 
             content = ""
             if response.choices and response.choices[0].message:

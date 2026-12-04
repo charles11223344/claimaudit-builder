@@ -6,7 +6,9 @@ import {
   FileUp,
   Loader2,
   RefreshCw,
+  Share,
   ShieldCheck,
+  Smartphone,
   X,
 } from "lucide-react";
 import {
@@ -22,7 +24,7 @@ import { EvidenceViewer } from "./components/EvidenceViewer";
 import { OmissionCard } from "./components/OmissionCard";
 import { SampleSelector } from "./components/SampleSelector";
 import { ScoreHeader } from "./components/ScoreHeader";
-import { UploadPanel } from "./components/UploadPanel";
+import { UploadPanel, loadSavedByok } from "./components/UploadPanel";
 import type {
   AuditedClaim,
   AuditResponse,
@@ -38,6 +40,29 @@ import {
   downloadJsonReport,
   downloadMarkdownReport,
 } from "./utils/exportReport";
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
+}
+
+function detectStandaloneMode(): boolean {
+  if (typeof window === "undefined") return false;
+  const nav = window.navigator as Navigator & { standalone?: boolean };
+  return (
+    window.matchMedia("(display-mode: standalone)").matches ||
+    Boolean(nav.standalone)
+  );
+}
+
+function detectIosDevice(): boolean {
+  if (typeof window === "undefined") return false;
+  const ua = window.navigator.userAgent || "";
+  const isTouchMac =
+    window.navigator.platform === "MacIntel" &&
+    window.navigator.maxTouchPoints > 1;
+  return /iPad|iPhone|iPod/.test(ua) || isTouchMac;
+}
 
 function pickDefaultClaim(claims: AuditedClaim[]): AuditedClaim | null {
   if (claims.length === 0) return null;
@@ -64,7 +89,8 @@ export default function App() {
   const [streamedClaims, setStreamedClaims] = useState<AuditedClaim[]>([]);
   const [auditError, setAuditError] = useState<string | null>(null);
 
-  const [byok, setByok] = useState<ByokConfig | null>(null);
+  const [byok, setByok] = useState<ByokConfig | null>(() => loadSavedByok());
+  const [byokPromptExpand, setByokPromptExpand] = useState<boolean>(false);
   const [rewriteOpen, setRewriteOpen] = useState<boolean>(false);
   const [rewriteLoading, setRewriteLoading] = useState<boolean>(false);
   const [rewriteError, setRewriteError] = useState<string | null>(null);
@@ -77,6 +103,49 @@ export default function App() {
 
   const [uploadOpen, setUploadOpen] = useState<boolean>(false);
   const [limitationsOpen, setLimitationsOpen] = useState<boolean>(false);
+  const [deferredInstallPrompt, setDeferredInstallPrompt] =
+    useState<BeforeInstallPromptEvent | null>(null);
+  const [isStandalone, setIsStandalone] = useState<boolean>(detectStandaloneMode);
+  const [installGuideOpen, setInstallGuideOpen] = useState<boolean>(false);
+  const isIosDevice = useMemo(() => detectIosDevice(), []);
+
+  useEffect(() => {
+    const handleBeforeInstallPrompt = (event: Event) => {
+      event.preventDefault();
+      setDeferredInstallPrompt(event as BeforeInstallPromptEvent);
+    };
+    const handleAppInstalled = () => {
+      setDeferredInstallPrompt(null);
+      setIsStandalone(true);
+      setInstallGuideOpen(false);
+    };
+    window.addEventListener("beforeinstallprompt", handleBeforeInstallPrompt);
+    window.addEventListener("appinstalled", handleAppInstalled);
+    return () => {
+      window.removeEventListener(
+        "beforeinstallprompt",
+        handleBeforeInstallPrompt
+      );
+      window.removeEventListener("appinstalled", handleAppInstalled);
+    };
+  }, []);
+
+  const handleInstallClick = useCallback(async () => {
+    if (deferredInstallPrompt) {
+      await deferredInstallPrompt.prompt();
+      const choice = await deferredInstallPrompt.userChoice;
+      if (choice.outcome === "accepted") {
+        setDeferredInstallPrompt(null);
+      }
+      return;
+    }
+    if (isIosDevice) {
+      setInstallGuideOpen(true);
+    }
+  }, [deferredInstallPrompt, isIosDevice]);
+
+  const showInstallTrigger =
+    !isStandalone && (deferredInstallPrompt !== null || isIosDevice);
 
   const loadBootstrap = useCallback(async () => {
     setBootError(null);
@@ -160,12 +229,27 @@ export default function App() {
         if (closeDrawerOnSuccess) {
           setUploadOpen(false);
         }
+        setByokPromptExpand(false);
+        void fetchHealth()
+          .then(setHealth)
+          .catch(() => {
+            // Keep existing health state if refresh fails transiently
+          });
       } catch (err: unknown) {
-        setAuditError(
-          err instanceof ApiError
-            ? err.detail
-            : "Unexpected error while running the audit."
-        );
+        if (err instanceof ApiError && err.status === 429) {
+          setAuditError(err.detail);
+          setByokPromptExpand(true);
+          setUploadOpen(true);
+          void fetchHealth()
+            .then(setHealth)
+            .catch(() => {});
+        } else {
+          setAuditError(
+            err instanceof ApiError
+              ? err.detail
+              : "Unexpected error while running the audit."
+          );
+        }
       } finally {
         setIsAuditing(false);
         setLoadingSampleId(null);
@@ -299,7 +383,7 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-[#fafaf8] text-slate-900">
       {/* Clean Single-Row Header */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm pwa-safe-top">
         <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-4 px-4 sm:px-6 h-14">
           <button
             type="button"
@@ -586,30 +670,50 @@ export default function App() {
       </main>
 
       {/* Minimal 1-Line Footer */}
-      <footer className="mt-auto border-t border-slate-200/70 bg-white">
+      <footer className="mt-auto border-t border-slate-200/70 bg-white pwa-safe-bottom">
         <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-2 px-4 sm:px-6 py-3 text-xs text-slate-400">
           <span>
             {health?.ocr_available ? "Digital & scanned PDFs (OCR enabled)" : "Digital PDFs (install Tesseract for OCR)"}
             {health
               ? ` · ${byok?.apiKey ? `Live BYOK (${byok.model || health.model})` : health.mock_llm ? "Demo mode" : health.model}`
               : ""}
+            {health?.quota?.enabled && !byok?.apiKey
+              ? ` · ${health.quota.remaining_today}/${health.quota.per_visitor_limit} free left today`
+              : ""}
           </span>
-          <button
-            type="button"
-            onClick={() => setLimitationsOpen(true)}
-            className="text-slate-500 hover:text-slate-900 underline underline-offset-2 cursor-pointer"
-          >
-            Limitations
-          </button>
+          <div className="flex items-center gap-3 shrink-0">
+            {showInstallTrigger && (
+              <button
+                type="button"
+                onClick={() => void handleInstallClick()}
+                className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 underline underline-offset-2 cursor-pointer"
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                <span>Install app</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setLimitationsOpen(true)}
+              className="text-slate-500 hover:text-slate-900 underline underline-offset-2 cursor-pointer"
+            >
+              Limitations
+            </button>
+          </div>
         </div>
       </footer>
 
       <UploadPanel
         isOpen={uploadOpen}
-        onClose={() => setUploadOpen(false)}
+        onClose={() => {
+          setUploadOpen(false);
+          setByokPromptExpand(false);
+        }}
         onSubmit={(params) => executeAudit(params, true)}
         samples={samples}
         initialByok={byok}
+        quota={health?.quota}
+        autoExpandByok={byokPromptExpand}
         isLoading={isAuditing}
         maxFileMb={health?.limits.max_file_mb ?? 10}
         maxPages={health?.limits.max_pages ?? 30}
@@ -627,6 +731,60 @@ export default function App() {
           void handleOpenRewrite();
         }}
       />
+
+      {installGuideOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="install-guide-modal-title"
+        >
+          <div className="fixed inset-0" onClick={() => setInstallGuideOpen(false)} />
+          <div className="relative z-10 w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-white">
+                  <ShieldCheck className="h-4 w-4 text-emerald-400" />
+                </div>
+                <h2
+                  id="install-guide-modal-title"
+                  className="text-base font-semibold text-slate-900"
+                >
+                  Install ClaimAudit
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInstallGuideOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs leading-relaxed text-slate-500">
+              Add ClaimAudit to your iPhone or iPad Home Screen for a full-screen app experience:
+            </p>
+            <ol className="space-y-2.5 text-xs leading-relaxed text-slate-700 list-decimal pl-4">
+              <li>
+                Tap the{" "}
+                <span className="inline-flex items-center gap-1 font-semibold text-slate-900">
+                  <Share className="h-3.5 w-3.5 inline" />
+                  Share
+                </span>{" "}
+                button in Safari&apos;s toolbar.
+              </li>
+              <li>
+                Scroll down and tap{" "}
+                <span className="font-semibold text-slate-900">
+                  Add to Home Screen
+                </span>
+                , then tap <span className="font-semibold text-slate-900">Add</span>.
+              </li>
+            </ol>
+          </div>
+        </div>
+      )}
 
       {limitationsOpen && (
         <div

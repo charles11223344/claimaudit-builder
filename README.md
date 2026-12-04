@@ -69,6 +69,13 @@ $env:MOCK_LLM="true"; uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
 
 Then open **http://127.0.0.1:8000** in your browser.
 
+### Install as Mobile App (iOS & Android PWA)
+
+ClaimAudit is an installable Progressive Web App with standalone full-screen mode, home-screen icons, and safe-area support:
+
+- **iPhone / iPad (Safari)**: Open **[https://claimaudit-builder.onrender.com](https://claimaudit-builder.onrender.com)** -> tap **Share** -> **Add to Home Screen**.
+- **Android (Chrome / Edge)**: Open the site -> tap **Install app** in the browser menu or footer.
+
 ---
 
 ## Configure Any OpenAI-Compatible LLM Provider
@@ -109,8 +116,8 @@ LLM_MODEL=gpt-4o-mini
    ```
 5. **Real-Time SSE Streaming, Backend PDF Highlighting & OCR Fallback**  
    Streams live stage progress and verified claims over Server-Sent Events (`POST /api/audit/stream`), renders 150 DPI PyMuPDF highlighted PNGs (emerald = `SUPPORTED`, crimson = `CONTRADICTED`, amber = `PARTIAL`, violet = `OMISSION`), and automatically falls back to Tesseract OCR for scanned PDFs when available (pre-installed in `Dockerfile`).
-6. **Stateless, Zero-Login & Optional BYOK**  
-   No database, no login, and no external vector DB. Uses an in-memory LRU/TTL cache (`max=20` audits, `60 min` TTL), strict upload limits (`MAX_FILE_MB=10`, `MAX_PAGES=30`, `MAX_CLAIMS=25`), 3 built-in sample packs, and optional **Bring Your Own API Key (BYOK)** headers (`X-LLM-API-Key`) for live model testing without storing keys on the server.
+6. **Stateless, Zero-Login, Quota Guardrails & Optional BYOK**  
+   No database, no login, and no external vector DB. Uses an in-memory LRU/TTL cache (`max=20` audits, `60 min` TTL), strict upload limits (`MAX_FILE_MB=10`, `MAX_PAGES=30`, `MAX_CLAIMS=25`), per-visitor and global daily live-AI rate limits (`DAILY_LIVE_LIMIT_PER_VISITOR=3`, `DAILY_GLOBAL_LIVE_LIMIT=50`, with zero-cost built-in demos), and optional **Bring Your Own API Key (BYOK)** headers (`X-LLM-API-Key`) for unlimited live audits without storing keys on the server.
 
 ---
 
@@ -155,7 +162,7 @@ claimaudit-builder/
 │   │   ├── llm_client.py    # AsyncOpenAI structured JSON calls, retry, Semaphore(5) & mock mode
 │   │   ├── verifier.py      # Deterministic quote anchoring, numeric diff & Trust Score
 │   │   └── samples.py       # Deterministic generator for 3 synthetic PDF demo packs
-│   ├── tests/               # 32 pytest unit & end-to-end API tests
+│   ├── tests/               # 40 pytest unit & end-to-end API tests
 │   └── requirements.txt
 ├── frontend/
 │   └── src/
@@ -233,7 +240,7 @@ Measured local median latencies (deterministic engine): **309.8 ms** PDF text/ta
 ## Running Tests
 
 ```bash
-# Backend unit & end-to-end API tests (32 tests)
+# Backend unit & end-to-end API tests (40 tests)
 pytest -v
 
 # Frontend TypeScript check & production build

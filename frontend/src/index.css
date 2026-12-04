@@ -15,7 +15,16 @@
   body {
     background-color: #fafaf8;
     color: #0f172a;
+    -webkit-tap-highlight-color: transparent;
   }
+}
+
+.pwa-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pwa-safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 /* Crisp custom scrollbars for split-pane analytical view */

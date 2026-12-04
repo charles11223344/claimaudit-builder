@@ -125,17 +125,28 @@ export interface SamplePackMetadata {
   highlights_preview: string[];
 }
 
+export interface HealthQuota {
+  enabled: boolean;
+  per_visitor_limit: number;
+  used_today: number;
+  remaining_today: number;
+  global_exhausted: boolean;
+  owner_unlocked?: boolean;
+}
+
 export interface HealthResponse {
   status: string;
   model: string;
   mock_llm: boolean;
   ocr_available?: boolean;
   byok_supported?: boolean;
+  fallback_configured?: boolean;
   limits: {
     max_file_mb: number;
     max_pages: number;
     max_claims: number;
   };
+  quota?: HealthQuota | null;
 }
 
 export interface RunAuditParams {
