@@ -27,6 +27,7 @@ import {
   runAuditStream,
   runDocumentCompare,
   setStoredAccessCode,
+  submitAuditFeedback,
 } from "./api";
 import { AskDocumentPanel } from "./components/AskDocumentPanel";
 import { ClaimCard } from "./components/ClaimCard";
@@ -45,6 +46,8 @@ import type {
   ByokConfig,
   CorrectedSummaryResponse,
   DocumentCompareResponse,
+  FeedbackRecordState,
+  FeedbackSubmission,
   HealthResponse,
   RunAuditParams,
   RunCompareParams,
@@ -128,6 +131,7 @@ export default function App() {
   const [askHistory, setAskHistory] = useState<AskDocumentResponse[]>([]);
   const [currentPage, setCurrentPage] = useState<number>(1);
   const [exportingPdf, setExportingPdf] = useState<boolean>(false);
+  const [feedbackMap, setFeedbackMap] = useState<Record<string, FeedbackRecordState>>({});
 
   const [compareResult, setCompareResult] = useState<DocumentCompareResponse | null>(null);
   const [recentHistory, setRecentHistory] = useState<SavedAuditRecord[]>(() => loadAuditHistory());
@@ -164,6 +168,23 @@ export default function App() {
       window.removeEventListener("appinstalled", handleAppInstalled);
     };
   }, []);
+
+  const handleSubmitFeedback = useCallback(
+    async (submission: FeedbackSubmission) => {
+      if (!audit) return;
+      await submitAuditFeedback(audit.audit_id, submission);
+      const key = `${audit.audit_id}:${submission.itemType}:${submission.itemId}`;
+      setFeedbackMap((prev) => ({
+        ...prev,
+        [key]: {
+          vote: submission.vote,
+          reason: submission.reason,
+          expectedVerdict: submission.expectedVerdict,
+        },
+      }));
+    },
+    [audit]
+  );
 
   const handleInstallClick = useCallback(async () => {
     if (deferredInstallPrompt) {
@@ -1012,6 +1033,8 @@ export default function App() {
                                 claim.id === selectedClaimId
                               }
                               onSelect={handleSelectClaim}
+                              feedback={feedbackMap[`${audit.audit_id}:claim:${claim.id}`]}
+                              onFeedback={handleSubmitFeedback}
                             />
                           ))
                         )}
@@ -1033,6 +1056,8 @@ export default function App() {
                               selectedCitation === null && omission.id === selectedOmissionId
                             }
                             onSelect={handleSelectOmission}
+                            feedback={feedbackMap[`${audit.audit_id}:omission:${omission.id}`]}
+                            onFeedback={handleSubmitFeedback}
                           />
                         ))}
                       </div>

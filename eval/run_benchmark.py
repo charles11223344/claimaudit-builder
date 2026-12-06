@@ -10,6 +10,7 @@ Measures:
 Usage:
     python eval/run_benchmark.py
     python eval/run_benchmark.py --json
+    python eval/run_benchmark.py --dataset eval/datasets/public_benchmark.jsonl
     python eval/run_benchmark.py --live   # also benchmarks configured live LLM (requires LLM_API_KEY)
 """
 
@@ -35,6 +36,8 @@ from backend.app.retriever import DocumentRetriever
 from backend.app.samples import ensure_sample_pdfs, load_sample_pack
 from backend.app.schemas import (
     ClaimType,
+    ExtractedDocument,
+    ExtractedPage,
     OmissionCategory,
     OmissionSeverity,
     RawLLMOmission,
@@ -400,11 +403,280 @@ def print_markdown_summary(metrics: dict) -> None:
     print(f"- PyMuPDF 150 DPI highlighted PNG render: **{lat['median_highlight_render_ms']} ms**")
 
 
+def run_dataset_benchmark(dataset_path: Path, docs_path: Path | None = None) -> dict:
+    """Evaluate ClaimAudit's deterministic verifier on a public synthetic JSONL dataset."""
+    resolved_docs = docs_path or (dataset_path.parent / "public_docs.jsonl")
+    if not resolved_docs.is_file():
+        raise FileNotFoundError(f"Companion docs file not found: {resolved_docs}")
+
+    docs_by_id: dict[str, ExtractedDocument] = {}
+    doc_sources: dict[str, str] = {}
+    for line in resolved_docs.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        row = json.loads(line)
+        pages = [
+            ExtractedPage(
+                page_number=i,
+                text=txt,
+                tables=[],
+                combined_text=txt,
+                width=612.0,
+                height=792.0,
+                char_count=len(txt),
+                has_extractable_text=bool(txt.strip()),
+            )
+            for i, txt in enumerate(row["pages"], start=1)
+        ]
+        docs_by_id[row["doc_id"]] = ExtractedDocument(
+            title=row["title"],
+            page_count=len(pages),
+            pages=pages,
+            total_chars=sum(p.char_count for p in pages),
+        )
+        doc_sources[row["doc_id"]] = row.get("source", "unknown")
+
+    cases = [
+        json.loads(line)
+        for line in dataset_path.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+
+    task_stats: dict[str, dict[str, int]] = {}
+    source_stats: dict[str, dict[str, int]] = {}
+    naive_tamper_caught = 0
+    naive_tamper_scores: list[float] = []
+    failures: list[dict] = []
+    t_start = time.perf_counter()
+
+    def _bump(task: str, source: str, passed: bool) -> None:
+        ts = task_stats.setdefault(task, {"passed": 0, "total": 0})
+        ts["total"] += 1
+        if passed:
+            ts["passed"] += 1
+        ss = source_stats.setdefault(source, {"passed": 0, "total": 0})
+        ss["total"] += 1
+        if passed:
+            ss["passed"] += 1
+
+    for c in cases:
+        doc = docs_by_id.get(c["doc_id"])
+        if doc is None:
+            continue
+        task = c["task_type"]
+        source = c.get("source") or doc_sources.get(c["doc_id"], "unknown")
+
+        if task == "tampered_number":
+            raw_fuzz = float(c.get("naive_rapidfuzz_score", 0.0))
+            if raw_fuzz <= 0.0:
+                p_norm = normalize_text(doc.pages[c["claimed_page"] - 1].combined_text)
+                raw_fuzz = float(fuzz.partial_ratio(normalize_text(c["evidence_quote"]), p_norm))
+            naive_tamper_scores.append(raw_fuzz)
+            if raw_fuzz < 85.0:
+                naive_tamper_caught += 1
+            proposal = RawLLMVerification(
+                id=c["case_id"],
+                claim_text=c["claim_text"],
+                claim_type=ClaimType.NUMERIC,
+                verdict=Verdict.SUPPORTED,
+                page_number=c["claimed_page"],
+                evidence_quote=c["evidence_quote"],
+                explanation="Synthetic tampered claim.",
+            )
+            audited = verify_claim_proposal(proposal, doc, audit_id="ds-bench")
+            passed = (not audited.citation_verified) and audited.verdict == Verdict.UNSUPPORTED
+            _bump(task, source, passed)
+            if not passed:
+                failures.append({
+                    "case_id": c["case_id"],
+                    "task_type": task,
+                    "source": source,
+                    "claimed_value": c.get("claimed_value"),
+                    "source_value": c.get("source_value"),
+                    "mutation_kind": c.get("mutation_kind"),
+                    "got_verdict": audited.verdict.value,
+                    "got_verified": audited.citation_verified,
+                    "got_confidence": audited.match_confidence,
+                    "quote": c["evidence_quote"][:140],
+                })
+
+        elif task == "supported_exact":
+            proposal = RawLLMVerification(
+                id=c["case_id"],
+                claim_text=c["claim_text"],
+                claim_type=ClaimType.FACTUAL,
+                verdict=Verdict.SUPPORTED,
+                page_number=c["claimed_page"],
+                evidence_quote=c["evidence_quote"],
+                explanation="Verbatim supported claim.",
+            )
+            audited = verify_claim_proposal(proposal, doc, audit_id="ds-bench")
+            passed = audited.citation_verified and audited.page_number == c["true_page"]
+            _bump(task, source, passed)
+            if not passed:
+                failures.append({
+                    "case_id": c["case_id"],
+                    "task_type": task,
+                    "source": source,
+                    "got_verified": audited.citation_verified,
+                    "got_page": audited.page_number,
+                    "expected_page": c["true_page"],
+                    "quote": c["evidence_quote"][:140],
+                })
+
+        elif task == "cross_page_reanchor":
+            anchor = verify_quote_against_document(
+                c["evidence_quote"], claimed_page=c["claimed_page"], document=doc
+            )
+            passed = anchor.verified and anchor.matched_page == c["true_page"] and anchor.reanchored
+            _bump(task, source, passed)
+            if not passed:
+                failures.append({
+                    "case_id": c["case_id"],
+                    "task_type": task,
+                    "source": source,
+                    "claimed_page": c["claimed_page"],
+                    "expected_page": c["true_page"],
+                    "got_page": anchor.matched_page,
+                    "got_verified": anchor.verified,
+                })
+
+        elif task == "fabricated_citation":
+            proposal = RawLLMVerification(
+                id=c["case_id"],
+                claim_text=c["claim_text"],
+                claim_type=ClaimType.FACTUAL,
+                verdict=Verdict.SUPPORTED,
+                page_number=c["claimed_page"],
+                evidence_quote=c["evidence_quote"],
+                explanation="Fabricated quote.",
+            )
+            audited = verify_claim_proposal(proposal, doc, audit_id="ds-bench")
+            passed = (not audited.citation_verified) and audited.verdict == Verdict.UNSUPPORTED and audited.unverified_citation
+            _bump(task, source, passed)
+            if not passed:
+                failures.append({
+                    "case_id": c["case_id"],
+                    "task_type": task,
+                    "source": source,
+                    "got_verdict": audited.verdict.value,
+                    "got_confidence": audited.match_confidence,
+                })
+
+        elif task in ("omission_true", "omission_false_alarm", "omission_hallucinated"):
+            prop = RawLLMOmission(
+                id=c["case_id"],
+                title=c["title"],
+                category=OmissionCategory.coerce(c.get("category")),
+                severity=OmissionSeverity.coerce(c.get("severity")),
+                omitted_detail=c["evidence_quote"][:160],
+                key_value=c.get("key_value"),
+                page_number=c["claimed_page"],
+                evidence_quote=c["evidence_quote"],
+                why_it_matters="Synthetic omission benchmark check.",
+            )
+            verified = verify_omission_proposals(
+                proposals=[prop],
+                document=doc,
+                summary_text=c.get("summary_text", ""),
+                audit_id="ds-bench",
+            )
+            kept = len(verified) == 1
+            expect_kept = bool(c["expected"]["kept"])
+            passed = kept == expect_kept
+            _bump(task, source, passed)
+            if not passed:
+                failures.append({
+                    "case_id": c["case_id"],
+                    "task_type": task,
+                    "source": source,
+                    "expected_kept": expect_kept,
+                    "got_kept": kept,
+                    "key_value": c.get("key_value"),
+                    "quote": c["evidence_quote"][:140],
+                })
+
+    elapsed_ms = round((time.perf_counter() - t_start) * 1000.0, 1)
+    total_passed = sum(v["passed"] for v in task_stats.values())
+    total_cases = sum(v["total"] for v in task_stats.values())
+
+    return {
+        "dataset": str(dataset_path),
+        "documents": len(docs_by_id),
+        "total_cases": total_cases,
+        "total_passed": total_passed,
+        "overall_accuracy_pct": round(100.0 * total_passed / total_cases, 1) if total_cases else 0.0,
+        "elapsed_ms": elapsed_ms,
+        "ms_per_case": round(elapsed_ms / total_cases, 2) if total_cases else 0.0,
+        "naive_tamper_baseline": {
+            "caught": naive_tamper_caught,
+            "total": len(naive_tamper_scores),
+            "avg_raw_rapidfuzz_score": round(statistics.mean(naive_tamper_scores), 1) if naive_tamper_scores else 0.0,
+        },
+        "by_task": dict(sorted(task_stats.items())),
+        "by_source": dict(sorted(source_stats.items())),
+        "failure_count": len(failures),
+        "sample_failures": failures[:15],
+    }
+
+
+def print_dataset_markdown(metrics: dict) -> None:
+    print(f"## ClaimAudit Public Dataset Benchmark ({metrics['documents']} docs, {metrics['total_cases']} cases)\n")
+    print(
+        f"- Overall accuracy: **{metrics['total_passed']}/{metrics['total_cases']} "
+        f"({metrics['overall_accuracy_pct']}%)** in **{metrics['elapsed_ms']} ms** "
+        f"({metrics['ms_per_case']} ms/case)\n"
+    )
+    nb = metrics["naive_tamper_baseline"]
+    print("| Task | Naive Fuzzy (>=85%) | ClaimAudit Verifier |")
+    print("| --- | ---: | ---: |")
+    labels = {
+        "tampered_number": "Subtle Numeric Tampering Rejection",
+        "supported_exact": "Verbatim Supported Grounding",
+        "cross_page_reanchor": "Cross-Page Citation Re-Anchoring",
+        "fabricated_citation": "Fabricated Citation Rejection",
+        "omission_true": "True Omission Grounding",
+        "omission_false_alarm": "False-Alarm Omission Suppression",
+        "omission_hallucinated": "Hallucinated Omission Rejection",
+    }
+    for task, stats in metrics["by_task"].items():
+        pct = round(100.0 * stats["passed"] / stats["total"], 1) if stats["total"] else 0.0
+        naive_col = (
+            f"{nb['caught']}/{nb['total']} (avg {nb['avg_raw_rapidfuzz_score']}%)"
+            if task == "tampered_number" and nb["total"]
+            else "—"
+        )
+        print(f"| {labels.get(task, task)} | {naive_col} | **{stats['passed']}/{stats['total']} ({pct}%)** |")
+
+    print("\n### Breakdown by Public Source\n")
+    print("| Source | Passed / Total | Accuracy |")
+    print("| --- | ---: | ---: |")
+    for src, stats in metrics["by_source"].items():
+        pct = round(100.0 * stats["passed"] / stats["total"], 1) if stats["total"] else 0.0
+        print(f"| `{src}` | {stats['passed']}/{stats['total']} | **{pct}%** |")
+
+    if metrics["sample_failures"]:
+        print(f"\n### Sample Failure Cases ({metrics['failure_count']} total)\n")
+        for f in metrics["sample_failures"][:8]:
+            print(f"- `{f['case_id']}` ({f['task_type']}): {json.dumps(f, ensure_ascii=False)}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run ClaimAudit verification benchmarks.")
     parser.add_argument("--json", action="store_true", help="Output raw JSON metrics")
+    parser.add_argument("--dataset", type=Path, default=None, help="Evaluate a JSONL dataset built by eval/build_dataset.py")
+    parser.add_argument("--docs", type=Path, default=None, help="Optional path to companion public_docs.jsonl")
     parser.add_argument("--live", action="store_true", help="Also run live LLM benchmark (uses LLM_API_KEY)")
     args = parser.parse_args()
+
+    if args.dataset is not None:
+        ds_metrics = run_dataset_benchmark(args.dataset, args.docs)
+        if args.json:
+            print(json.dumps(ds_metrics, indent=2, ensure_ascii=False))
+        else:
+            print_dataset_markdown(ds_metrics)
+        return
 
     output: dict = {"deterministic": run_deterministic_benchmarks()}
     if args.live:

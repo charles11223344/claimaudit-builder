@@ -29,6 +29,7 @@ Thumbs.db
 # Local video recordings
 *.mp4
 
-# Local anonymous feedback logs & raw downloaded public corpora
+# Local anonymous feedback logs & raw/third-party downloaded public corpora
 data/
 eval/raw_cache/
+eval/datasets/*.jsonl

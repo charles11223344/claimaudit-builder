@@ -222,6 +222,39 @@ export interface RunAuditParams {
   byok?: ByokConfig | null;
 }
 
+export type FeedbackItemType = "claim" | "omission";
+
+export type FeedbackVote = "up" | "down";
+
+export type FeedbackReason =
+  | "correct"
+  | "wrong_verdict"
+  | "wrong_page"
+  | "numbers_misread"
+  | "not_omitted"
+  | "not_important"
+  | "other";
+
+export interface FeedbackSubmission {
+  itemId: string;
+  itemType: FeedbackItemType;
+  vote: FeedbackVote;
+  reason?: FeedbackReason;
+  expectedVerdict?: Verdict;
+}
+
+export interface FeedbackRecordState {
+  vote: FeedbackVote;
+  reason?: FeedbackReason;
+  expectedVerdict?: Verdict;
+}
+
+export interface FeedbackResponse {
+  accepted: boolean;
+  duplicate: boolean;
+  event_id: string | null;
+}
+
 export interface RunCompareParams {
   fileV1?: File | null;
   fileV2?: File | null;

@@ -1,0 +1,262 @@
+{
+  "generated_at": "2026-12-06T21:39:03+00:00",
+  "seed": 2026,
+  "contains_user_uploads": false,
+  "documents_count": 23,
+  "total_pages": 104,
+  "cases_count": 390,
+  "cases_by_source": {
+    "arxiv": 89,
+    "builtin": 57,
+    "lease_tos": 80,
+    "pubmed": 68,
+    "sec_edgar": 96
+  },
+  "cases_by_task": {
+    "cross_page_reanchor": 92,
+    "fabricated_citation": 46,
+    "omission_false_alarm": 33,
+    "omission_hallucinated": 18,
+    "omission_true": 41,
+    "supported_exact": 92,
+    "tampered_number": 68
+  },
+  "cases_by_split": {
+    "test": 70,
+    "train": 282,
+    "val": 38
+  },
+  "documents": [
+    {
+      "doc_id": "builtin_earnings_q3",
+      "source": "builtin",
+      "domain": "financial",
+      "title": "Meridian Cloud Systems — Q3 2026 Earnings Report",
+      "source_url": "builtin://samples/earnings_q3",
+      "license_note": "Apache 2.0 (synthetic ClaimAudit demo document)",
+      "page_count": 3,
+      "split": "train"
+    },
+    {
+      "doc_id": "builtin_clinical_ml",
+      "source": "builtin",
+      "domain": "research",
+      "title": "CardioPulse-Net: Prospective Validation of Deep ECG Triage",
+      "source_url": "builtin://samples/clinical_ml",
+      "license_note": "Apache 2.0 (synthetic ClaimAudit demo document)",
+      "page_count": 3,
+      "split": "train"
+    },
+    {
+      "doc_id": "builtin_student_lease",
+      "source": "builtin",
+      "domain": "legal",
+      "title": "Cedar Grove Student Residences — Residential Lease Agreement",
+      "source_url": "builtin://samples/student_lease",
+      "license_note": "Apache 2.0 (synthetic ClaimAudit demo document)",
+      "page_count": 2,
+      "split": "train"
+    },
+    {
+      "doc_id": "sec_aapl_10k_20261103",
+      "source": "sec_edgar",
+      "domain": "financial",
+      "title": "Apple Inc. (AAPL) Form 10-K (2026-11-03)",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/320193/000032019326000026/aapl-20260926.htm",
+      "license_note": "Public domain (U.S. SEC EDGAR filing)",
+      "page_count": 6,
+      "split": "test"
+    },
+    {
+      "doc_id": "sec_msft_10q_20261028",
+      "source": "sec_edgar",
+      "domain": "financial",
+      "title": "Microsoft Corporation (MSFT) Form 10-Q (2026-10-28)",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/789019/000119312526436133/msft-20260930.htm",
+      "license_note": "Public domain (U.S. SEC EDGAR filing)",
+      "page_count": 6,
+      "split": "train"
+    },
+    {
+      "doc_id": "sec_nvda_10q_20260826",
+      "source": "sec_edgar",
+      "domain": "financial",
+      "title": "NVIDIA Corporation (NVDA) Form 10-Q (2026-08-26)",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000075/nvda-20260726.htm",
+      "license_note": "Public domain (U.S. SEC EDGAR filing)",
+      "page_count": 6,
+      "split": "train"
+    },
+    {
+      "doc_id": "sec_googl_10q_20261029",
+      "source": "sec_edgar",
+      "domain": "financial",
+      "title": "Alphabet Inc. (GOOGL) Form 10-Q (2026-10-29)",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1652044/000165204426000084/goog-20260930.htm",
+      "license_note": "Public domain (U.S. SEC EDGAR filing)",
+      "page_count": 6,
+      "split": "val"
+    },
+    {
+      "doc_id": "sec_amzn_10q_20261030",
+      "source": "sec_edgar",
+      "domain": "financial",
+      "title": "Amazon.com, Inc. (AMZN) Form 10-Q (2026-10-30)",
+      "source_url": "https://www.sec.gov/Archives/edgar/data/1018724/000101872426000040/amzn-20260930.htm",
+      "license_note": "Public domain (U.S. SEC EDGAR filing)",
+      "page_count": 6,
+      "split": "train"
+    },
+    {
+      "doc_id": "arxiv_2011_09625v2",
+      "source": "arxiv",
+      "domain": "research",
+      "title": "Exploring Text Specific and Blackbox Fairness Algorithms in Multimodal Clinical NLP",
+      "source_url": "https://arxiv.org/pdf/2011.09625v2.pdf",
+      "license_note": "arXiv open-access preprint (see arXiv record for author license)",
+      "page_count": 6,
+      "split": "train"
+    },
+    {
+      "doc_id": "arxiv_1905_07002v2",
+      "source": "arxiv",
+      "domain": "research",
+      "title": "Towards Automatic Generation of Shareable Synthetic Clinical Notes Using Neural Language Models",
+      "source_url": "https://arxiv.org/pdf/1905.07002v2.pdf",
+      "license_note": "arXiv open-access preprint (see arXiv record for author license)",
+      "page_count": 6,
+      "split": "train"
+    },
+    {
+      "doc_id": "arxiv_2302_04725v1",
+      "source": "arxiv",
+      "domain": "research",
+      "title": "Lightweight Transformers for Clinical Natural Language Processing",
+      "source_url": "https://arxiv.org/pdf/2302.04725v1.pdf",
+      "license_note": "arXiv open-access preprint (see arXiv record for author license)",
+      "page_count": 6,
+      "split": "val"
+    },
+    {
+      "doc_id": "arxiv_1904_03323v3",
+      "source": "arxiv",
+      "domain": "research",
+      "title": "Publicly Available Clinical BERT Embeddings",
+      "source_url": "https://arxiv.org/pdf/1904.03323v3.pdf",
+      "license_note": "arXiv open-access preprint (see arXiv record for author license)",
+      "page_count": 6,
+      "split": "test"
+    },
+    {
+      "doc_id": "arxiv_2505_16964v2",
+      "source": "arxiv",
+      "domain": "research",
+      "title": "MedFrameQA: A Multi-Image Medical VQA Benchmark for Clinical Reasoning",
+      "source_url": "https://arxiv.org/pdf/2505.16964v2.pdf",
+      "license_note": "arXiv open-access preprint (see arXiv record for author license)",
+      "page_count": 6,
+      "split": "train"
+    },
+    {
+      "doc_id": "pubmed_19839175",
+      "source": "pubmed",
+      "domain": "research",
+      "title": "Normative values for the unipedal stance test with eyes open and closed.",
+      "source_url": "https://pubmed.ncbi.nlm.nih.gov/19839175/",
+      "license_note": "NLM PubMed bibliographic abstract (public API; verify journal license for redistribution)",
+      "page_count": 2,
+      "split": "train"
+    },
+    {
+      "doc_id": "pubmed_8366922",
+      "source": "pubmed",
+      "domain": "research",
+      "title": "The effect of intensive treatment of diabetes on the development and progression of long-term complications in insulin-dependent diabetes mellitus.",
+      "source_url": "https://pubmed.ncbi.nlm.nih.gov/8366922/",
+      "license_note": "NLM PubMed bibliographic abstract (public API; verify journal license for redistribution)",
+      "page_count": 2,
+      "split": "train"
+    },
+    {
+      "doc_id": "pubmed_32910094",
+      "source": "pubmed",
+      "domain": "research",
+      "title": "Inflammation Mediates Exercise Effects on Fatigue in Patients with Breast Cancer.",
+      "source_url": "https://pubmed.ncbi.nlm.nih.gov/32910094/",
+      "license_note": "NLM PubMed bibliographic abstract (public API; verify journal license for redistribution)",
+      "page_count": 2,
+      "split": "train"
+    },
+    {
+      "doc_id": "pubmed_31584766",
+      "source": "pubmed",
+      "domain": "research",
+      "title": "Effects of high-intensity interval training compared to moderate-intensity continuous training on maximal oxygen consumption and blood pressure in healthy men: A randomized control",
+      "source_url": "https://pubmed.ncbi.nlm.nih.gov/31584766/",
+      "license_note": "NLM PubMed bibliographic abstract (public API; verify journal license for redistribution)",
+      "page_count": 2,
+      "split": "test"
+    },
+    {
+      "doc_id": "pubmed_26699167",
+      "source": "pubmed",
+      "domain": "research",
+      "title": "Azithromycin versus Doxycycline for Urogenital Chlamydia trachomatis Infection.",
+      "source_url": "https://pubmed.ncbi.nlm.nih.gov/26699167/",
+      "license_note": "NLM PubMed bibliographic abstract (public API; verify journal license for redistribution)",
+      "page_count": 2,
+      "split": "train"
+    },
+    {
+      "doc_id": "legal_hud_model_lease",
+      "source": "lease_tos",
+      "domain": "legal",
+      "title": "U.S. HUD Model Lease for Subsidized Programs (Form HUD-90105a)",
+      "source_url": "https://www.hud.gov/sites/dfiles/OCHCO/documents/90105a.pdf",
+      "license_note": "Public domain (U.S. federal government form)",
+      "page_count": 6,
+      "split": "test"
+    },
+    {
+      "doc_id": "legal_wikimedia_terms_of_use",
+      "source": "lease_tos",
+      "domain": "legal",
+      "title": "Wikimedia Foundation Terms of Use",
+      "source_url": "https://foundation.wikimedia.org/wiki/Policy:Terms_of_Use",
+      "license_note": "CC BY-SA 4.0 (Wikimedia Foundation)",
+      "page_count": 6,
+      "split": "train"
+    },
+    {
+      "doc_id": "legal_github_terms_of_service",
+      "source": "lease_tos",
+      "domain": "legal",
+      "title": "GitHub Terms of Service",
+      "source_url": "https://docs.github.com/en/site-policy/github-terms/github-terms-of-service",
+      "license_note": "CC0 / CC BY 4.0 (GitHub Docs public policy text)",
+      "page_count": 6,
+      "split": "train"
+    },
+    {
+      "doc_id": "legal_mozilla_privacy_notice",
+      "source": "lease_tos",
+      "domain": "legal",
+      "title": "Mozilla Websites Privacy Notice",
+      "source_url": "https://www.mozilla.org/en-US/privacy/websites/",
+      "license_note": "CC BY-SA 3.0 (Mozilla)",
+      "page_count": 4,
+      "split": "train"
+    },
+    {
+      "doc_id": "legal_apache_license_2_0",
+      "source": "lease_tos",
+      "domain": "legal",
+      "title": "Apache License, Version 2.0",
+      "source_url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+      "license_note": "Apache License 2.0 (public license text)",
+      "page_count": 4,
+      "split": "train"
+    }
+  ],
+  "sft_examples_count": 206
+}

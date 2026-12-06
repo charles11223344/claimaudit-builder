@@ -1,10 +1,18 @@
 import { ArrowRight, Check } from "lucide-react";
-import type { AuditedClaim, Verdict } from "../types";
+import type {
+  AuditedClaim,
+  FeedbackRecordState,
+  FeedbackSubmission,
+  Verdict,
+} from "../types";
+import { FeedbackBar } from "./FeedbackBar";
 
 interface ClaimCardProps {
   claim: AuditedClaim;
   isSelected: boolean;
   onSelect: (claim: AuditedClaim) => void;
+  feedback?: FeedbackRecordState;
+  onFeedback?: (submission: FeedbackSubmission) => Promise<void>;
 }
 
 const VERDICT_META: Record<
@@ -65,7 +73,13 @@ const VERDICT_META: Record<
   },
 };
 
-export function ClaimCard({ claim, isSelected, onSelect }: ClaimCardProps) {
+export function ClaimCard({
+  claim,
+  isSelected,
+  onSelect,
+  feedback,
+  onFeedback,
+}: ClaimCardProps) {
   const meta = VERDICT_META[claim.verdict];
 
   const valuesDiffer =
@@ -79,10 +93,17 @@ export function ClaimCard({ claim, isSelected, onSelect }: ClaimCardProps) {
     (claim.verdict === "CONTRADICTED" || claim.verdict === "PARTIAL" || valuesDiffer);
 
   return (
-    <button
-      type="button"
+    <div
+      role="button"
+      tabIndex={0}
       onClick={() => onSelect(claim)}
-      className={`relative w-full text-left rounded-[18px] border transition-all duration-200 cursor-pointer active:scale-[0.992] ${
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect(claim);
+        }
+      }}
+      className={`group relative w-full text-left rounded-[18px] border transition-all duration-200 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0071e3]/40 ${
         isSelected
           ? meta.selectedClass
           : "bg-white border-black/[0.055] shadow-[0_1px_2px_rgba(0,0,0,0.025)] hover:border-black/[0.12] hover:shadow-[0_6px_18px_-12px_rgba(0,0,0,0.14)]"
@@ -154,7 +175,17 @@ export function ClaimCard({ claim, isSelected, onSelect }: ClaimCardProps) {
         <p className="text-[12.5px] leading-[1.5] text-[#6e6e73]">
           {claim.explanation}
         </p>
+
+        {onFeedback && (
+          <FeedbackBar
+            itemId={claim.id}
+            itemType="claim"
+            currentVerdict={claim.verdict}
+            value={feedback}
+            onSubmit={onFeedback}
+          />
+        )}
       </div>
-    </button>
+    </div>
   );
 }

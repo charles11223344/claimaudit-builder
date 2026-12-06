@@ -186,18 +186,24 @@ claimaudit-builder/
 │   │   ├── retriever.py     # Table-safe full-doc (<=5p) / BM25 top-3 (>5p) retriever
 │   │   ├── llm_client.py    # AsyncOpenAI/Azure client, failover, Vision OCR, Ask/Compare & mock
 │   │   ├── verifier.py      # Deterministic quote anchoring, numeric diff & Trust Score
+│   │   ├── feedback.py      # Anonymous text-free 👍/👎 label sink & error-analysis aggregator
 │   │   ├── quota.py         # Thread-safe daily per-visitor and global live-AI quota tracker
 │   │   └── samples.py       # Deterministic generator for 3 synthetic PDF demo packs
-│   ├── tests/               # 53 pytest unit & end-to-end API tests
+│   ├── tests/               # 57 pytest unit & end-to-end API tests
 │   └── requirements.txt
+├── eval/
+│   ├── build_dataset.py     # Public-source (SEC EDGAR, arXiv, PubMed, HUD lease, ToS) dataset builder
+│   ├── run_benchmark.py     # Deterministic, --dataset, and --live LLM benchmark runner
+│   ├── analyze_feedback.py  # Summarizes JSONL or stdout CLAIMAUDIT_FEEDBACK logs
+│   └── datasets/            # Committed manifest.json & benchmark_results.json (JSONL gitignored)
 ├── frontend/
 │   └── src/
 │       ├── App.tsx          # Split-screen workspace, CompareView & local history
 │       ├── api.ts           # Typed API client, SSE parser & annotated PDF downloader
 │       ├── types.ts         # Strict TypeScript data models
 │       ├── utils/           # wordDiff, auditHistory (localStorage), imageCompress, exportReport
-│       └── components/      # UploadPanel, ScoreHeader, ClaimCard, OmissionCard, EvidenceViewer,
-│                            # CorrectedSummaryModal, AskDocumentPanel, CompareView
+│       └── components/      # UploadPanel, ScoreHeader, ClaimCard, OmissionCard, FeedbackBar,
+│                            # EvidenceViewer, CorrectedSummaryModal, AskDocumentPanel, CompareView
 ├── chrome-extension/        # Manifest V3 Side Panel extension + STORE_LISTING.md
 ├── docs/                    # Screenshots, 3:2 Devpost cover, Web Store screenshot & extension .zip
 ├── Dockerfile               # Multi-stage build (Node 20 -> Python 3.12 + eng/chi_sim Tesseract)
@@ -247,6 +253,9 @@ npm --prefix frontend run dev
 | `POST /api/audit/{audit_id}/rewrite` | Generates a verified corrected summary fixing contradictions, removing unsupported claims, and disclosing omitted material risks |
 | `POST /api/audit/{audit_id}/reaudit` | Re-verifies an edited or rewritten summary against the cached source document and caches the new `audit_id` |
 | `POST /api/audit/{audit_id}/ask` | Grounded follow-up Q&A; deterministically verifies every citation against the cached document and drops unverified quotes |
+| `POST /api/audit/{audit_id}/feedback` | Records an optional, strictly text-free 👍/👎 label and numeric verifier signal (rejects free-form extra fields) |
+| `GET /api/feedback/summary` | Owner-only (`X-Access-Code`) aggregated error-analysis breakdown by verdict, reason, confidence bucket, lens, and source type |
+| `GET /api/feedback/export` | Owner-only (`X-Access-Code`) NDJSON export of recorded anonymous feedback labels |
 | `GET /api/audit/{audit_id}/export/pdf` | Downloads the original PDF with a Trust Score cover page plus native highlight and hover comment annotations |
 | `GET /api/audit/{audit_id}/page/{page_num}` | Supports `?claim_id=`, `?omission_id=`, or `?citation_id=`. Returns a 150 DPI highlighted `image/png` with `X-Highlight-Applied` / `X-Highlight-Method` headers |
 | `POST /api/compare` | Compares two uploaded documents (`file_v1`, `file_v2` in PDF/`.docx`/image) or `sample_compare=true` (Lease 2026 v1 vs. 2027 Renewal v2) with verified quotes in both versions |
@@ -270,12 +279,37 @@ Reproduce locally with `python eval/run_benchmark.py` (or `python eval/run_bench
 
 Measured local median latencies (deterministic engine): **309.8 ms** PDF text/table extraction · **11.0 ms** verification & omission gate · **58.6 ms** 150 DPI highlighted PNG render.
 
+### Expanded Public-Document Synthetic Benchmark (23 Docs, 104 Pages, 390 Cases)
+
+Zero user-uploaded documents are ever used. Regenerate locally from public sources (**SEC EDGAR** 10-K/10-Q filings, **arXiv** PDFs, **PubMed** clinical trials, **U.S. HUD-90105a** government model lease PDF, public Terms of Service, and built-in packs) plus optional chat-format SFT data (`sft_train.jsonl`, grouped by `doc_id` with zero leakage):
+
+```bash
+python eval/build_dataset.py --sources sec,arxiv,pubmed,tos,builtin --max-per-source 5 --max-pages 6 --export-sft
+python eval/run_benchmark.py --dataset eval/datasets/public_benchmark.jsonl
+# Summarize anonymous 👍/👎 labels exported from Render stdout logs or /api/feedback/export
+python eval/analyze_feedback.py path/to/feedback.jsonl
+```
+
+Recorded results ([manifest.json](eval/datasets/manifest.json) · [benchmark_results.json](eval/datasets/benchmark_results.json)) — **389/390 (99.7%)** in **839.7 ms** (**2.15 ms/case**):
+
+| Task | Naive Fuzzy (>=85%) | ClaimAudit Verifier |
+| --- | ---: | ---: |
+| Subtle Numeric Tampering Rejection | 0/68 (avg 98.6%) | **68/68 (100.0%)** |
+| Verbatim Supported Grounding | — | **92/92 (100.0%)** |
+| Cross-Page Citation Re-Anchoring | — | **92/92 (100.0%)** |
+| Fabricated Citation Rejection | — | **46/46 (100.0%)** |
+| True Omission Grounding | — | **40/41 (97.6%)** *(1 overlapping MSFT 10-Q impairment clause)* |
+| False-Alarm Omission Suppression | — | **33/33 (100.0%)** |
+| Hallucinated Omission Rejection | — | **18/18 (100.0%)** |
+
+Per-source accuracy: `arxiv` **89/89 (100%)** · `lease_tos` **80/80 (100%)** · `pubmed` **68/68 (100%)** · `builtin` **57/57 (100%)** · `sec_edgar` **95/96 (99.0%)**. *(Third-party `.jsonl` document bodies are `.gitignore`d to respect upstream licenses; only provenance metadata and aggregate scores are committed.)*
+
 ---
 
 ## Running Tests
 
 ```bash
-# Backend unit & end-to-end API tests (53 tests)
+# Backend unit & end-to-end API tests (57 tests)
 pytest -v
 
 # Frontend TypeScript check & production build
