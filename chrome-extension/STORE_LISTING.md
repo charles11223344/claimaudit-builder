@@ -9,7 +9,7 @@
 ## 2. Publish to Chrome Web Store
 1. Register / sign in at the [Chrome Web Store Developer Dashboard](https://chrome.google.com/webstore/devconsole) (one-time \$5 USD Google registration fee).
 2. Click **New Item** and upload `docs/claimaudit-chrome-extension.zip` (it contains `manifest.json` directly at the zip root, zero dev files, zero secrets).
-3. Paste the listing metadata below into each tab, upload at least one `1280x800` screenshot (you can upload `docs/screenshot.png` or take a side-panel screenshot on ChatGPT/PDF), verify your Privacy Policy URL (`https://claimaudit-builder.me/privacy`), and click **Submit for Review**.
+3. Paste the listing metadata below into each tab, upload at least one `1280x800` screenshot (ready-made: `docs/chrome-store-screenshot-1280x800.png`; optionally add a side-panel screenshot on ChatGPT/PDF), verify your Privacy Policy URL (`https://claimaudit-builder.me/privacy`), and click **Submit for Review**.
 
 ---
 
