@@ -13,6 +13,37 @@ TRUST_SCORE_FORMULA_NOTE = (
 )
 
 
+class AuditLens(str, Enum):
+    """Domain-specific auditing focus guiding claim checks and omission scanning."""
+
+    GENERAL = "general"
+    LEGAL = "legal"
+    FINANCIAL = "financial"
+    RESEARCH = "research"
+
+    @classmethod
+    def coerce(cls, value: str | None) -> "AuditLens":
+        if not value:
+            return cls.GENERAL
+        lowered = value.strip().lower().replace("-", "_").replace(" ", "_")
+        mapping = {
+            "general": cls.GENERAL,
+            "default": cls.GENERAL,
+            "legal": cls.LEGAL,
+            "lease": cls.LEGAL,
+            "legal_lease": cls.LEGAL,
+            "contract": cls.LEGAL,
+            "financial": cls.FINANCIAL,
+            "finance": cls.FINANCIAL,
+            "earnings": cls.FINANCIAL,
+            "research": cls.RESEARCH,
+            "academic": cls.RESEARCH,
+            "clinical": cls.RESEARCH,
+            "paper": cls.RESEARCH,
+        }
+        return mapping.get(lowered, cls.GENERAL)
+
+
 class Verdict(str, Enum):
     """Canonical verification verdict for an atomic claim."""
 
@@ -283,6 +314,82 @@ class AuditResponse(BaseModel):
     scanned_pdf_warning: bool = False
     ocr_used: bool = False
     vision_ocr_used: bool = False
+    lens: str = "general"
+
+
+class AskCitation(BaseModel):
+    """Verified verbatim citation supporting an Ask & Verify document answer."""
+
+    id: str
+    page_number: int = Field(..., ge=1)
+    evidence_quote: str
+    match_confidence: float = Field(default=0.0, ge=0.0, le=1.0)
+    reanchored_from_page: Optional[int] = None
+    highlight_image_url: str
+    source_snippet: Optional[str] = None
+
+
+class AskDocumentRequest(BaseModel):
+    """User question asked against an already-audited cached document."""
+
+    question: str = Field(..., min_length=2, max_length=600)
+
+
+class AskDocumentResponse(BaseModel):
+    """Grounded Q&A answer where every citation passed deterministic Python verification."""
+
+    audit_id: str
+    question: str
+    answer: str
+    found_in_document: bool = True
+    citations: list[AskCitation] = Field(default_factory=list)
+    unverified_dropped: int = 0
+    mode: str = "live"
+
+
+class DocumentDiffChange(BaseModel):
+    """A verified change detected between Document v1 and Document v2."""
+
+    id: str
+    title: str
+    change_type: str = "modified"  # numeric_change | modified | added | removed
+    severity: OmissionSeverity = OmissionSeverity.MEDIUM
+    v1_value: Optional[str] = None
+    v2_value: Optional[str] = None
+    v1_page: Optional[int] = None
+    v2_page: Optional[int] = None
+    v1_quote: Optional[str] = None
+    v2_quote: Optional[str] = None
+    v1_verified: bool = False
+    v2_verified: bool = False
+    v1_highlight_url: Optional[str] = None
+    v2_highlight_url: Optional[str] = None
+    impact: str
+
+
+class DocumentCompareResponse(BaseModel):
+    """Side-by-side verified comparison of two document versions (v1 vs v2)."""
+
+    compare_id: str
+    v1_title: str
+    v2_title: str
+    v1_page_count: int
+    v2_page_count: int
+    summary: str
+    high_risk_count: int = 0
+    numeric_change_count: int = 0
+    added_count: int = 0
+    removed_count: int = 0
+    modified_count: int = 0
+    changes: list[DocumentDiffChange] = Field(default_factory=list)
+    model_used: Optional[str] = None
+
+
+class ReauditSummaryRequest(BaseModel):
+    """Re-audit an edited or rewritten summary against the same cached source document."""
+
+    summary_text: str = Field(..., min_length=10, max_length=20000)
+    lens: Optional[str] = None
 
 
 class CorrectedSummaryResponse(BaseModel):

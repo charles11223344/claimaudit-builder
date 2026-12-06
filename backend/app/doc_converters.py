@@ -1,0 +1,667 @@
+"""Pure-Python converters turning .docx files and public web URLs into highlightable PDFs.
+
+Converting Word documents and web pages into clean PyMuPDF PDFs means every input type
+automatically gets exact 150 DPI page rendering, deterministic quote verification,
+color-coded bounding-box highlights, Ask & Verify citations, and annotated PDF export
+with zero extra third-party dependencies.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+import socket
+import zipfile
+from html import unescape
+from html.parser import HTMLParser
+from io import BytesIO
+from typing import Optional
+from urllib.parse import urljoin, urlparse
+from xml.etree import ElementTree as ET
+
+import httpx
+import pymupdf as fitz  # PyMuPDF
+
+from .pdf_engine import PDFValidationError
+
+
+_WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_MAX_URL_HTML_BYTES = 2 * 1024 * 1024  # 2 MB HTML cap
+_MAX_CONVERTED_PAGES = 25
+_MAX_REDIRECTS = 4
+
+
+def _has_cjk(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" for ch in text)
+
+
+def _normalize_block_text(text: str) -> str:
+    cleaned = text.replace("\u00a0", " ").replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = cleaned.replace("\u2014", "-").replace("\u2013", "-")
+    cleaned = cleaned.replace("\u2018", "'").replace("\u2019", "'")
+    cleaned = cleaned.replace("\u201c", '"').replace("\u201d", '"')
+    cleaned = re.sub(r"[ \t]+", " ", cleaned)
+    return cleaned.strip()
+
+
+# ---------------------------------------------------------------------------
+# Minimal PDF Typesetter (Paragraphs, Headings, Bordered Tables, CJK-safe)
+# ---------------------------------------------------------------------------
+
+
+class _ConvertedPDFBuilder:
+    PAGE_W = 612.0
+    PAGE_H = 792.0
+    MARGIN_X = 48.0
+    TOP_Y = 52.0
+    BOTTOM_Y = 742.0
+
+    def __init__(self, title: str, subtitle: str = "", max_pages: int = _MAX_CONVERTED_PAGES) -> None:
+        self.doc = fitz.open()
+        self.doc.set_metadata({"title": title[:160], "creator": "ClaimAudit Converter"})
+        self.max_pages = max(1, max_pages)
+        self.page: Optional[fitz.Page] = None
+        self.y = self.TOP_Y
+        self._truncated = False
+        self._new_page()
+        self.add_heading(title, level=1)
+        if subtitle:
+            self.add_paragraph(subtitle, fontsize=8.8, color=(0.45, 0.45, 0.48), spacing=10.0)
+            if self.page is not None:
+                self.page.draw_line(
+                    fitz.Point(self.MARGIN_X, self.y - 4.0),
+                    fitz.Point(self.PAGE_W - self.MARGIN_X, self.y - 4.0),
+                    color=(0.86, 0.86, 0.89),
+                    width=0.7,
+                )
+                self.y += 4.0
+
+    @property
+    def content_w(self) -> float:
+        return self.PAGE_W - 2 * self.MARGIN_X
+
+    def _new_page(self) -> bool:
+        if self.doc.page_count >= self.max_pages:
+            self._truncated = True
+            return False
+        self.page = self.doc.new_page(width=self.PAGE_W, height=self.PAGE_H)
+        self.y = self.TOP_Y
+        return True
+
+    def _ensure_space(self, needed_h: float) -> bool:
+        if self._truncated:
+            return False
+        if self.page is None or self.y + needed_h > self.BOTTOM_Y:
+            return self._new_page()
+        return True
+
+    def add_heading(self, text: str, level: int = 2) -> None:
+        cleaned = _normalize_block_text(text)
+        if not cleaned or self._truncated:
+            return
+        fontsize = 15.0 if level == 1 else (12.0 if level == 2 else 10.6)
+        fontname = "china-s" if _has_cjk(cleaned) else "hebo"
+        chars_per_line = max(18, int(self.content_w / (fontsize * (1.02 if _has_cjk(cleaned) else 0.56))))
+        est_lines = max(1, (len(cleaned) + chars_per_line - 1) // chars_per_line)
+        box_h = est_lines * (fontsize * 1.38) + 12.0
+        if not self._ensure_space(min(box_h, 160.0)):
+            return
+        assert self.page is not None
+        rect = fitz.Rect(
+            self.MARGIN_X,
+            self.y,
+            self.PAGE_W - self.MARGIN_X,
+            min(self.BOTTOM_Y, self.y + box_h + 10.0),
+        )
+        rc = self.page.insert_textbox(
+            rect,
+            cleaned,
+            fontsize=fontsize,
+            fontname=fontname,
+            color=(0.114, 0.114, 0.122),
+            lineheight=1.32,
+        )
+        used = (rect.height - rc) if rc >= 0 else rect.height
+        self.y += max(used, fontsize * 1.4) + (8.0 if level == 1 else 5.0)
+
+    def add_paragraph(
+        self,
+        text: str,
+        fontsize: float = 9.8,
+        color: tuple[float, float, float] = (0.15, 0.16, 0.18),
+        spacing: float = 6.5,
+    ) -> None:
+        cleaned = _normalize_block_text(text)
+        if not cleaned or self._truncated:
+            return
+
+        # Split overly long paragraphs into safe chunks so text never overflows a single page
+        max_chunk = 900 if _has_cjk(cleaned) else 1500
+        chunks: list[str] = []
+        remaining = cleaned
+        while len(remaining) > max_chunk:
+            cut = remaining.rfind(". ", 0, max_chunk)
+            if cut < max_chunk // 2:
+                cut = remaining.rfind(" ", 0, max_chunk)
+            if cut < max_chunk // 2:
+                cut = max_chunk
+            else:
+                cut += 1
+            chunks.append(remaining[:cut].strip())
+            remaining = remaining[cut:].strip()
+        if remaining:
+            chunks.append(remaining)
+
+        for chunk in chunks:
+            is_cjk = _has_cjk(chunk)
+            fontname = "china-s" if is_cjk else "helv"
+            cpl = max(20, int(self.content_w / (fontsize * (1.02 if is_cjk else 0.52))))
+            est_lines = max(1, (len(chunk) + cpl - 1) // cpl + 1)
+            box_h = min(self.BOTTOM_Y - self.TOP_Y, est_lines * (fontsize * 1.42) + 12.0)
+            if not self._ensure_space(min(box_h, 120.0)):
+                return
+            assert self.page is not None
+            avail_h = self.BOTTOM_Y - self.y
+            if box_h > avail_h and self.y > self.TOP_Y + 40.0:
+                if not self._new_page():
+                    return
+                assert self.page is not None
+            rect = fitz.Rect(
+                self.MARGIN_X,
+                self.y,
+                self.PAGE_W - self.MARGIN_X,
+                min(self.BOTTOM_Y, self.y + box_h + 16.0),
+            )
+            rc = self.page.insert_textbox(
+                rect,
+                chunk,
+                fontsize=fontsize,
+                fontname=fontname,
+                color=color,
+                lineheight=1.38,
+            )
+            used = (rect.height - rc) if rc >= 0 else rect.height
+            self.y += max(used, fontsize * 1.4) + spacing
+
+    def add_table(self, rows: list[list[str]]) -> None:
+        cleaned_rows = [[_normalize_block_text(c) for c in r] for r in rows]
+        cleaned_rows = [r for r in cleaned_rows if any(cell for cell in r)]
+        if not cleaned_rows or self._truncated:
+            return
+        col_count = max(len(r) for r in cleaned_rows)
+        if col_count < 1:
+            return
+        col_count = min(col_count, 8)
+        col_w = self.content_w / col_count
+        fontsize = 8.4 if col_count >= 5 else 9.0
+
+        for r_idx, row in enumerate(cleaned_rows):
+            padded = (row + [""] * col_count)[:col_count]
+            max_lines = 1
+            for cell in padded:
+                if not cell:
+                    continue
+                is_cjk = _has_cjk(cell)
+                cpl = max(6, int((col_w - 10.0) / (fontsize * (1.02 if is_cjk else 0.55))))
+                max_lines = max(max_lines, (len(cell) + cpl - 1) // cpl)
+            row_h = min(140.0, max(22.0, max_lines * (fontsize * 1.38) + 9.0))
+            if not self._ensure_space(row_h + 2.0):
+                return
+            assert self.page is not None
+            y0 = self.y
+            y1 = y0 + row_h
+            fill = (0.93, 0.94, 0.96) if r_idx == 0 else ((0.98, 0.98, 0.99) if r_idx % 2 == 0 else (1, 1, 1))
+            self.page.draw_rect(
+                fitz.Rect(self.MARGIN_X, y0, self.PAGE_W - self.MARGIN_X, y1),
+                color=(0.76, 0.78, 0.82),
+                fill=fill,
+                width=0.6,
+            )
+            for c_idx, cell in enumerate(padded):
+                x0 = self.MARGIN_X + c_idx * col_w
+                x1 = x0 + col_w
+                if c_idx > 0:
+                    self.page.draw_line(
+                        fitz.Point(x0, y0),
+                        fitz.Point(x0, y1),
+                        color=(0.76, 0.78, 0.82),
+                        width=0.6,
+                    )
+                if cell:
+                    is_cjk = _has_cjk(cell)
+                    fontname = "china-s" if is_cjk else ("hebo" if r_idx == 0 else "helv")
+                    self.page.insert_textbox(
+                        fitz.Rect(x0 + 4.0, y0 + 3.5, x1 - 4.0, y1 - 2.5),
+                        cell,
+                        fontsize=fontsize,
+                        fontname=fontname,
+                        color=(0.114, 0.114, 0.122),
+                        lineheight=1.3,
+                    )
+            self.y = y1
+        self.y += 8.0
+
+    def finalize_bytes(self) -> bytes:
+        try:
+            for idx in range(self.doc.page_count):
+                pg = self.doc.load_page(idx)
+                pg.insert_text(
+                    fitz.Point(self.PAGE_W - self.MARGIN_X - 48, self.PAGE_H - 22),
+                    f"Page {idx + 1} / {self.doc.page_count}",
+                    fontsize=7.6,
+                    fontname="helv",
+                    color=(0.55, 0.55, 0.58),
+                )
+            return self.doc.tobytes(deflate=True)
+        finally:
+            self.doc.close()
+
+
+# ---------------------------------------------------------------------------
+# Word (.docx) -> PDF Converter (Zero External Dependencies)
+# ---------------------------------------------------------------------------
+
+
+def is_docx_filename(filename: str) -> bool:
+    return (filename or "").strip().lower().endswith(".docx")
+
+
+def _extract_docx_paragraph_text(p_elem: ET.Element) -> str:
+    parts: list[str] = []
+    for node in p_elem.iter():
+        tag = node.tag.split("}")[-1]
+        if tag == "t" and node.text:
+            parts.append(node.text)
+        elif tag == "tab":
+            parts.append(" ")
+        elif tag in ("br", "cr"):
+            parts.append("\n")
+    return "".join(parts).strip()
+
+
+def _get_docx_heading_level(p_elem: ET.Element) -> Optional[int]:
+    p_pr = p_elem.find(f"{{{_WORD_NS}}}pPr")
+    if p_pr is None:
+        return None
+    p_style = p_pr.find(f"{{{_WORD_NS}}}pStyle")
+    if p_style is None:
+        return None
+    val = (p_style.attrib.get(f"{{{_WORD_NS}}}val") or p_style.attrib.get("val") or "").lower()
+    if val in ("title", "heading1", "heading 1"):
+        return 1
+    if val in ("heading2", "heading 2", "subtitle"):
+        return 2
+    if val.startswith("heading"):
+        return 3
+    return None
+
+
+def docx_to_pdf_bytes(docx_bytes: bytes, fallback_title: Optional[str] = None) -> tuple[bytes, str]:
+    """Parse a Word .docx file (paragraphs + bordered tables) and render to a clean PDF."""
+    if not docx_bytes:
+        raise PDFValidationError("Uploaded .docx file is empty.")
+    try:
+        with zipfile.ZipFile(BytesIO(docx_bytes)) as zf:
+            if "word/document.xml" not in zf.namelist():
+                raise PDFValidationError("Uploaded .docx file is missing word/document.xml.")
+            # Guard against zip bombs (cap decompressed XML at 15 MB)
+            info = zf.getinfo("word/document.xml")
+            if info.file_size > 15 * 1024 * 1024:
+                raise PDFValidationError("Uploaded .docx content is too large to process safely.")
+            xml_bytes = zf.read("word/document.xml")
+    except zipfile.BadZipFile as exc:
+        raise PDFValidationError("Uploaded file is not a valid Word (.docx) document.") from exc
+
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError as exc:
+        raise PDFValidationError(f"Could not parse Word document XML: {exc}") from exc
+
+    body = root.find(f"{{{_WORD_NS}}}body")
+    if body is None:
+        raise PDFValidationError("Word document body is empty.")
+
+    blocks: list[tuple[str, object]] = []
+    derived_title: Optional[str] = None
+
+    for child in list(body):
+        tag = child.tag.split("}")[-1]
+        if tag == "p":
+            txt = _extract_docx_paragraph_text(child)
+            if not txt:
+                continue
+            level = _get_docx_heading_level(child)
+            if derived_title is None and 3 <= len(txt) <= 130:
+                derived_title = _normalize_block_text(txt)
+            blocks.append(("h" if level else "p", (level or 0, txt)))
+        elif tag == "tbl":
+            rows: list[list[str]] = []
+            for tr in child.findall(f"{{{_WORD_NS}}}tr"):
+                row_cells: list[str] = []
+                for tc in tr.findall(f"{{{_WORD_NS}}}tc"):
+                    cell_paras = [
+                        _extract_docx_paragraph_text(p)
+                        for p in tc.findall(f"{{{_WORD_NS}}}p")
+                    ]
+                    row_cells.append(" ".join(cp for cp in cell_paras if cp))
+                if any(row_cells):
+                    rows.append(row_cells)
+            if rows:
+                blocks.append(("tbl", rows))
+
+    if not blocks:
+        raise PDFValidationError("Word document contains no readable text or tables.")
+
+    title = derived_title or fallback_title or "Uploaded Word Document"
+    builder = _ConvertedPDFBuilder(title=title, subtitle="Converted from Word (.docx)")
+    skipped_first_title = False
+    for kind, payload in blocks:
+        if kind == "h":
+            lvl, txt = payload  # type: ignore[misc]
+            if not skipped_first_title and _normalize_block_text(txt) == title:
+                skipped_first_title = True
+                continue
+            builder.add_heading(txt, level=max(2, int(lvl)))
+        elif kind == "p":
+            _, txt = payload  # type: ignore[misc]
+            if not skipped_first_title and _normalize_block_text(txt) == title:
+                skipped_first_title = True
+                continue
+            builder.add_paragraph(txt)
+        elif kind == "tbl":
+            builder.add_table(payload)  # type: ignore[arg-type]
+
+    return builder.finalize_bytes(), title
+
+
+# ---------------------------------------------------------------------------
+# SSRF-Safe Public Web URL -> PDF Converter
+# ---------------------------------------------------------------------------
+
+
+def validate_public_fetch_url(url: str) -> str:
+    """Validate http(s) URL and block loopback, private, link-local, or metadata hosts (SSRF guard)."""
+    cleaned = (url or "").strip()
+    if not cleaned:
+        raise PDFValidationError("Please enter a webpage URL to audit.")
+    parsed = urlparse(cleaned)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise PDFValidationError("URL must start with https:// or http:// and include a valid domain.")
+
+    host = parsed.hostname.lower().strip(".")
+    blocked_hosts = {
+        "localhost",
+        "metadata.google.internal",
+        "metadata",
+        "169.254.169.254",
+        "100.100.100.200",
+    }
+    if host in blocked_hosts or host.endswith(".local") or host.endswith(".internal"):
+        raise PDFValidationError("Private or internal hostnames are not allowed.")
+
+    # Resolve all IP addresses and reject non-public targets
+    try:
+        addr_infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80))
+    except socket.gaierror as exc:
+        raise PDFValidationError(f"Could not resolve hostname '{host}'.") from exc
+
+    for info in addr_infos:
+        ip_str = info[4][0]
+        try:
+            ip_obj = ipaddress.ip_address(ip_str)
+        except ValueError:
+            continue
+        if (
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+        ):
+            raise PDFValidationError("URL resolves to a restricted private or local IP address.")
+
+    return cleaned
+
+
+class _ReadableHTMLParser(HTMLParser):
+    """Lightweight HTML extractor capturing title, headings, paragraphs, list items, and tables."""
+
+    _SKIP_TAGS = {"script", "style", "noscript", "svg", "iframe", "nav", "footer", "aside", "form"}
+    _HEADING_TAGS = {"h1": 1, "h2": 2, "h3": 3, "h4": 3}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.title: str = ""
+        self.blocks: list[tuple[str, object]] = []
+        self._skip_depth = 0
+        self._in_title = False
+        self._buf: list[str] = []
+        self._current_block: Optional[tuple[str, int]] = None
+        self._in_table = False
+        self._table_rows: list[list[str]] = []
+        self._current_row: list[str] = []
+        self._in_cell = False
+        self._cell_buf: list[str] = []
+
+    def _flush_block(self) -> None:
+        if not self._current_block:
+            self._buf.clear()
+            return
+        text = _normalize_block_text(unescape("".join(self._buf)))
+        kind, level = self._current_block
+        self._buf.clear()
+        self._current_block = None
+        if len(text) >= 2:
+            self.blocks.append((kind, (level, text)))
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+        t = tag.lower()
+        if t in self._SKIP_TAGS:
+            self._skip_depth += 1
+            return
+        if self._skip_depth > 0:
+            return
+        if t == "title":
+            self._in_title = True
+            return
+        if t == "table":
+            self._flush_block()
+            self._in_table = True
+            self._table_rows = []
+            return
+        if self._in_table:
+            if t == "tr":
+                self._current_row = []
+            elif t in ("td", "th"):
+                self._in_cell = True
+                self._cell_buf = []
+            return
+        if t in self._HEADING_TAGS:
+            self._flush_block()
+            self._current_block = ("h", self._HEADING_TAGS[t])
+        elif t in ("p", "li", "blockquote", "pre"):
+            self._flush_block()
+            self._current_block = ("p", 0)
+            if t == "li":
+                self._buf.append("- ")
+        elif t == "br":
+            self._buf.append("\n")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in self._SKIP_TAGS:
+            if self._skip_depth > 0:
+                self._skip_depth -= 1
+            return
+        if self._skip_depth > 0:
+            return
+        if t == "title":
+            self._in_title = False
+            return
+        if self._in_table:
+            if t in ("td", "th") and self._in_cell:
+                self._in_cell = False
+                self._current_row.append(_normalize_block_text(unescape("".join(self._cell_buf))))
+                self._cell_buf.clear()
+            elif t == "tr" and self._current_row:
+                if any(self._current_row):
+                    self._table_rows.append(self._current_row)
+                self._current_row = []
+            elif t == "table":
+                self._in_table = False
+                if self._table_rows:
+                    self.blocks.append(("tbl", self._table_rows))
+                self._table_rows = []
+            return
+        if t in self._HEADING_TAGS or t in ("p", "li", "blockquote", "pre"):
+            self._flush_block()
+
+    def handle_data(self, data: str) -> None:
+        if self._skip_depth > 0:
+            return
+        if self._in_title:
+            self.title += data
+            return
+        if self._in_cell:
+            self._cell_buf.append(data)
+            return
+        if self._current_block is not None:
+            self._buf.append(data)
+
+
+def html_to_pdf_bytes(html_text: str, source_url: str) -> tuple[bytes, str]:
+    """Convert raw HTML text into a clean multi-page PDF with headings, text, and tables."""
+    parser = _ReadableHTMLParser()
+    parser.feed(html_text)
+    parser._flush_block()
+
+    blocks = parser.blocks
+    if not blocks:
+        # Plain text fallback when page uses bare <div> wrappers without <p> tags
+        stripped = re.sub(r"<script.*?</script>|<style.*?</style>", " ", html_text, flags=re.S | re.I)
+        stripped = re.sub(r"<[^>]+>", "\n", stripped)
+        lines = [_normalize_block_text(unescape(ln)) for ln in stripped.splitlines()]
+        lines = [ln for ln in lines if len(ln) >= 20]
+        blocks = [("p", (0, ln)) for ln in lines[:250]]
+
+    if not blocks:
+        raise PDFValidationError("Could not extract readable text from that webpage.")
+
+    parsed_url = urlparse(source_url)
+    title = _normalize_block_text(unescape(parser.title)) or parsed_url.netloc or "Web Document"
+    builder = _ConvertedPDFBuilder(
+        title=title[:130],
+        subtitle=f"Source URL: {source_url[:140]}",
+    )
+    for kind, payload in blocks[:320]:
+        if kind == "h":
+            lvl, txt = payload  # type: ignore[misc]
+            builder.add_heading(txt, level=max(2, int(lvl)))
+        elif kind == "p":
+            _, txt = payload  # type: ignore[misc]
+            builder.add_paragraph(txt)
+        elif kind == "tbl":
+            builder.add_table(payload)  # type: ignore[arg-type]
+
+    return builder.finalize_bytes(), title[:130]
+
+
+async def fetch_url_as_pdf_bytes(url: str, max_pdf_bytes: int = 10 * 1024 * 1024) -> tuple[bytes, str]:
+    """Fetch a public webpage (or direct remote .pdf URL) safely and return (pdf_bytes, title)."""
+    current_url = validate_public_fetch_url(url)
+    headers = {
+        "User-Agent": "Mozilla/5.0 (compatible; ClaimAuditBot/1.0; +https://claimaudit-builder.me)",
+        "Accept": "text/html,application/xhtml+xml,application/pdf;q=0.9,text/plain;q=0.8",
+    }
+
+    async with httpx.AsyncClient(timeout=12.0, follow_redirects=False) as client:
+        response: Optional[httpx.Response] = None
+        for _ in range(_MAX_REDIRECTS + 1):
+            try:
+                response = await client.get(current_url, headers=headers)
+            except httpx.HTTPError as exc:
+                raise PDFValidationError(f"Could not fetch URL: {exc}") from exc
+
+            if response.status_code in (301, 302, 303, 307, 308):
+                loc = response.headers.get("location")
+                if not loc:
+                    break
+                next_url = urljoin(current_url, loc.strip())
+                current_url = validate_public_fetch_url(next_url)
+                continue
+            break
+
+    if response is None:
+        raise PDFValidationError("Failed to retrieve the webpage.")
+    if response.status_code >= 400:
+        raise PDFValidationError(
+            f"Webpage returned HTTP {response.status_code}. The site may block automated access—save it as PDF and upload directly."
+        )
+
+    ctype = (response.headers.get("content-type") or "").lower()
+    raw = response.content
+
+    if "application/pdf" in ctype or raw.lstrip().startswith(b"%PDF-"):
+        if len(raw) > max_pdf_bytes:
+            raise PDFValidationError("Remote PDF exceeds the maximum allowed file size.")
+        name = urlparse(current_url).path.rsplit("/", 1)[-1].replace(".pdf", "").replace("_", " ").strip()
+        return raw, (name or urlparse(current_url).netloc or "Remote PDF")
+
+    if len(raw) > _MAX_URL_HTML_BYTES:
+        raw = raw[:_MAX_URL_HTML_BYTES]
+
+    decoded = raw.decode(response.encoding or "utf-8", errors="replace")
+    if "text/plain" in ctype:
+        lines = [ln.strip() for ln in decoded.splitlines() if ln.strip()]
+        if not lines:
+            raise PDFValidationError("Remote text document is empty.")
+        title = urlparse(current_url).netloc or "Web Text Document"
+        builder = _ConvertedPDFBuilder(title=title, subtitle=f"Source URL: {current_url[:140]}")
+        for ln in lines[:300]:
+            builder.add_paragraph(ln)
+        return builder.finalize_bytes(), title
+
+    return html_to_pdf_bytes(decoded, current_url)
+
+
+# ---------------------------------------------------------------------------
+# Built-in 1-Click Sample Renewal Lease (v2) for Instant Contract Diff Demo
+# ---------------------------------------------------------------------------
+
+
+def build_sample_lease_v2_pdf() -> bytes:
+    """Create a synthetic 2027 Renewal Lease with subtle fee hikes & tighter notice periods."""
+    builder = _ConvertedPDFBuilder(
+        title="Cedar Grove Student Residences - 2027 Renewal Lease (v2)",
+        subtitle="Effective August 15, 2027 to August 14, 2028  |  Synthetic renewal comparison pack",
+    )
+    builder.add_heading("1. Key Lease Terms & Rent", level=2)
+    builder.add_paragraph(
+        "This residential lease runs for 12 months starting August 15, 2027. "
+        "Monthly base rent increases to $1,485 due on the 1st of each month (plus a mandatory $45 monthly amenity fee). "
+        "The refundable security deposit increases to $1,600 and is returned within 45 days after move-out."
+    )
+    builder.add_paragraph(
+        "Parking: On-site surface parking permits are leased separately at $125 per month subject to availability. "
+        "Electricity, water, trash, and internet are billed separately to Tenant."
+    )
+    builder.add_heading("2. Updated Schedule of Fees, Penalties & Notice Periods", level=2)
+    builder.add_table(
+        [
+            ["Lease Provision", "2027 Renewal Term", "Required Notice / Grace"],
+            ["Late Rent Penalty", "$100 initial fee + $25/day thereafter (max $350/mo)", "2-day grace period (fee starts on 3rd)"],
+            ["Subletting / Assignment", "$400 administrative transfer fee + approval", "90 days advance written notice"],
+            ["Early Lease Termination", "Buyout equal to 3 months' rent ($4,455)", "60 days advance written notice"],
+            ["Pet Authorization", "$50/month pet rent + $350 non-refundable fee", "Written approval prior to move-in"],
+            ["Auto-Renewal Clause", "Automatically renews for 12 months unless opted out", "90 days prior written opt-out notice"],
+        ]
+    )
+    builder.add_heading("3. Mandatory Arbitration & Auto-Renewal", level=2)
+    builder.add_paragraph(
+        "This lease automatically renews for an additional 12-month term at prevailing market rent unless "
+        "Tenant delivers written non-renewal notice at least 90 days before expiration. "
+        "All disputes arising under this agreement shall be resolved exclusively by binding individual arbitration, "
+        "waiving jury trial and class-action rights."
+    )
+    return builder.finalize_bytes()

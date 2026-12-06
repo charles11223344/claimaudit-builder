@@ -5,14 +5,15 @@
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](backend/requirements.txt)
 [![React + TypeScript](https://img.shields.io/badge/Frontend-React%20%2B%20TypeScript-61DAFB.svg)](frontend/package.json)
+[![Chrome Extension MV3](https://img.shields.io/badge/Chrome%20Extension-Manifest%20V3-4285F4.svg)](chrome-extension/)
 [![Docker Ready](https://img.shields.io/badge/Docker-Single%20Service-2496ED.svg)](Dockerfile)
 
-**Verifiable Anti-Hallucination Claim Auditor for PDF Reports, Research Papers, and Policies.**
+**Verifiable Anti-Hallucination Claim Auditor for PDFs, Word Docs, Photos, and Web Policies.**
 
 > **Live App:** **[https://claimaudit-builder.me](https://claimaudit-builder.me)** · Render mirror: **[https://claimaudit-builder.onrender.com](https://claimaudit-builder.onrender.com)**  
-> *(Hosted on Render Free Tier — first load after idle may take ~30s to wake up. Built-in sample demos are instant and free; custom PDF uploads include free daily live AI audits or unlimited audits with your own API key.)*
+> *(Hosted on Render Free Tier — first load after idle may take ~30s to wake up. Built-in sample demos are instant and free; custom uploads include free daily live AI audits or unlimited audits via access code / optional own API key.)*
 
-ClaimAudit is a stateless web application that audits an AI-generated summary, memo, or executive brief against a source PDF. It decomposes the summary into atomic factual and numeric claims, verifies every cited quote deterministically against the PDF text, highlights numeric discrepancies (`Claimed` vs. `Source`), renders color-coded evidence highlights directly on the PDF page, and computes a transparent Trust Score in Python.
+ClaimAudit is a stateless, zero-login web app, PWA, and Chrome Side Panel extension that verifies summaries against source documents (`.pdf`, `.docx`, multi-page camera photos, or public webpage URLs). It decomposes summaries into atomic claims, checks every cited quote deterministically in Python, highlights numeric mismatches (`Claimed` vs. `Source`), reverse-scans for omitted high-risk clauses, compares two document versions side by side, answers grounded follow-up questions with verified page citations, and exports the original PDF with native highlight annotations, hover comments, and a Trust Score cover page.
 
 ![ClaimAudit Split-Screen Verification Demo](docs/screenshot.png)
 
@@ -77,6 +78,16 @@ ClaimAudit is an installable Progressive Web App with standalone full-screen mod
 - **iPhone / iPad (Safari)**: Open **[https://claimaudit-builder.me](https://claimaudit-builder.me)** (or [https://claimaudit-builder.onrender.com](https://claimaudit-builder.onrender.com)) -> tap **Share** -> **Add to Home Screen**.
 - **Android (Chrome / Edge)**: Open the site -> tap **Install app** in the browser menu or footer.
 
+### Install Chrome Side Panel Extension (Manifest V3)
+
+Audit highlighted summaries directly alongside ChatGPT, Claude, online PDFs, or Terms of Service pages:
+
+1. Open `chrome://extensions` and enable **Developer mode**.
+2. Click **Load unpacked** and choose [`chrome-extension/`](chrome-extension/).
+3. Pin **ClaimAudit** to the toolbar, or select any text on a webpage -> right-click -> **Audit selected text with ClaimAudit**.
+
+A Chrome Web Store–ready package is prebuilt at [`docs/claimaudit-chrome-extension.zip`](docs/claimaudit-chrome-extension.zip), with listing copy and permission justifications in [`chrome-extension/STORE_LISTING.md`](chrome-extension/STORE_LISTING.md). The extension connects to `https://claimaudit-builder.me` and fails over automatically to `https://claimaudit-builder.onrender.com` if the primary domain is unreachable.
+
 ---
 
 ## Configure Any OpenAI-Compatible LLM Provider
@@ -112,19 +123,25 @@ LLM_FALLBACK_MODEL=openai/gpt-4o-mini
 
 1. **Deterministic Quote Verification**  
    Every cited quote must pass a Python verifier (`rapidfuzz` normalized substring alignment >= 85% or exact normalized match **plus** a numeric-integrity check that rejects altered numbers like `18%` -> `28%`). Wrong page citations are automatically re-anchored across all pages; unverified quotes are flagged and downgraded to `UNSUPPORTED`.
-2. **Reverse Omission Detection (Source → Summary)**  
-   Runs in parallel with claim verification to scan the source PDF for material clauses silently left out of the summary—such as early termination buyouts, hidden fees, debt obligations, or non-significant secondary endpoints. Every flagged omission is deterministically verified against the PDF, filtered against the summary to avoid false alarms, and highlighted in violet on the rendered page.
-3. **One-Click Safe Rewrite (`Fix Summary`)**  
-   Closes the loop from auditing to fixing: generates a verified corrected brief that updates contradicted numbers to source values, removes unsupported statements, and discloses omitted high-risk clauses—with an itemized change log and 1-click copy.
-4. **Side-by-Side Numeric Diff & Deterministic Trust Score**  
+2. **Reverse Omission Detection & Domain Audit Lenses**  
+   Runs in parallel with claim verification to scan the source document for material clauses silently omitted from the summary—early termination buyouts, hidden fees, debt obligations, or non-significant secondary endpoints. Select a lens (**General**, **Legal & Lease**, **Financial**, or **Research**) to focus omission scanning. Every flagged omission is deterministically verified and highlighted in violet on the rendered page.
+3. **Annotated PDF Export (Native Highlights + Comments + Cover Page)**  
+   Export `.pdf` alongside `.md` and `.json` (`GET /api/audit/{audit_id}/export/pdf`). Prepends a Trust Score executive cover sheet and attaches native PyMuPDF highlight annotations and hover popup comments directly onto the original PDF pages—readable in macOS Preview, Chrome, and Adobe Acrobat.
+4. **Word-Level Rewrite Diff (`Clean | Diff`) & One-Click Re-Audit Loop**  
+   Clicking **Fix summary** generates a verified brief fixing contradicted values, removing unsupported claims, and adding omitted high-risk clauses. Toggle **Clean | Diff** for inline red strikethrough / green addition comparisons, then click **Re-audit brief** (`POST /api/audit/{audit_id}/reaudit`) to verify the updated summary and inspect the live Trust Score jump.
+5. **Grounded Document Q&A (`Ask & Verify`)**  
+   Ask follow-up questions about any audited document (`POST /api/audit/{audit_id}/ask`). Every citation passes through the same deterministic Python quote verifier—unverified quotes are automatically dropped (`unverified_dropped`), and verified citations jump straight to the blue-highlighted source line.
+6. **Two-Document Version Comparison (`Contract Diff: v1 vs v2`)**  
+   Upload two versions of a lease, contract, policy, or earnings report (`POST /api/compare`)—or launch the built-in 1-click **Lease 2026 → 2027 Renewal** comparison—to catch rent/fee hikes, shortened grace periods, removed benefits, and newly added clauses with verified red (v1) and green (v2) page highlights.
+7. **Multi-Format Inputs, Bilingual OCR & Camera Capture**  
+   Accepts **PDF** (`.pdf`), **Word** (`.docx` via pure-stdlib OOXML conversion), **public webpage or remote PDF URLs** (with strict SSRF IP/redirect protection), and **multi-page phone camera photos** (`.jpg`, `.png`, `.webp` with client-side compression and EXIF rotation). Combines **English + Simplified Chinese Tesseract OCR** (`eng+chi_sim` in `Dockerfile`) with automatic **Vision LLM OCR** fallback. Summary text is optional—leaving it blank automatically generates and audits a summary.
+8. **Stateless, Zero-Login Privacy & Client-Side History**  
+   No database and no login. Stores active audit and comparison sessions in bounded in-memory LRU/TTL caches (`60 min` TTL) and saves the 10 most recent audit summaries locally in your browser (`localStorage`). Includes per-visitor and global daily live-AI quotas, constant-time access passcodes (`X-Access-Code` / `/?code=...`), optional header-only BYOK (`X-LLM-API-Key`), and a hosted privacy policy at `/privacy`.
+9. **Side-by-Side Numeric Diff & Deterministic Trust Score**  
    Currencies, percentages, sample sizes (`N=`), `p`-values, dates, and notice periods are extracted into explicit **Claimed vs. Source** diffs, while the Trust Score is computed strictly in Python (excluding `OPINION` statements):
    ```text
    score = clamp(0..100, round(((supported * 1.0 + partial * 0.5 - contradicted * 0.5) / total_verifiable) * 100))
    ```
-5. **Real-Time SSE Streaming, Backend PDF Highlighting, Camera Photos & Hybrid OCR**  
-   Streams live stage progress and verified claims over Server-Sent Events (`POST /api/audit/stream`), accepts both PDFs and **multi-page phone camera photos** (`.jpg`, `.png`, `.webp` with client-side compression and automatic EXIF rotation), renders 150 DPI PyMuPDF highlighted PNGs (emerald = `SUPPORTED`, crimson = `CONTRADICTED`, amber = `PARTIAL`, violet = `OMISSION`), and combines **Tesseract OCR** (bounding-box highlights) with automatic **Vision LLM OCR fallback** for dim, angled, tabular, or bilingual photographed pages.
-6. **Stateless, Zero-Login, Quota Guardrails & Optional BYOK**  
-   No database, no login, and no external vector DB. Uses an in-memory LRU/TTL cache (`max=20` audits, `60 min` TTL), strict upload limits (`MAX_FILE_MB=10`, `MAX_PAGES=30`, `MAX_CLAIMS=25`), per-visitor and global daily live-AI rate limits (`DAILY_LIVE_LIMIT_PER_VISITOR=3`, `DAILY_GLOBAL_LIVE_LIMIT=50`, with zero-cost built-in demos), and optional **Bring Your Own API Key (BYOK)** headers (`X-LLM-API-Key`) for unlimited live audits without storing keys on the server.
 
 ---
 
@@ -161,24 +178,29 @@ flowchart LR
 claimaudit-builder/
 ├── backend/
 │   ├── app/
-│   │   ├── main.py          # FastAPI routes, CORS, LRU/TTL cache & conditional SPA mount
-│   │   ├── config.py        # Env settings & upload limits (10 MB, 30 pages, 25 claims)
-│   │   ├── schemas.py       # Strict Pydantic v2 API & verification contracts
-│   │   ├── pdf_engine.py    # PyMuPDF text/table extraction & 150 DPI PNG highlighter
+│   │   ├── main.py          # FastAPI routes, CORS, LRU/TTL caches, /privacy & SPA mount
+│   │   ├── config.py        # Env settings, access codes & upload limits (10 MB, 30p, 25 claims)
+│   │   ├── schemas.py       # Strict Pydantic v2 contracts (audit, lens, ask, compare, re-audit)
+│   │   ├── pdf_engine.py    # PyMuPDF extraction, eng+chi_sim OCR, PNG & annotated PDF export
+│   │   ├── doc_converters.py # Pure-stdlib .docx -> PDF, SSRF-safe URL -> PDF & v2 lease demo
 │   │   ├── retriever.py     # Table-safe full-doc (<=5p) / BM25 top-3 (>5p) retriever
-│   │   ├── llm_client.py    # AsyncOpenAI structured JSON calls, retry, Semaphore(5) & mock mode
+│   │   ├── llm_client.py    # AsyncOpenAI/Azure client, failover, Vision OCR, Ask/Compare & mock
 │   │   ├── verifier.py      # Deterministic quote anchoring, numeric diff & Trust Score
+│   │   ├── quota.py         # Thread-safe daily per-visitor and global live-AI quota tracker
 │   │   └── samples.py       # Deterministic generator for 3 synthetic PDF demo packs
-│   ├── tests/               # 44 pytest unit & end-to-end API tests
+│   ├── tests/               # 53 pytest unit & end-to-end API tests
 │   └── requirements.txt
 ├── frontend/
 │   └── src/
-│       ├── App.tsx          # Split-screen workspace, live progress & limitations modal
-│       ├── api.ts           # Typed API client & highlight header parser
+│       ├── App.tsx          # Split-screen workspace, CompareView & local history
+│       ├── api.ts           # Typed API client, SSE parser & annotated PDF downloader
 │       ├── types.ts         # Strict TypeScript data models
-│       ├── utils/           # Markdown (.md) & JSON (.json) report exporter
-│       └── components/      # SampleSelector, UploadPanel, ScoreHeader, ClaimCard, OmissionCard, EvidenceViewer
-├── Dockerfile               # Multi-stage build (Node 20 -> Python 3.12 single service)
+│       ├── utils/           # wordDiff, auditHistory (localStorage), imageCompress, exportReport
+│       └── components/      # UploadPanel, ScoreHeader, ClaimCard, OmissionCard, EvidenceViewer,
+│                            # CorrectedSummaryModal, AskDocumentPanel, CompareView
+├── chrome-extension/        # Manifest V3 Side Panel extension + STORE_LISTING.md
+├── docs/                    # Screenshots & packaged claimaudit-chrome-extension.zip
+├── Dockerfile               # Multi-stage build (Node 20 -> Python 3.12 + eng/chi_sim Tesseract)
 ├── docker-compose.yml       # 1-command local Docker startup
 ├── .env.example             # Secret-free configuration template
 └── .github/workflows/ci.yml # Automated pytest + TypeScript/Vite build CI
@@ -218,12 +240,18 @@ npm --prefix frontend run dev
 
 | Method & Route | Description |
 | --- | --- |
-| `GET /api/health` | Returns service status, active model name (never exposes API keys), OCR availability, BYOK support, and upload limits |
+| `GET /api/health` | Returns service status, OCR availability, BYOK support, daily quota state, and upload limits |
 | `GET /api/samples` | Lists the 3 prebuilt synthetic demo packs with metadata and pre-filled summaries |
-| `POST /api/audit` | Multipart form (`file` or `sample_id`, `summary_text` or `auto_generate_summary=true`, optional `X-LLM-API-Key` / `X-LLM-Base-Url` / `X-LLM-Model` BYOK headers). Runs extraction, retrieval, parallel verification & omission check, caches bytes, and returns `AuditResponse` |
+| `POST /api/audit` | Multipart form (`file`, `files`, `source_url`, or `sample_id`, optional `summary_text`, `auto_generate_summary`, `lens` = `general` \| `legal` \| `financial` \| `research`, optional `X-Access-Code` / BYOK headers). Returns `AuditResponse` |
 | `POST /api/audit/stream` | Real-time Server-Sent Events (`text/event-stream`) version of `/api/audit`, streaming `stage`, `claim`, `omissions`, and `complete` events live |
 | `POST /api/audit/{audit_id}/rewrite` | Generates a verified corrected summary fixing contradictions, removing unsupported claims, and disclosing omitted material risks |
-| `GET /api/audit/{audit_id}/page/{page_num}?claim_id={id}` (or `?omission_id={id}`) | Returns a 150 DPI `image/png` of the PDF page with verdict- or omission-colored PyMuPDF highlights and `X-Highlight-Applied` / `X-Highlight-Method` headers |
+| `POST /api/audit/{audit_id}/reaudit` | Re-verifies an edited or rewritten summary against the cached source document and caches the new `audit_id` |
+| `POST /api/audit/{audit_id}/ask` | Grounded follow-up Q&A; deterministically verifies every citation against the cached document and drops unverified quotes |
+| `GET /api/audit/{audit_id}/export/pdf` | Downloads the original PDF with a Trust Score cover page plus native highlight and hover comment annotations |
+| `GET /api/audit/{audit_id}/page/{page_num}` | Supports `?claim_id=`, `?omission_id=`, or `?citation_id=`. Returns a 150 DPI highlighted `image/png` with `X-Highlight-Applied` / `X-Highlight-Method` headers |
+| `POST /api/compare` | Compares two uploaded documents (`file_v1`, `file_v2` in PDF/`.docx`/image) or `sample_compare=true` (Lease 2026 v1 vs. 2027 Renewal v2) with verified quotes in both versions |
+| `GET /api/compare/{compare_id}/{side}/page/{page_num}?change_id={id}` | Renders highlighted 150 DPI `image/png` for `v1` (crimson) or `v2` (emerald) |
+| `GET /privacy` | Hosted privacy policy covering the web app and Chrome extension |
 
 ---
 
@@ -247,7 +275,7 @@ Measured local median latencies (deterministic engine): **309.8 ms** PDF text/ta
 ## Running Tests
 
 ```bash
-# Backend unit & end-to-end API tests (44 tests)
+# Backend unit & end-to-end API tests (53 tests)
 pytest -v
 
 # Frontend TypeScript check & production build

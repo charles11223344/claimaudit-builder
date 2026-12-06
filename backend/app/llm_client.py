@@ -162,6 +162,85 @@ Strict Rules:
 }"""
 
 
+_LENS_GUIDANCE: dict[str, str] = {
+    "general": "",
+    "legal": (
+        "AUDIT LENS: Legal & Lease. Prioritize security deposits, rent/fee hikes, grace periods, "
+        "late penalties, early termination buyouts, auto-renewal opt-out windows, subletting restrictions, "
+        "indemnification, liability caps, non-competes, unilateral termination, and mandatory arbitration clauses."
+    ),
+    "financial": (
+        "AUDIT LENS: Financial & Earnings. Prioritize GAAP vs. Non-GAAP discrepancies, stock-based compensation, "
+        "long-term debt/convertible notes, maturities, net cash vs. gross cash, margin compression, "
+        "customer concentration, FX headwinds, guidance caveats, and off-balance-sheet liabilities."
+    ),
+    "research": (
+        "AUDIT LENS: Research & Clinical Paper. Prioritize sample size (N), exclusion/dropout rates, "
+        "non-significant secondary endpoints (p >= 0.05), PPV/false positives, confidence intervals, "
+        "generalizability limits, observational vs. causal wording, funding disclosures, and conflicts of interest."
+    ),
+}
+
+
+_ASK_SYSTEM_PROMPT = """You are ClaimAudit's grounded document analyst.
+Answer the user's question STRICTLY from the provided source PDF pages.
+
+Strict Anti-Hallucination Rules:
+1. If the answer IS present in the source pages, give a crisp, direct answer (1-4 sentences) quoting exact figures, fees, dates, and conditions. Reply in the same language as the user's question (English or Chinese) while keeping every `evidence_quote` strictly VERBATIM in the source document's original language.
+2. Include 1 to 3 citations. Each citation MUST have:
+   - `page_number`: integer 1-indexed page number from `=== PAGE N ===`
+   - `evidence_quote`: an EXACT verbatim substring copied directly from that page (do NOT paraphrase or alter numbers).
+3. If the source pages do NOT answer the question, set `found_in_document` to false, clearly say the document does not address it, and return `"citations": []`.
+4. Return ONLY valid JSON matching:
+{
+  "answer": "Concise grounded answer here.",
+  "found_in_document": true,
+  "citations": [
+    {
+      "page_number": 2,
+      "evidence_quote": "Exact verbatim substring from page 2"
+    }
+  ]
+}"""
+
+
+_COMPARE_SYSTEM_PROMPT = """You are ClaimAudit's precision document diff analyst.
+Compare DOCUMENT V1 (Original) against DOCUMENT V2 (Revised) and report ONLY concrete, material changes between the two versions.
+
+Focus heavily on:
+- Numeric changes: rent/price/fee hikes, deposits, percentages, margins, late fees, buyouts, interest rates, sample sizes.
+- Tightened notice windows, shortened grace periods, lengthened lock-in durations.
+- Added high-risk clauses (auto-renewal, mandatory arbitration, new recurring fees, liability waivers, exclusions).
+- Removed tenant/customer/reader protections or included benefits.
+
+Strict Rules:
+1. Return at most 10 material changes ordered by risk impact (HIGH first).
+2. `change_type` MUST be one of: "numeric_change", "added", "removed", "modified".
+3. `severity` MUST be "HIGH" or "MEDIUM".
+4. For `v1_quote` (required unless change_type is "added"), copy an EXACT verbatim substring from V1 with integer `v1_page`.
+5. For `v2_quote` (required unless change_type is "removed"), copy an EXACT verbatim substring from V2 with integer `v2_page`.
+6. Never fabricate differences if the text is identical.
+7. Return ONLY valid JSON matching:
+{
+  "summary": "1-2 sentence executive takeaway summarizing what changed most from v1 to v2.",
+  "changes": [
+    {
+      "id": "d1",
+      "title": "Monthly Base Rent Increased",
+      "change_type": "numeric_change",
+      "severity": "HIGH",
+      "v1_value": "$1,350/month",
+      "v2_value": "$1,485/month (+$135)",
+      "v1_page": 1,
+      "v2_page": 1,
+      "v1_quote": "Base monthly rent is $1,350, due in full on the 1st day",
+      "v2_quote": "Monthly base rent increases to $1,485 due on the 1st of each month",
+      "impact": "Base rent rises by $135/month ($1,620/year), excluding new recurring fees."
+    }
+  ]
+}"""
+
+
 def _strip_json_fences(raw: str) -> str:
     cleaned = raw.strip()
     if cleaned.startswith("```"):
@@ -634,16 +713,19 @@ class LLMClient:
         )
         return updated_doc, True
 
-    async def generate_summary(self, document: ExtractedDocument) -> str:
+    async def generate_summary(self, document: ExtractedDocument, lens: str = "general") -> str:
         """Generate an executive summary of the PDF for live self-audit mode."""
         if self.mock_llm:
             return _mock_generate_summary(document)
 
         retriever = DocumentRetriever(document)
         doc_context = retriever.get_full_context()[:18_000]
+        lens_note = _LENS_GUIDANCE.get((lens or "general").lower(), "")
+        lens_block = f"\n{lens_note}\n" if lens_note else ""
         user_prompt = (
             f"Document Title: {document.title}\n"
-            f"Page Count: {document.page_count}\n\n"
+            f"Page Count: {document.page_count}\n"
+            f"{lens_block}\n"
             f"Source Document:\n{doc_context}\n\n"
             "Write a concise 1-paragraph executive summary of this document."
         )
@@ -876,6 +958,7 @@ class LLMClient:
         document: ExtractedDocument,
         retriever: DocumentRetriever,
         max_omissions: int = 5,
+        lens: str = "general",
     ) -> list[RawLLMOmission]:
         """Reverse-scan the PDF for material fees, risks, or limitations omitted from summary_text."""
         if self.mock_llm:
@@ -890,10 +973,13 @@ class LLMClient:
         if not risk_context.strip():
             return []
 
+        lens_note = _LENS_GUIDANCE.get((lens or "general").lower(), "")
+        lens_block = f"{lens_note}\n\n" if lens_note else ""
         user_prompt = (
             f"Document Title: {document.title}\n"
             f"Pages Provided: {risk_pages}\n"
             f"Maximum omissions to return: {max_omissions}\n\n"
+            f"{lens_block}"
             f"SUMMARY TO CHECK FOR SILENT OMISSIONS:\n{summary_text.strip()}\n\n"
             f"SOURCE PDF CONTEXT:\n{risk_context[:20_000]}"
         )
@@ -943,6 +1029,127 @@ class LLMClient:
             return parsed
 
         return await self._call_json_with_retry(_OMISSIONS_SYSTEM_PROMPT, user_prompt, _parse)
+
+    async def answer_document_question(
+        self,
+        question: str,
+        document: ExtractedDocument,
+        retriever: DocumentRetriever,
+    ) -> tuple[str, bool, list[dict[str, Any]]]:
+        """Answer a user question grounded strictly in the document with verbatim quotes."""
+        if self.mock_llm:
+            return _mock_answer_document_question(question, document, retriever)
+
+        context_text, retrieved_pages = retriever.format_context_for_claim(question, top_k=4)
+        user_prompt = (
+            f"Document Title: {document.title}\n"
+            f"Pages Provided: {retrieved_pages}\n\n"
+            f"QUESTION:\n{question.strip()}\n\n"
+            f"SOURCE DOCUMENT PAGES:\n{context_text[:20_000]}"
+        )
+
+        def _parse(data: dict[str, Any]) -> tuple[str, bool, list[dict[str, Any]]]:
+            answer = str(data.get("answer") or "").strip()
+            if not answer:
+                raise ValueError("Missing 'answer' field in Q&A response.")
+            found = bool(data.get("found_in_document", True))
+            raw_cites = data.get("citations")
+            citations: list[dict[str, Any]] = []
+            if isinstance(raw_cites, list):
+                for item in raw_cites[:4]:
+                    if not isinstance(item, dict):
+                        continue
+                    quote = str(item.get("evidence_quote") or "").strip()
+                    if not quote:
+                        continue
+                    raw_pg = item.get("page_number")
+                    pg_num: Optional[int] = None
+                    if raw_pg is not None and str(raw_pg).strip() != "":
+                        try:
+                            pg_num = int(raw_pg)
+                        except (TypeError, ValueError):
+                            pg_num = None
+                    citations.append({"page_number": pg_num, "evidence_quote": quote})
+            return answer, found, citations
+
+        return await self._call_json_with_retry(_ASK_SYSTEM_PROMPT, user_prompt, _parse)
+
+    async def compare_documents(
+        self,
+        doc_v1: ExtractedDocument,
+        doc_v2: ExtractedDocument,
+    ) -> tuple[str, list[dict[str, Any]]]:
+        """Compare Document v1 (Original) against Document v2 (Revised) and propose material diffs."""
+        if self.mock_llm:
+            return _mock_compare_documents(doc_v1, doc_v2)
+
+        r1 = DocumentRetriever(doc_v1)
+        r2 = DocumentRetriever(doc_v2)
+        ctx1 = r1.get_full_context()[:14_000]
+        ctx2 = r2.get_full_context()[:14_000]
+        user_prompt = (
+            f"DOCUMENT V1 TITLE: {doc_v1.title} ({doc_v1.page_count} page(s))\n"
+            f"--- START DOCUMENT V1 ---\n{ctx1}\n--- END DOCUMENT V1 ---\n\n"
+            f"DOCUMENT V2 TITLE: {doc_v2.title} ({doc_v2.page_count} page(s))\n"
+            f"--- START DOCUMENT V2 ---\n{ctx2}\n--- END DOCUMENT V2 ---\n\n"
+            "Identify up to 10 concrete, material changes from V1 to V2 with verbatim evidence quotes."
+        )
+
+        def _parse(data: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+            summary = str(data.get("summary") or "").strip()
+            raw_changes = data.get("changes")
+            if raw_changes is None or not isinstance(raw_changes, list):
+                raise ValueError("'changes' must be a JSON array.")
+            allowed_types = {"numeric_change", "added", "removed", "modified"}
+            parsed: list[dict[str, Any]] = []
+            for idx, item in enumerate(raw_changes[:12], start=1):
+                if not isinstance(item, dict):
+                    continue
+                title = str(item.get("title") or "").strip()
+                if not title:
+                    continue
+                ctype = str(item.get("change_type") or "modified").strip().lower()
+                if ctype not in allowed_types:
+                    ctype = "modified"
+                sev = OmissionSeverity.coerce(item.get("severity"))
+                def _opt_str(key: str) -> Optional[str]:
+                    val = item.get(key)
+                    if val is None:
+                        return None
+                    s = str(val).strip()
+                    return s or None
+                def _opt_int(key: str) -> Optional[int]:
+                    val = item.get(key)
+                    if val is None or str(val).strip() == "":
+                        return None
+                    try:
+                        return int(val)
+                    except (TypeError, ValueError):
+                        return None
+                parsed.append(
+                    {
+                        "id": str(item.get("id") or f"d{idx}").strip() or f"d{idx}",
+                        "title": title,
+                        "change_type": ctype,
+                        "severity": sev,
+                        "v1_value": _opt_str("v1_value"),
+                        "v2_value": _opt_str("v2_value"),
+                        "v1_page": _opt_int("v1_page"),
+                        "v2_page": _opt_int("v2_page"),
+                        "v1_quote": _opt_str("v1_quote"),
+                        "v2_quote": _opt_str("v2_quote"),
+                        "impact": _opt_str("impact") or title,
+                    }
+                )
+            if not summary:
+                summary = (
+                    f"Found {len(parsed)} material change(s) between v1 and v2."
+                    if parsed
+                    else "No material differences were detected between the two versions."
+                )
+            return summary, parsed
+
+        return await self._call_json_with_retry(_COMPARE_SYSTEM_PROMPT, user_prompt, _parse)
 
 
 # ---------------------------------------------------------------------------
@@ -1770,12 +1977,13 @@ def _deterministic_corrected_summary(audit: AuditResponse) -> CorrectedSummaryRe
             contradictions_fixed += 1
             verified_claims_used += 1
             page_tag = f" (p.{claim.page_number})" if claim.page_number else ""
-            if claim.evidence_quote and len(claim.evidence_quote) <= 220:
-                # Use the exact verified source statement or explanation for zero hallucination
+            if claim.evidence_quote and 15 <= len(claim.evidence_quote.strip()) <= 240:
+                quote_clean = re.sub(r"\s+", " ", claim.evidence_quote).strip()
+                # Use verbatim positive source evidence so rewritten prose never echoes old wrong numbers
+                sentences.append(_ensure_period(quote_clean))
+            else:
                 base = claim.explanation.split(" (Citation re-anchored")[0].strip()
                 sentences.append(_ensure_period(base))
-            else:
-                sentences.append(_ensure_period(claim.explanation))
             if claim.claimed_value and claim.source_value:
                 changes.append(
                     f"Corrected {claim.claimed_value} -> {claim.source_value}{page_tag}"
@@ -1812,3 +2020,363 @@ def _deterministic_corrected_summary(audit: AuditResponse) -> CorrectedSummaryRe
         verified_claims_used=verified_claims_used,
         mode="deterministic",
     )
+
+
+def _mock_answer_document_question(
+    question: str,
+    document: ExtractedDocument,
+    retriever: DocumentRetriever,
+) -> tuple[str, bool, list[dict[str, Any]]]:
+    """Deterministic BM25/overlap grounded Q&A for MOCK_LLM mode and zero-cost demos."""
+    q_low = question.lower().strip()
+    stopwords = {
+        "the", "and", "for", "with", "that", "this", "from", "were", "have", "been",
+        "what", "when", "where", "which", "who", "how", "much", "many", "does", "are",
+        "there", "about", "into", "can", "will", "should", "any", "cost", "tell",
+    }
+    # Light Chinese->English keyword bridges so bilingual demo questions work offline too
+    zh_hints: dict[str, list[str]] = {
+        "宠物": ["pet", "animal"],
+        "养狗": ["pet"],
+        "养猫": ["pet"],
+        "退租": ["termination", "buyout", "early"],
+        "违约": ["buyout", "penalty", "termination"],
+        "押金": ["deposit", "security"],
+        "房租": ["rent", "monthly"],
+        "租金": ["rent", "monthly"],
+        "停车": ["parking"],
+        "滞纳金": ["late", "fee", "grace"],
+        "逾期": ["late", "grace", "penalty"],
+        "转租": ["sublet", "subletting", "assignment"],
+        "水电": ["utilities", "electricity", "water"],
+        "营收": ["revenue"],
+        "收入": ["revenue"],
+        "毛利": ["margin", "gross"],
+        "现金": ["cash"],
+        "债务": ["debt", "convertible", "notes"],
+        "样本": ["patients", "cohort"],
+    }
+    q_words = {
+        w for w in re.findall(r"[a-z0-9]{2,}", q_low)
+        if w not in stopwords
+    }
+    for zh, en_list in zh_hints.items():
+        if zh in question:
+            q_words.update(en_list)
+
+    if not q_words:
+        return (
+            "Please ask a specific question mentioning a term, metric, fee, or clause in this document.",
+            False,
+            [],
+        )
+
+    scored: list[tuple[float, int, str]] = []
+    candidate_pages = retriever.retrieve_pages_for_claim(" ".join(q_words), top_k=5)
+    for page in candidate_pages:
+        snippets: list[str] = list(_split_into_sentences(page.text))
+        for tbl in page.tables:
+            for row in tbl.rows:
+                row_line = " ".join(c.strip() for c in row if c and c.strip())
+                if len(row_line) >= 12:
+                    snippets.append(row_line)
+        for snip in snippets:
+            snip_clean = re.sub(r"\s+", " ", snip).strip()
+            if len(snip_clean) < 12 or len(snip_clean) > 360:
+                continue
+            s_words = set(re.findall(r"[a-z0-9]{2,}", snip_clean.lower()))
+            hits = q_words & s_words
+            if not hits:
+                # Partial prefix match for stems like sublet/subletting, pet/pets, terminate/termination
+                hits = {
+                    qw for qw in q_words
+                    if len(qw) >= 3 and any(sw.startswith(qw[:4]) for sw in s_words)
+                }
+            if not hits:
+                continue
+            score = len(hits) / max(len(q_words), 1)
+            if extract_parsed_numbers(snip_clean):
+                score += 0.15
+            scored.append((score, page.page_number, snip_clean))
+
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    picked: list[tuple[int, str]] = []
+    seen_norm: set[str] = set()
+    for score, pnum, snip in scored:
+        if score < 0.25 and picked:
+            break
+        if score < 0.20:
+            continue
+        norm = normalize_text(snip)[:60]
+        if norm in seen_norm:
+            continue
+        seen_norm.add(norm)
+        picked.append((pnum, snip))
+        if len(picked) >= 2:
+            break
+
+    if not picked:
+        return (
+            f"The uploaded document '{document.title}' does not appear to contain a direct answer to that question.",
+            False,
+            [],
+        )
+
+    if len(picked) == 1:
+        p1, s1 = picked[0]
+        answer = f"According to Page {p1}: {_ensure_period(s1)}"
+    else:
+        p1, s1 = picked[0]
+        p2, s2 = picked[1]
+        answer = f"On Page {p1}, the document states: {_ensure_period(s1)} Related detail (Page {p2}): {_ensure_period(s2)}"
+
+    citations = [
+        {"page_number": pnum, "evidence_quote": snip}
+        for pnum, snip in picked
+    ]
+    return answer, True, citations
+
+
+def _mock_compare_documents(
+    doc_v1: ExtractedDocument,
+    doc_v2: ExtractedDocument,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Deterministic document diff for MOCK_LLM mode and the 1-click Lease v1 -> v2 Renewal demo."""
+    t1 = normalize_text(" ".join(p.combined_text for p in doc_v1.pages))
+    t2 = normalize_text(" ".join(p.combined_text for p in doc_v2.pages))
+
+    if "cedar grove" in t1 and "cedar grove" in t2 and "$1,485" in t2:
+        changes: list[dict[str, Any]] = [
+            {
+                "id": "d1",
+                "title": "Monthly Base Rent & Mandatory Amenity Fee Hike",
+                "change_type": "numeric_change",
+                "severity": OmissionSeverity.HIGH,
+                "v1_value": "$1,350/mo (no amenity fee)",
+                "v2_value": "$1,485/mo + $45 amenity fee (+$180/mo)",
+                "v1_page": 1,
+                "v2_page": 1,
+                "v1_quote": "Base monthly rent is $1,350, due in full on the 1st day of each calendar month",
+                "v2_quote": "Monthly base rent increases to $1,485 due on the 1st of each month (plus a mandatory $45 monthly amenity fee).",
+                "impact": "Effective monthly housing cost increases by $180/month (+13.3%, or +$2,160/year).",
+            },
+            {
+                "id": "d2",
+                "title": "Early Termination Buyout Increased to 3 Months",
+                "change_type": "numeric_change",
+                "severity": OmissionSeverity.HIGH,
+                "v1_value": "2 months' rent ($2,700)",
+                "v2_value": "3 months' rent ($4,455)",
+                "v1_page": 2,
+                "v2_page": 1,
+                "v1_quote": "Buyout equal to 2 months' rent ($2,700)",
+                "v2_quote": "Buyout equal to 3 months' rent ($4,455)",
+                "impact": "Breaking the renewal lease early costs $1,755 more than the 2026 lease (+65%).",
+            },
+            {
+                "id": "d3",
+                "title": "New 12-Month Auto-Renewal Clause (90-Day Opt-Out)",
+                "change_type": "added",
+                "severity": OmissionSeverity.HIGH,
+                "v1_value": "Fixed 12-month term (no auto-renewal)",
+                "v2_value": "Auto-renews 12 mo unless 90-day notice",
+                "v1_page": 1,
+                "v2_page": 1,
+                "v1_quote": "ends on August 14, 2027 at 11:00 AM (12 months total).",
+                "v2_quote": "This lease automatically renews for an additional 12-month term at prevailing market rent unless Tenant delivers written non-renewal notice at least 90 days before expiration.",
+                "impact": "Missing the 90-day opt-out deadline silently locks you into another full year at market rent.",
+            },
+            {
+                "id": "d4",
+                "title": "Mandatory Binding Arbitration & Class-Action Waiver",
+                "change_type": "added",
+                "severity": OmissionSeverity.HIGH,
+                "v1_value": "Not present in v1",
+                "v2_value": "Binding individual arbitration",
+                "v1_page": None,
+                "v2_page": 1,
+                "v1_quote": None,
+                "v2_quote": "All disputes arising under this agreement shall be resolved exclusively by binding individual arbitration, waiving jury trial and class-action rights.",
+                "impact": "Waives tenant rights to jury trial and class-action claims.",
+            },
+            {
+                "id": "d5",
+                "title": "Late Rent Fee Increased & Grace Period Shortened",
+                "change_type": "numeric_change",
+                "severity": OmissionSeverity.HIGH,
+                "v1_value": "$75 + $15/day (3-day grace, $225 cap)",
+                "v2_value": "$100 + $25/day (2-day grace, $350 cap)",
+                "v1_page": 2,
+                "v2_page": 1,
+                "v1_quote": "$75 initial fee + $15/day thereafter (max $225/mo)",
+                "v2_quote": "$100 initial fee + $25/day thereafter (max $350/mo)",
+                "impact": "Grace period shrinks from 3 days to 2 days while the monthly penalty cap rises by $125.",
+            },
+            {
+                "id": "d6",
+                "title": "Water & Trash No Longer Included in Rent",
+                "change_type": "removed",
+                "severity": OmissionSeverity.HIGH,
+                "v1_value": "Water, sewer & trash included",
+                "v2_value": "Water & trash billed to Tenant",
+                "v1_page": 1,
+                "v2_page": 1,
+                "v1_quote": "Municipal water, sewer, and weekly trash collection are included in the monthly rent.",
+                "v2_quote": "Electricity, water, trash, and internet are billed separately to Tenant.",
+                "impact": "Shifts recurring utility bills from landlord to tenant.",
+            },
+            {
+                "id": "d7",
+                "title": "Security Deposit & Refund Window Expanded",
+                "change_type": "numeric_change",
+                "severity": OmissionSeverity.MEDIUM,
+                "v1_value": "$1,350 returned in 30 days",
+                "v2_value": "$1,600 returned in 45 days",
+                "v1_page": 1,
+                "v2_page": 1,
+                "v1_quote": "security deposit of $1,350, which Landlord shall return within 30 days",
+                "v2_quote": "security deposit increases to $1,600 and is returned within 45 days after move-out.",
+                "impact": "Requires $250 more upfront and gives Landlord 15 extra days to return your deposit.",
+            },
+            {
+                "id": "d8",
+                "title": "Subletting Fee & Notice Window Tightened",
+                "change_type": "numeric_change",
+                "severity": OmissionSeverity.MEDIUM,
+                "v1_value": "$250 fee · 60 days notice",
+                "v2_value": "$400 fee · 90 days notice",
+                "v1_page": 2,
+                "v2_page": 1,
+                "v1_quote": "$250 administrative transfer fee + approval",
+                "v2_quote": "$400 administrative transfer fee + approval",
+                "impact": "Subletting costs $150 more and requires 30 extra days of advance notice.",
+            },
+            {
+                "id": "d9",
+                "title": "Monthly Parking Permit Fee Raised",
+                "change_type": "numeric_change",
+                "severity": OmissionSeverity.MEDIUM,
+                "v1_value": "$95/month",
+                "v2_value": "$125/month (+$30/mo)",
+                "v1_page": 1,
+                "v2_page": 1,
+                "v1_quote": "leased separately at $95 per month",
+                "v2_quote": "leased separately at $125 per month",
+                "impact": "Adds $360/year for residents keeping a vehicle on site.",
+            },
+        ]
+        summary = (
+            "The 2027 renewal adds +$180/mo in mandatory rent/amenity fees, shifts water & trash to Tenant, "
+            "raises the early-termination buyout from $2,700 to $4,455, and introduces both a 12-month auto-renewal "
+            "clause (90-day opt-out) and mandatory binding arbitration."
+        )
+        return summary, changes
+
+    # Generic deterministic comparison for arbitrary uploaded PDF pairs in mock mode
+    sents_v1: list[tuple[int, str, str]] = []
+    for p in doc_v1.pages:
+        for s in _split_into_sentences(p.text):
+            if len(s) >= 18:
+                sents_v1.append((p.page_number, s, normalize_text(s)))
+    sents_v2: list[tuple[int, str, str]] = []
+    for p in doc_v2.pages:
+        for s in _split_into_sentences(p.text):
+            if len(s) >= 18:
+                sents_v2.append((p.page_number, s, normalize_text(s)))
+
+    norm_set_v1 = {n for _, _, n in sents_v1}
+    norm_set_v2 = {n for _, _, n in sents_v2}
+    generic_changes: list[dict[str, Any]] = []
+    matched_v1: set[int] = set()
+    idx_counter = 0
+
+    for p2, s2, n2 in sents_v2:
+        if n2 in norm_set_v1:
+            continue
+        w2 = set(re.findall(r"[a-z]{3,}", n2))
+        best_i = -1
+        best_ov = 0.0
+        for i1, (_, _, n1) in enumerate(sents_v1):
+            if i1 in matched_v1 or n1 in norm_set_v2:
+                continue
+            w1 = set(re.findall(r"[a-z]{3,}", n1))
+            if not w1 or not w2:
+                continue
+            ov = len(w1 & w2) / max(len(w1 | w2), 1)
+            if ov > best_ov:
+                best_ov = ov
+                best_i = i1
+        idx_counter += 1
+        if best_i >= 0 and best_ov >= 0.35:
+            matched_v1.add(best_i)
+            p1, s1, _ = sents_v1[best_i]
+            n1_vals = extract_parsed_numbers(s1)
+            n2_vals = extract_parsed_numbers(s2)
+            is_num = bool(n1_vals or n2_vals) and (
+                [x.raw for x in n1_vals] != [x.raw for x in n2_vals]
+            )
+            generic_changes.append(
+                {
+                    "id": f"d{idx_counter}",
+                    "title": f"{'Numeric Update' if is_num else 'Revised Clause'} (p.{p1} -> p.{p2})",
+                    "change_type": "numeric_change" if is_num else "modified",
+                    "severity": OmissionSeverity.HIGH if is_num else OmissionSeverity.MEDIUM,
+                    "v1_value": " / ".join(x.raw for x in n1_vals[:3]) if n1_vals else None,
+                    "v2_value": " / ".join(x.raw for x in n2_vals[:3]) if n2_vals else None,
+                    "v1_page": p1,
+                    "v2_page": p2,
+                    "v1_quote": s1[:240],
+                    "v2_quote": s2[:240],
+                    "impact": "Updated clause wording or quantitative term compared to v1.",
+                }
+            )
+        else:
+            n2_vals = extract_parsed_numbers(s2)
+            generic_changes.append(
+                {
+                    "id": f"d{idx_counter}",
+                    "title": f"Added Provision on Page {p2}",
+                    "change_type": "added",
+                    "severity": OmissionSeverity.HIGH if any(k in n2 for k in ("fee", "penalty", "arbitration", "auto-renew", "buyout")) else OmissionSeverity.MEDIUM,
+                    "v1_value": None,
+                    "v2_value": " / ".join(x.raw for x in n2_vals[:3]) if n2_vals else "New clause",
+                    "v1_page": None,
+                    "v2_page": p2,
+                    "v1_quote": None,
+                    "v2_quote": s2[:240],
+                    "impact": "New clause present in v2 that does not appear verbatim in v1.",
+                }
+            )
+        if len(generic_changes) >= 8:
+            break
+
+    if len(generic_changes) < 10:
+        for i1, (p1, s1, n1) in enumerate(sents_v1):
+            if i1 in matched_v1 or n1 in norm_set_v2:
+                continue
+            idx_counter += 1
+            n1_vals = extract_parsed_numbers(s1)
+            generic_changes.append(
+                {
+                    "id": f"d{idx_counter}",
+                    "title": f"Removed Provision from Page {p1}",
+                    "change_type": "removed",
+                    "severity": OmissionSeverity.MEDIUM,
+                    "v1_value": " / ".join(x.raw for x in n1_vals[:3]) if n1_vals else "Removed clause",
+                    "v2_value": None,
+                    "v1_page": p1,
+                    "v2_page": None,
+                    "v1_quote": s1[:240],
+                    "v2_quote": None,
+                    "impact": "Clause found in v1 is no longer present in v2.",
+                }
+            )
+            if len(generic_changes) >= 10:
+                break
+
+    summary = (
+        f"Detected {len(generic_changes)} change(s) between '{doc_v1.title}' (v1) and '{doc_v2.title}' (v2)."
+        if generic_changes
+        else f"No differences found between '{doc_v1.title}' and '{doc_v2.title}'."
+    )
+    return summary, generic_changes

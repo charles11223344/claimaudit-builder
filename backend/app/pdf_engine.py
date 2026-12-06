@@ -7,8 +7,10 @@ import io
 import os
 import re
 import shutil
+import subprocess
 import unicodedata
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Iterable, Optional
 
 import pymupdf as fitz  # PyMuPDF
@@ -16,7 +18,13 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from rapidfuzz import fuzz
 
 from .config import settings
-from .schemas import ExtractedDocument, ExtractedPage, ExtractedTable, Verdict
+from .schemas import (
+    AuditResponse,
+    ExtractedDocument,
+    ExtractedPage,
+    ExtractedTable,
+    Verdict,
+)
 
 
 SUPPORTED_IMAGE_EXTENSIONS: frozenset[str] = frozenset(
@@ -352,14 +360,44 @@ def is_ocr_available() -> bool:
     return bool(shutil.which("tesseract") or os.environ.get("TESSDATA_PREFIX"))
 
 
+@lru_cache(maxsize=1)
+def get_ocr_language_string() -> str:
+    """Return installed Tesseract language string (prefers chi_sim+eng when available)."""
+    tess = shutil.which("tesseract")
+    if tess:
+        try:
+            proc = subprocess.run(
+                [tess, "--list-langs"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+            langs = {line.strip() for line in (proc.stdout + "\n" + proc.stderr).splitlines()}
+            if "chi_sim" in langs and "eng" in langs:
+                return "eng+chi_sim"
+            if "chi_sim" in langs:
+                return "chi_sim"
+        except Exception:
+            pass
+    return "eng"
+
+
 def _ocr_page_text(page: fitz.Page, dpi: int = 200) -> str:
     """Run PyMuPDF's built-in Tesseract OCR on a scanned page if available."""
     if not is_ocr_available():
         return ""
+    lang = get_ocr_language_string()
     try:
-        tp = page.get_textpage_ocr(flags=0, language="eng", dpi=dpi, full=True)
+        tp = page.get_textpage_ocr(flags=0, language=lang, dpi=dpi, full=True)
         return (page.get_text("text", textpage=tp) or "").replace("\r\n", "\n").strip()
     except Exception:
+        if lang != "eng":
+            try:
+                tp = page.get_textpage_ocr(flags=0, language="eng", dpi=dpi, full=True)
+                return (page.get_text("text", textpage=tp) or "").replace("\r\n", "\n").strip()
+            except Exception:
+                return ""
         return ""
 
 
@@ -664,7 +702,8 @@ def _find_highlight_rects(page: fitz.Page, quote: str) -> tuple[list[fitz.Rect],
     # Tier 6: OCR textpage fallback for scanned / photographed pages when Tesseract is installed
     if len(re.sub(r"\s+", "", page.get_text("text") or "")) < 15 and is_ocr_available():
         try:
-            tp = page.get_textpage_ocr(flags=0, language="eng", dpi=200, full=True)
+            ocr_lang = get_ocr_language_string()
+            tp = page.get_textpage_ocr(flags=0, language=ocr_lang, dpi=200, full=True)
             rects = page.search_for(normalized or raw_clean, flags=search_flags, textpage=tp)
             if rects:
                 return _dedupe_rects(rects), "ocr_search"
@@ -704,6 +743,12 @@ def _resolve_verdict_color(verdict: Verdict | str | None) -> tuple[float, float,
         upper = verdict.upper()
         if upper == "OMISSION":
             return OMISSION_HIGHLIGHT_COLOR
+        if upper == "ASK":
+            return (0.0, 0.44, 0.89)  # Apple Blue for Ask & Verify citations
+        if upper == "DIFF_V1":
+            return (0.94, 0.27, 0.27)  # Crimson for v1 original / removed clauses
+        if upper == "DIFF_V2":
+            return (0.13, 0.77, 0.37)  # Emerald for v2 revised / added clauses
         try:
             v = Verdict(upper)
             return VERDICT_HIGHLIGHT_COLORS[v]
@@ -779,3 +824,327 @@ def render_highlighted_page(
         )
     finally:
         doc.close()
+
+
+def _safe_ascii_line(text: str, max_len: int = 180) -> str:
+    """Keep PDF cover text clean for Base-14 fonts while stripping control chars."""
+    cleaned = re.sub(r"\s+", " ", (text or "")).strip()
+    cleaned = cleaned.replace("\u2014", "-").replace("\u2013", "-").replace("\u2192", "->")
+    cleaned = cleaned.replace("\u2018", "'").replace("\u2019", "'")
+    cleaned = cleaned.replace("\u201c", '"').replace("\u201d", '"')
+    if len(cleaned) > max_len:
+        cleaned = cleaned[: max_len - 3].rstrip() + "..."
+    return cleaned
+
+
+def _has_cjk(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" for ch in text)
+
+
+def export_annotated_pdf(pdf_bytes: bytes, audit: AuditResponse) -> bytes:
+    """Build a downloadable PDF with an executive Trust Score cover page + native highlight/comment annotations."""
+    src_doc = validate_pdf_bytes(pdf_bytes)
+    try:
+        # 1. Add native PDF highlight annotations + hover popup notes on every verified claim & omission
+        for claim in audit.claims:
+            if (
+                not claim.citation_verified
+                or not claim.evidence_quote
+                or claim.page_number is None
+                or claim.page_number < 1
+                or claim.page_number > src_doc.page_count
+            ):
+                continue
+            page = src_doc.load_page(claim.page_number - 1)
+            rects, _ = _find_highlight_rects(page, claim.evidence_quote)
+            if not rects:
+                continue
+            color = _resolve_verdict_color(claim.verdict)
+            note_lines = [f"[{claim.id.upper()}] {claim.verdict.value}: {claim.claim_text}"]
+            if claim.claimed_value and claim.source_value and claim.verdict != Verdict.SUPPORTED:
+                note_lines.append(f"Claimed: {claim.claimed_value} -> Source: {claim.source_value}")
+            if claim.explanation:
+                note_lines.append(claim.explanation)
+            comment_body = "\n".join(note_lines)
+
+            for idx, rect in enumerate(rects):
+                padded = fitz.Rect(
+                    max(0.0, rect.x0 - 1.5),
+                    max(0.0, rect.y0 - 1.0),
+                    min(page.rect.width, rect.x1 + 1.5),
+                    min(page.rect.height, rect.y1 + 1.0),
+                )
+                annot = page.add_highlight_annot(padded)
+                annot.set_colors(stroke=color)
+                annot.set_opacity(0.42)
+                if idx == 0:
+                    annot.set_info(
+                        title=f"ClaimAudit · {claim.verdict.value}",
+                        subject=claim.id.upper(),
+                        content=comment_body,
+                    )
+                annot.update()
+
+        for omission in audit.omissions:
+            if (
+                not omission.citation_verified
+                or not omission.evidence_quote
+                or omission.page_number < 1
+                or omission.page_number > src_doc.page_count
+            ):
+                continue
+            page = src_doc.load_page(omission.page_number - 1)
+            rects, _ = _find_highlight_rects(page, omission.evidence_quote)
+            if not rects:
+                continue
+            note_lines = [
+                f"[{omission.id.upper()}] OMITTED ({omission.severity.value}): {omission.title}"
+            ]
+            if omission.key_value:
+                note_lines.append(f"Key term: {omission.key_value}")
+            if omission.why_it_matters:
+                note_lines.append(omission.why_it_matters)
+            comment_body = "\n".join(note_lines)
+
+            for idx, rect in enumerate(rects):
+                padded = fitz.Rect(
+                    max(0.0, rect.x0 - 1.5),
+                    max(0.0, rect.y0 - 1.0),
+                    min(page.rect.width, rect.x1 + 1.5),
+                    min(page.rect.height, rect.y1 + 1.0),
+                )
+                annot = page.add_highlight_annot(padded)
+                annot.set_colors(stroke=OMISSION_HIGHLIGHT_COLOR)
+                annot.set_opacity(0.42)
+                if idx == 0:
+                    annot.set_info(
+                        title=f"ClaimAudit · OMITTED ({omission.severity.value})",
+                        subject=omission.id.upper(),
+                        content=comment_body,
+                    )
+                annot.update()
+
+        # 2. Prepend a crisp Apple-style cover page summarizing Trust Score, counts, and key findings
+        cover = src_doc.new_page(pno=0, width=612, height=792)
+        cover.draw_rect(fitz.Rect(0, 0, 612, 792), color=None, fill=(0.961, 0.961, 0.969))
+        # Header card
+        cover.draw_rect(
+            fitz.Rect(42, 42, 570, 178),
+            color=(0.88, 0.88, 0.90),
+            fill=(1, 1, 1),
+            width=0.8,
+            radius=0.04,
+        )
+        cover.insert_text(
+            fitz.Point(64, 74),
+            "CLAIMAUDIT VERIFICATION REPORT",
+            fontsize=9.5,
+            fontname="hebo",
+            color=(0.43, 0.43, 0.45),
+        )
+        title_text = _safe_ascii_line(audit.document_title, 90)
+        cover_font = "china-s" if _has_cjk(title_text) else "hebo"
+        cover.insert_textbox(
+            fitz.Rect(64, 84, 445, 136),
+            title_text,
+            fontsize=17,
+            fontname=cover_font,
+            color=(0.114, 0.114, 0.122),
+            lineheight=1.22,
+        )
+        meta_line = (
+            f"Pages: {audit.page_count}  |  Lens: {audit.lens.title()}  |  "
+            f"Verifiable claims: {audit.counts.total_verifiable}  |  "
+            f"Omitted risks: {len(audit.omissions)}"
+        )
+        cover.insert_text(
+            fitz.Point(64, 156),
+            meta_line,
+            fontsize=9.2,
+            fontname="helv",
+            color=(0.43, 0.43, 0.45),
+        )
+
+        # Score pill badge on right
+        score_color = (
+            (0.08, 0.50, 0.24)
+            if audit.trust_score >= 80
+            else ((0.71, 0.33, 0.04) if audit.trust_score >= 50 else (0.78, 0.12, 0.12))
+        )
+        score_bg = (
+            (0.89, 0.98, 0.92)
+            if audit.trust_score >= 80
+            else ((0.996, 0.95, 0.87) if audit.trust_score >= 50 else (0.996, 0.90, 0.90))
+        )
+        cover.draw_rect(
+            fitz.Rect(464, 68, 548, 150),
+            color=score_color,
+            fill=score_bg,
+            width=1.2,
+            radius=0.12,
+        )
+        cover.insert_textbox(
+            fitz.Rect(460, 76, 552, 124),
+            f"{audit.trust_score}",
+            fontsize=26,
+            fontname="hebo",
+            color=score_color,
+            align=fitz.TEXT_ALIGN_CENTER,
+        )
+        cover.insert_textbox(
+            fitz.Rect(460, 122, 552, 146),
+            "TRUST / 100",
+            fontsize=7.5,
+            fontname="hebo",
+            color=score_color,
+            align=fitz.TEXT_ALIGN_CENTER,
+        )
+
+        # Color Legend strip
+        legend_items = [
+            ("Supported", audit.counts.supported, VERDICT_HIGHLIGHT_COLORS[Verdict.SUPPORTED]),
+            ("Contradicted", audit.counts.contradicted, VERDICT_HIGHLIGHT_COLORS[Verdict.CONTRADICTED]),
+            ("Partial", audit.counts.partial, VERDICT_HIGHLIGHT_COLORS[Verdict.PARTIAL]),
+            ("Unsupported", audit.counts.unsupported, VERDICT_HIGHLIGHT_COLORS[Verdict.UNSUPPORTED]),
+            ("Omitted", len(audit.omissions), OMISSION_HIGHLIGHT_COLOR),
+        ]
+        lx = 42.0
+        card_w = (528.0 - 4 * 8.0) / 5.0
+        for label, count, rgb in legend_items:
+            cover.draw_rect(
+                fitz.Rect(lx, 194, lx + card_w, 244),
+                color=(0.88, 0.88, 0.90),
+                fill=(1, 1, 1),
+                width=0.7,
+                radius=0.08,
+            )
+            cover.draw_circle(fitz.Point(lx + 14, 211), 3.6, color=rgb, fill=rgb)
+            cover.insert_text(
+                fitz.Point(lx + 23, 214),
+                label,
+                fontsize=8.2,
+                fontname="helv",
+                color=(0.35, 0.35, 0.38),
+            )
+            cover.insert_text(
+                fitz.Point(lx + 12, 235),
+                str(count),
+                fontsize=15,
+                fontname="hebo",
+                color=(0.114, 0.114, 0.122),
+            )
+            lx += card_w + 8.0
+
+        # Findings list (key contradictions, omissions, then other claims)
+        y = 266.0
+        cover.draw_rect(
+            fitz.Rect(42, 258, 570, 738),
+            color=(0.88, 0.88, 0.90),
+            fill=(1, 1, 1),
+            width=0.7,
+            radius=0.02,
+        )
+        cover.insert_text(
+            fitz.Point(62, y + 18),
+            "KEY FINDINGS (OPEN FOLLOWING PAGES FOR NATIVE HIGHLIGHTS & POPUP NOTES)",
+            fontsize=8.3,
+            fontname="hebo",
+            color=(0.43, 0.43, 0.45),
+        )
+        y += 32.0
+
+        entries: list[tuple[str, tuple[float, float, float], str, str]] = []
+        for c in audit.claims:
+            if c.verdict in (Verdict.CONTRADICTED, Verdict.PARTIAL, Verdict.UNSUPPORTED):
+                pg = f"p.{c.page_number}" if c.page_number else "-"
+                diff_note = (
+                    f"  [{c.claimed_value} -> {c.source_value}]"
+                    if (c.claimed_value and c.source_value and c.verdict != Verdict.SUPPORTED)
+                    else ""
+                )
+                entries.append(
+                    (
+                        f"{c.verdict.value} ({pg})",
+                        _resolve_verdict_color(c.verdict),
+                        _safe_ascii_line(f"{c.claim_text}{diff_note}", 115),
+                        _safe_ascii_line(c.explanation, 125),
+                    )
+                )
+        for o in audit.omissions:
+            kv = f"  [{o.key_value}]" if o.key_value else ""
+            entries.append(
+                (
+                    f"OMITTED · {o.severity.value} (p.{o.page_number})",
+                    OMISSION_HIGHLIGHT_COLOR,
+                    _safe_ascii_line(f"{o.title}{kv}", 115),
+                    _safe_ascii_line(o.why_it_matters, 125),
+                )
+            )
+        for c in audit.claims:
+            if c.verdict == Verdict.SUPPORTED:
+                pg = f"p.{c.page_number}" if c.page_number else "-"
+                entries.append(
+                    (
+                        f"SUPPORTED ({pg})",
+                        VERDICT_HIGHLIGHT_COLORS[Verdict.SUPPORTED],
+                        _safe_ascii_line(c.claim_text, 115),
+                        "",
+                    )
+                )
+
+        shown = 0
+        for badge, rgb, heading, detail in entries:
+            block_h = 40.0 if detail else 26.0
+            if y + block_h > 722.0:
+                remaining = len(entries) - shown
+                cover.insert_text(
+                    fitz.Point(62, y + 10),
+                    f"+ {remaining} more item(s) annotated inside the document pages.",
+                    fontsize=8.5,
+                    fontname="helv",
+                    color=(0.45, 0.45, 0.48),
+                )
+                break
+            cover.draw_rect(
+                fitz.Rect(60, y + 2, 63, y + block_h - 6),
+                color=rgb,
+                fill=rgb,
+                radius=0.5,
+            )
+            cover.insert_text(
+                fitz.Point(72, y + 10),
+                badge,
+                fontsize=7.6,
+                fontname="hebo",
+                color=rgb,
+            )
+            body_font = "china-s" if _has_cjk(heading + detail) else "helv"
+            cover.insert_text(
+                fitz.Point(72, y + 21),
+                heading,
+                fontsize=8.8,
+                fontname=body_font,
+                color=(0.114, 0.114, 0.122),
+            )
+            if detail:
+                cover.insert_text(
+                    fitz.Point(72, y + 32),
+                    detail,
+                    fontsize=7.9,
+                    fontname=body_font,
+                    color=(0.43, 0.43, 0.45),
+                )
+            y += block_h + 4.0
+            shown += 1
+
+        cover.insert_text(
+            fitz.Point(42, 762),
+            "Generated by ClaimAudit  |  Deterministic quote verification & Trust Score  |  Note: original pages begin on Page 2.",
+            fontsize=8.0,
+            fontname="helv",
+            color=(0.52, 0.52, 0.55),
+        )
+
+        return src_doc.tobytes(deflate=True)
+    finally:
+        src_doc.close()
