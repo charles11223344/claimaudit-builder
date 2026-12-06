@@ -957,3 +957,191 @@ def test_llm_client_supports_azure_openai_and_foundry_url_formats():
     assert str(models_client.base_url).rstrip("/") == "https://demo-res.services.ai.azure.com/models"
     assert models_client.default_headers.get("api-key") == "az-test-key"
     assert models_client._custom_query.get("api-version") == "2024-05-01-preview"
+
+
+def test_images_to_pdf_handles_exif_rotation_and_low_quality_ocr_heuristic():
+    import io
+    from PIL import Image
+    from backend.app.pdf_engine import (
+        PDFValidationError,
+        images_to_pdf_bytes,
+        is_ocr_text_low_quality,
+    )
+
+    # Create a landscape 400x200 JPEG carrying EXIF Orientation=6 (90 deg CW portrait phone shot)
+    img = Image.new("RGB", (400, 200), color=(245, 245, 245))
+    exif = img.getexif()
+    exif[0x0112] = 6
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", exif=exif)
+
+    pdf_bytes = images_to_pdf_bytes([buf.getvalue()])
+    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        assert doc.page_count == 1
+        rect = doc.load_page(0).rect
+        # After EXIF transpose, 400x200 becomes 200x400 (portrait: height > width)
+        assert rect.height > rect.width
+    finally:
+        doc.close()
+
+    with pytest.raises(PDFValidationError, match="not a valid JPG"):
+        images_to_pdf_bytes([b"definitely-not-an-image"])
+
+    assert is_ocr_text_low_quality("tiny") is True
+    assert is_ocr_text_low_quality("| ~ ^ ; ! @ _ * # ` ~ ^ | ; ! @ _ * # | ~ ^ ; ! @ _ * # | ~ ^ ; ! @ _ * #") is True
+    assert (
+        is_ocr_text_low_quality(
+            "Cedar Grove Lease: Monthly rent is $1,350 due on the 1st of each month, "
+            "with a 3-day grace period and a $75 initial late fee plus $15 per day."
+        )
+        is False
+    )
+
+
+def test_multi_photo_upload_triggers_vision_ocr_and_gracefully_handles_text_only_models(
+    client, monkeypatch
+):
+    import io
+    from PIL import Image
+
+    monkeypatch.setattr(settings, "mock_llm", False)
+    monkeypatch.setattr(settings, "llm_api_key", "az-fake-vision-key")
+    monkeypatch.setattr(
+        settings, "llm_base_url", "https://demo.openai.azure.com/openai/v1/"
+    )
+    monkeypatch.setattr(settings, "llm_model", "gpt-4.1-mini")
+
+    vision_calls = 0
+
+    class _FakeVisionAndAuditCompletions:
+        async def create(self, **kwargs: Any) -> Any:
+            nonlocal vision_calls
+            sys_prompt = kwargs["messages"][0]["content"]
+            user_content = kwargs["messages"][1]["content"]
+            if "OCR transcriber" in sys_prompt and isinstance(user_content, list):
+                vision_calls += 1
+                prompt_text = str(user_content[0].get("text") or "")
+                page_text = (
+                    "Residential Lease Agreement - Page 1. Monthly rent is $1,350. 押金 $1,350."
+                    if "page 1" in prompt_text.lower()
+                    else "Page 2 Fee Schedule. Early termination buyout is $2,700 with 60 days notice."
+                )
+                body = {"text": page_text}
+            elif "claim decomposer" in sys_prompt:
+                body = {
+                    "claims": [
+                        {
+                            "id": "c1",
+                            "claim_text": "Monthly rent is $1,350.",
+                            "claim_type": "numeric",
+                            "claimed_value": "$1,350",
+                        }
+                    ]
+                }
+            elif "reverse omission" in sys_prompt:
+                body = {
+                    "omissions": [
+                        {
+                            "id": "o1",
+                            "title": "Early Termination Buyout ($2,700)",
+                            "category": "termination_lockin",
+                            "severity": "HIGH",
+                            "omitted_detail": "Requires $2,700 buyout and 60 days notice.",
+                            "key_value": "$2,700",
+                            "page_number": 2,
+                            "evidence_quote": "Early termination buyout is $2,700 with 60 days notice.",
+                            "why_it_matters": "Major exit penalty omitted from summary.",
+                        }
+                    ]
+                }
+            else:
+                body = {
+                    "verdict": "SUPPORTED",
+                    "claimed_value": "$1,350",
+                    "source_value": "$1,350",
+                    "page_number": 1,
+                    "evidence_quote": "Monthly rent is $1,350.",
+                    "explanation": "Confirmed on photographed page 1.",
+                }
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content=json.dumps(body))
+                    )
+                ]
+            )
+
+    fake_client = SimpleNamespace(
+        chat=SimpleNamespace(completions=_FakeVisionAndAuditCompletions())
+    )
+    monkeypatch.setattr(
+        LLMClient,
+        "_get_async_client",
+        lambda self: self._client if self._client is not None else fake_client,
+    )
+
+    def _make_png(color: tuple[int, int, int]) -> bytes:
+        im = Image.new("RGB", (320, 420), color=color)
+        b = io.BytesIO()
+        im.save(b, format="PNG")
+        return b.getvalue()
+
+    p1 = _make_png((250, 250, 248))
+    p2 = _make_png((246, 248, 252))
+
+    resp = client.post(
+        "/api/audit",
+        files=[
+            ("files", ("lease_p1.png", p1, "image/png")),
+            ("files", ("lease_p2.png", p2, "image/png")),
+        ],
+        data={"summary_text": "Monthly rent is $1,350."},
+    )
+    assert resp.status_code == 200
+    parsed = AuditResponse.model_validate(resp.json())
+    assert parsed.page_count == 2
+    assert parsed.ocr_used is True
+    assert parsed.vision_ocr_used is True
+    assert vision_calls == 2
+    assert parsed.counts.supported == 1
+    assert len(parsed.omissions) == 1
+    assert parsed.omissions[0].page_number == 2
+
+    # Both photo pages render cleanly through the page endpoint
+    for pnum in (1, 2):
+        page_resp = client.get(f"/api/audit/{parsed.audit_id}/page/{pnum}")
+        assert page_resp.status_code == 200
+        assert page_resp.content.startswith(b"\x89PNG\r\n\x1a\n")
+
+    # Reject mixed PDF + photo uploads cleanly
+    mixed = client.post(
+        "/api/audit",
+        files=[
+            ("files", ("doc.pdf", b"%PDF-1.4\n", "application/pdf")),
+            ("files", ("photo.png", p1, "image/png")),
+        ],
+        data={"summary_text": "Test."},
+    )
+    assert mixed.status_code == 400
+
+    # Reject invalid image bytes with .jpg extension
+    bad_img = client.post(
+        "/api/audit",
+        files={"file": ("broken.jpg", b"not-a-jpeg", "image/jpeg")},
+        data={"summary_text": "Test."},
+    )
+    assert bad_img.status_code == 400
+
+    # Text-only LLM rejecting multimodal input returns None gracefully without crashing
+    class _TextOnlyCompletions:
+        async def create(self, **kwargs: Any) -> Any:
+            raise RuntimeError("400 image_url is not supported by this model")
+
+    text_only_llm = LLMClient(
+        api_key="test",
+        model="text-only-model",
+        mock_llm=False,
+        openai_client=SimpleNamespace(chat=SimpleNamespace(completions=_TextOnlyCompletions())),
+    )
+    assert asyncio.run(text_only_llm.extract_page_text_with_vision("AAAA", 1)) is None

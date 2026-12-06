@@ -23,6 +23,7 @@ from openai import (
 )
 
 from .config import settings
+from .pdf_engine import is_ocr_text_low_quality, render_page_jpeg_base64
 from .retriever import DocumentRetriever
 from .schemas import (
     AuditResponse,
@@ -132,6 +133,17 @@ Return ONLY valid JSON matching this exact schema:
     }
   ]
 }"""
+
+
+_VISION_OCR_SYSTEM_PROMPT = """You are a high-precision OCR transcriber for photographed or scanned documents (contracts, leases, receipts, reports, tables, academic papers, English or Chinese).
+Read the attached page image and transcribe ALL visible text accurately in its original language.
+
+Strict Rules:
+1. Preserve EVERY number, dollar amount, percentage, date, duration, fee, clause heading, and fine-print line verbatim.
+2. Format tables cleanly using Markdown pipe syntax (| Col 1 | Col 2 |) so row/column pairings stay intact.
+3. Keep reading order natural (top to bottom, column by column).
+4. NEVER invent, guess, or embellish unreadable text; skip illegible smudges rather than hallucinating values.
+5. Return ONLY valid JSON matching: {"text": "Full transcribed page text here..."}"""
 
 
 _REWRITE_SYSTEM_PROMPT = """You are ClaimAudit's precision editor.
@@ -441,6 +453,186 @@ class LLMClient:
     # ------------------------------------------------------------------
     # Public Pipeline Methods
     # ------------------------------------------------------------------
+
+    async def extract_page_text_with_vision(
+        self,
+        image_base64_jpeg: str,
+        page_number: int,
+    ) -> Optional[str]:
+        """Transcribe a photographed or low-quality scanned page using a vision-capable LLM.
+
+        Returns None gracefully in mock mode or when the configured LLM does not support images.
+        """
+        if self.mock_llm:
+            return None
+
+        client = self._get_async_client()
+        model_name = self.model
+        if self._using_fallback and self.has_fallback:
+            fb = self._get_fallback_async_client()
+            if fb is None:
+                return None
+            client = fb
+            model_name = self.fallback_model
+
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": _VISION_OCR_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": f"Transcribe all visible text and tables on page {page_number}. Return JSON only.",
+                    },
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": f"data:image/jpeg;base64,{image_base64_jpeg}",
+                            "detail": "high",
+                        },
+                    },
+                ],
+            },
+        ]
+
+        try:
+            response = await client.chat.completions.create(
+                model=model_name,
+                messages=messages,  # type: ignore[arg-type]
+                response_format={"type": "json_object"},
+                temperature=0.0,
+            )
+        except Exception as exc:
+            err_text = str(exc).lower()
+            # Some vision endpoints accept multimodal input without json_object response_format
+            if "response_format" in err_text or "json_object" in err_text:
+                try:
+                    response = await client.chat.completions.create(
+                        model=model_name,
+                        messages=messages,  # type: ignore[arg-type]
+                        temperature=0.0,
+                    )
+                except Exception:
+                    return None
+            else:
+                # Non-vision model (e.g. text-only Groq fallback) or transient error: keep Tesseract text
+                return None
+
+        content = ""
+        if response.choices and response.choices[0].message:
+            content = (response.choices[0].message.content or "").strip()
+        if not content:
+            return None
+
+        try:
+            data = json.loads(_strip_json_fences(content))
+            if isinstance(data, dict) and isinstance(data.get("text"), str):
+                cleaned = data["text"].replace("\r\n", "\n").strip()
+                return cleaned or None
+        except (json.JSONDecodeError, ValueError, TypeError):
+            # If model returned clean plain transcription instead of JSON, accept it safely
+            plain = _strip_json_fences(content)
+            if len(re.sub(r"\s+", "", plain)) >= 20 and not plain.startswith("{"):
+                return plain
+        return None
+
+    async def enhance_document_with_vision_ocr(
+        self,
+        document: ExtractedDocument,
+        pdf_bytes: bytes,
+        force_image_pages: bool = False,
+        max_vision_pages: int = 8,
+    ) -> tuple[ExtractedDocument, bool]:
+        """Upgrade photographed or poor-OCR PDF pages using Vision LLM while keeping Tesseract fallback."""
+        if self.mock_llm:
+            return document, False
+
+        target_indices: list[int] = []
+        for idx, page in enumerate(document.pages):
+            if page.tables:
+                continue
+            needs_vision = (
+                force_image_pages
+                or page.char_count < 15
+                or (page.ocr_applied and is_ocr_text_low_quality(page.text))
+            )
+            if needs_vision:
+                target_indices.append(idx)
+            if len(target_indices) >= max_vision_pages:
+                break
+
+        if not target_indices:
+            return document, False
+
+        sem = asyncio.Semaphore(2)
+
+        async def _transcribe_idx(page_idx: int) -> tuple[int, Optional[str]]:
+            page_num = document.pages[page_idx].page_number
+            async with sem:
+                try:
+                    b64 = await asyncio.to_thread(render_page_jpeg_base64, pdf_bytes, page_num)
+                except Exception:
+                    return page_idx, None
+                text = await self.extract_page_text_with_vision(b64, page_num)
+                return page_idx, text
+
+        results = await asyncio.gather(*(_transcribe_idx(i) for i in target_indices))
+
+        updated_pages = list(document.pages)
+        vision_applied = False
+        for page_idx, vision_text in results:
+            if not vision_text:
+                continue
+            v_chars = len(re.sub(r"\s+", "", vision_text))
+            if v_chars < 15:
+                continue
+            old_page = updated_pages[page_idx]
+            # Use Vision output when it's a camera photo, when old text was empty/noisy, or significantly richer
+            should_replace = (
+                force_image_pages
+                or old_page.char_count < 15
+                or is_ocr_text_low_quality(old_page.text)
+                or v_chars >= int(old_page.char_count * 0.8)
+            )
+            if should_replace:
+                updated_pages[page_idx] = old_page.model_copy(
+                    update={
+                        "text": vision_text,
+                        "combined_text": vision_text,
+                        "char_count": v_chars,
+                        "has_extractable_text": True,
+                        "ocr_applied": True,
+                    }
+                )
+                vision_applied = True
+
+        if not vision_applied:
+            return document, False
+
+        total_chars = sum(p.char_count for p in updated_pages)
+        avg_chars = total_chars / max(len(updated_pages), 1)
+        has_any_table = any(p.tables for p in updated_pages)
+        is_scanned_warning = (total_chars < 50 or avg_chars < 20) and not has_any_table
+
+        new_title = document.title
+        if new_title in {"Uploaded PDF Document", "Captured Document Photo", "Captured Document Photos"}:
+            for line in updated_pages[0].text.splitlines():
+                cand = re.sub(r"\s+", " ", line.strip("#|* -")).strip()
+                if 5 <= len(cand) <= 120:
+                    new_title = cand
+                    break
+
+        updated_doc = document.model_copy(
+            update={
+                "title": new_title,
+                "pages": updated_pages,
+                "total_chars": total_chars,
+                "is_scanned_warning": is_scanned_warning,
+                "ocr_used": True,
+                "vision_ocr_used": True,
+            }
+        )
+        return updated_doc, True
 
     async def generate_summary(self, document: ExtractedDocument) -> str:
         """Generate an executive summary of the PDF for live self-audit mode."""

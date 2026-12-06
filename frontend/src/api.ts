@@ -40,7 +40,13 @@ function buildByokHeaders(byok?: ByokConfig | null): Record<string, string> {
 
 function buildAuditFormData(params: RunAuditParams): FormData {
   const form = new FormData();
-  if (params.file) form.append("file", params.file);
+  if (params.files && params.files.length > 0) {
+    for (const f of params.files) {
+      form.append("files", f);
+    }
+  } else if (params.file) {
+    form.append("file", params.file);
+  }
   if (params.sampleId) form.append("sample_id", params.sampleId);
   if (params.summaryText && params.summaryText.trim()) {
     form.append("summary_text", params.summaryText.trim());

@@ -94,6 +94,7 @@ export interface AuditResponse {
   model_used: string | null;
   scanned_pdf_warning: boolean;
   ocr_used?: boolean;
+  vision_ocr_used?: boolean;
 }
 
 export interface CorrectedSummaryResponse {
@@ -151,6 +152,7 @@ export interface HealthResponse {
 
 export interface RunAuditParams {
   file?: File | null;
+  files?: File[] | null;
   sampleId?: string | null;
   summaryText?: string;
   autoGenerateSummary?: boolean;

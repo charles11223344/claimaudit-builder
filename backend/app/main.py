@@ -24,10 +24,13 @@ from pydantic import BaseModel
 from .config import settings
 from .llm_client import LLMClient, LLMClientError, LLMConfigurationError
 from .pdf_engine import (
+    MAX_PHOTO_PAGES,
     PDFValidationError,
     RenderedPageResult,
     extract_pdf,
+    images_to_pdf_bytes,
     is_ocr_available,
+    is_supported_image_filename,
     render_highlighted_page,
 )
 from .quota import DailyQuotaTracker, VISITOR_COOKIE_NAME, extract_client_ip
@@ -324,7 +327,9 @@ app.add_middleware(
 # ---------------------------------------------------------------------------
 
 
-async def _read_upload_with_limit(upload: UploadFile, max_bytes: int) -> bytes:
+async def _read_upload_with_limit(
+    upload: UploadFile, max_bytes: int, total_limit_mb: Optional[int] = None
+) -> bytes:
     """Read UploadFile in chunks, rejecting oversized payloads before exhausting RAM."""
     chunks: list[bytes] = []
     total = 0
@@ -335,48 +340,112 @@ async def _read_upload_with_limit(upload: UploadFile, max_bytes: int) -> bytes:
             break
         total += len(chunk)
         if total > max_bytes:
-            limit_mb = max_bytes / (1024 * 1024)
+            limit_mb = total_limit_mb if total_limit_mb is not None else settings.max_file_mb
             raise HTTPException(
                 status_code=413,
-                detail=f"Uploaded PDF exceeds maximum allowed size of {limit_mb:.0f} MB.",
+                detail=f"Uploaded file(s) exceed maximum allowed size of {limit_mb:.0f} MB.",
             )
         chunks.append(chunk)
     return b"".join(chunks)
 
 
+def _is_image_upload(upload: UploadFile) -> bool:
+    filename = (upload.filename or "").strip()
+    if filename:
+        if filename.lower().endswith(".pdf"):
+            return False
+        if is_supported_image_filename(filename):
+            return True
+        return False
+    ctype = (upload.content_type or "").lower()
+    return ctype.startswith("image/")
+
+
 async def _resolve_audit_inputs(
     file: Optional[UploadFile],
+    files: Optional[list[UploadFile]],
     sample_id: Optional[str],
     summary_text: Optional[str],
     auto_generate_summary: bool,
-) -> tuple[bytes, Optional[str], Optional[str]]:
-    """Validate and resolve (pdf_bytes, fallback_title, summary_text) for audit endpoints."""
+) -> tuple[bytes, Optional[str], Optional[str], bool]:
+    """Validate and resolve (pdf_bytes, fallback_title, summary_text, source_is_photo)."""
     sample_id_clean = (sample_id or "").strip() or None
     summary_clean = (summary_text or "").strip() or None
 
-    if file is None and sample_id_clean is None:
+    uploads: list[UploadFile] = []
+    if file is not None:
+        uploads.append(file)
+    if files:
+        uploads.extend(f for f in files if f is not None)
+
+    if not uploads and sample_id_clean is None:
         raise HTTPException(
             status_code=400,
-            detail="Either a PDF 'file' upload or a 'sample_id' must be provided.",
+            detail="Either a PDF/photo upload or a 'sample_id' must be provided.",
         )
 
     fallback_title: Optional[str] = None
-    if file is not None:
-        filename = (file.filename or "").strip()
-        if filename and not filename.lower().endswith(".pdf"):
+    source_is_photo = False
+    if uploads:
+        image_flags = [_is_image_upload(u) for u in uploads]
+        if all(image_flags):
+            if len(uploads) > MAX_PHOTO_PAGES:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Too many photos ({len(uploads)}). Maximum allowed is {MAX_PHOTO_PAGES} pages per audit.",
+                )
+            image_payloads: list[bytes] = []
+            consumed_bytes = 0
+            for idx, up in enumerate(uploads, start=1):
+                remaining = settings.max_file_bytes - consumed_bytes
+                raw_img = await _read_upload_with_limit(
+                    up, max(0, remaining), total_limit_mb=settings.max_file_mb
+                )
+                if not raw_img:
+                    raise HTTPException(status_code=400, detail=f"Uploaded photo {idx} is empty.")
+                consumed_bytes += len(raw_img)
+                image_payloads.append(raw_img)
+            try:
+                pdf_bytes = await asyncio.to_thread(
+                    images_to_pdf_bytes,
+                    image_payloads,
+                    MAX_PHOTO_PAGES,
+                )
+            except PDFValidationError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            source_is_photo = True
+            fallback_title = (
+                "Captured Document Photo"
+                if len(image_payloads) == 1
+                else "Captured Document Photos"
+            )
+        elif any(image_flags):
             raise HTTPException(
                 status_code=400,
-                detail="Only PDF files (.pdf) are supported.",
+                detail="Please upload either a single PDF or photo image(s), not both together.",
             )
-        pdf_bytes = await _read_upload_with_limit(file, settings.max_file_bytes)
-        if not pdf_bytes:
-            raise HTTPException(status_code=400, detail="Uploaded PDF file is empty.")
-        if not pdf_bytes.lstrip().startswith(b"%PDF-"):
-            raise HTTPException(
-                status_code=400,
-                detail="Uploaded file is not a valid PDF document.",
-            )
-        fallback_title = Path(filename).stem.replace("_", " ").strip() if filename else None
+        else:
+            if len(uploads) > 1:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Please upload one PDF file at a time (or multiple JPG/PNG/WebP photos).",
+                )
+            single = uploads[0]
+            filename = (single.filename or "").strip()
+            if filename and not filename.lower().endswith(".pdf"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Only PDF (.pdf) and photo images (.jpg, .png, .webp) are supported.",
+                )
+            pdf_bytes = await _read_upload_with_limit(single, settings.max_file_bytes)
+            if not pdf_bytes:
+                raise HTTPException(status_code=400, detail="Uploaded PDF file is empty.")
+            if not pdf_bytes.lstrip().startswith(b"%PDF-"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Uploaded file is not a valid PDF document.",
+                )
+            fallback_title = Path(filename).stem.replace("_", " ").strip() if filename else None
     else:
         assert sample_id_clean is not None
         try:
@@ -393,7 +462,7 @@ async def _resolve_audit_inputs(
             detail="Provide 'summary_text' to audit or set 'auto_generate_summary=true'.",
         )
 
-    return pdf_bytes, fallback_title, summary_clean
+    return pdf_bytes, fallback_title, summary_clean, source_is_photo
 
 
 def _format_sse(event_name: str, payload: dict) -> str:
@@ -461,6 +530,7 @@ async def run_audit(
     request: Request,
     http_response: Response,
     file: Optional[UploadFile] = File(default=None),
+    files: Optional[list[UploadFile]] = File(default=None),
     sample_id: Optional[str] = Form(default=None),
     summary_text: Optional[str] = Form(default=None),
     auto_generate_summary: bool = Form(default=False),
@@ -475,7 +545,8 @@ async def run_audit(
 
     has_byok = bool((x_llm_api_key or "").strip())
     is_owner = _is_owner_request(x_owner_code)
-    zero_cost_demo = _should_use_zero_cost_demo(
+    has_files = bool(files)
+    zero_cost_demo = (not has_files) and _should_use_zero_cost_demo(
         file=file,
         sample_id=sample_id,
         summary_text=summary_text,
@@ -494,8 +565,9 @@ async def run_audit(
         else llm
     )
 
-    pdf_bytes, fallback_title, summary_clean = await _resolve_audit_inputs(
+    pdf_bytes, fallback_title, summary_clean, source_is_photo = await _resolve_audit_inputs(
         file=file,
+        files=files,
         sample_id=sample_id,
         summary_text=summary_text,
         auto_generate_summary=auto_generate_summary,
@@ -531,9 +603,13 @@ async def run_audit(
         if not allowed:
             raise HTTPException(status_code=429, detail=reason)
 
-    retriever = DocumentRetriever(document, full_doc_page_limit=5)
-
     try:
+        document, _ = await active_llm.enhance_document_with_vision_ocr(
+            document=document,
+            pdf_bytes=pdf_bytes,
+            force_image_pages=source_is_photo,
+        )
+        retriever = DocumentRetriever(document, full_doc_page_limit=5)
         active_summary = (
             await active_llm.generate_summary(document)
             if auto_generate_summary
@@ -589,6 +665,7 @@ async def run_audit(
 async def run_audit_stream(
     request: Request,
     file: Optional[UploadFile] = File(default=None),
+    files: Optional[list[UploadFile]] = File(default=None),
     sample_id: Optional[str] = Form(default=None),
     summary_text: Optional[str] = Form(default=None),
     auto_generate_summary: bool = Form(default=False),
@@ -600,7 +677,8 @@ async def run_audit_stream(
     visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
     has_byok = bool((x_llm_api_key or "").strip())
     is_owner = _is_owner_request(x_owner_code)
-    zero_cost_demo = _should_use_zero_cost_demo(
+    has_files = bool(files)
+    zero_cost_demo = (not has_files) and _should_use_zero_cost_demo(
         file=file,
         sample_id=sample_id,
         summary_text=summary_text,
@@ -619,8 +697,9 @@ async def run_audit_stream(
         else llm
     )
 
-    pdf_bytes, fallback_title, summary_clean = await _resolve_audit_inputs(
+    pdf_bytes, fallback_title, summary_clean, source_is_photo = await _resolve_audit_inputs(
         file=file,
+        files=files,
         sample_id=sample_id,
         summary_text=summary_text,
         auto_generate_summary=auto_generate_summary,
@@ -673,8 +752,31 @@ async def run_audit_stream(
                 yield _format_sse("error", {"status": status, "detail": msg})
                 return
 
+            if not active_llm.mock_llm and (
+                source_is_photo
+                or any(p.char_count < 15 and not p.tables for p in document.pages)
+                or any(p.ocr_applied for p in document.pages)
+            ):
+                yield _format_sse(
+                    "stage",
+                    {
+                        "percent": 20,
+                        "stage": "vision_ocr",
+                        "message": "Reading photo/scan text with Vision OCR…",
+                    },
+                )
+                document, _ = await active_llm.enhance_document_with_vision_ocr(
+                    document=document,
+                    pdf_bytes=pdf_bytes,
+                    force_image_pages=source_is_photo,
+                )
+
             table_count = sum(len(p.tables) for p in document.pages)
-            ocr_note = " (OCR applied)" if document.ocr_used else ""
+            ocr_note = (
+                " (Vision OCR applied)"
+                if document.vision_ocr_used
+                else (" (OCR applied)" if document.ocr_used else "")
+            )
             yield _format_sse(
                 "stage",
                 {
@@ -686,6 +788,7 @@ async def run_audit_stream(
                     ),
                     "page_count": document.page_count,
                     "ocr_used": document.ocr_used,
+                    "vision_ocr_used": document.vision_ocr_used,
                 },
             )
 
@@ -793,6 +896,7 @@ async def run_audit_stream(
                 model_used=active_llm.active_model_label,
                 scanned_pdf_warning=document.is_scanned_warning,
                 ocr_used=document.ocr_used,
+                vision_ocr_used=document.vision_ocr_used,
             )
             audit_cache.put(
                 audit_id=audit_id,
