@@ -16,37 +16,44 @@ export function OmissionCard({
     <button
       type="button"
       onClick={() => onSelect(omission)}
-      className={`relative w-full text-left rounded-xl border transition-all overflow-hidden cursor-pointer ${
+      className={`relative w-full text-left rounded-[18px] border transition-all duration-200 cursor-pointer active:scale-[0.992] ${
         isSelected
-          ? "border-violet-300 bg-violet-50/40 ring-1 ring-violet-300"
-          : "border-slate-200 bg-white hover:border-violet-300"
+          ? "bg-white border-[#af52de]/45 ring-2 ring-[#af52de]/16 shadow-[0_8px_24px_-12px_rgba(175,82,222,0.24)]"
+          : "bg-white border-black/[0.055] shadow-[0_1px_2px_rgba(0,0,0,0.025)] hover:border-[#af52de]/35 hover:shadow-[0_6px_18px_-12px_rgba(175,82,222,0.16)]"
       }`}
       aria-pressed={isSelected}
     >
-      <span className="absolute inset-y-0 left-0 w-1 bg-violet-500" aria-hidden="true" />
+      <span
+        className={`absolute top-3.5 bottom-3.5 left-1.5 w-[3px] rounded-full bg-[#af52de] transition-opacity ${
+          isSelected ? "opacity-100" : "opacity-65"
+        }`}
+        aria-hidden="true"
+      />
 
-      <div className="pl-4 pr-4 py-3.5 space-y-2">
-        {/* Top Row: Omitted + Verified Page */}
-        <div className="flex items-center justify-between gap-2 text-xs">
-          <span className="inline-flex items-center gap-1.5 font-semibold text-violet-700">
-            <span className="h-2 w-2 rounded-full bg-violet-500" />
-            Omitted
+      <div className="pl-5 pr-4 py-4 space-y-2.5">
+        {/* Top Row: Omitted Pill + Verified Page */}
+        <div className="flex items-center justify-between gap-2 text-[11.5px]">
+          <div className="inline-flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#af52de]/12 px-2.5 py-0.5 font-medium text-[#7e22ce]">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#af52de]" />
+              Omitted
+            </span>
             {omission.severity === "HIGH" && (
-              <span className="ml-0.5 text-[11px] font-medium text-rose-600">
-                · High risk
+              <span className="text-[11px] font-medium text-[#c81e1e]">
+                High risk
               </span>
             )}
-          </span>
+          </div>
 
           <span
-            className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-500"
+            className="inline-flex items-center gap-1 font-mono text-[11px] text-[#6e6e73] tabular-nums"
             title={
               omission.reanchored_from_page !== null
                 ? `Verified on Page ${omission.page_number} (re-anchored from Page ${omission.reanchored_from_page})`
                 : `Verified on Page ${omission.page_number}`
             }
           >
-            <Check className="h-3 w-3 text-emerald-600" />
+            <Check className="h-3 w-3 text-[#34c759]" strokeWidth={2.5} />
             {omission.reanchored_from_page !== null
               ? `p.${omission.reanchored_from_page} → p.${omission.page_number}`
               : `Page ${omission.page_number}`}
@@ -54,19 +61,19 @@ export function OmissionCard({
         </div>
 
         {/* Title */}
-        <p className="text-sm font-medium leading-snug text-slate-900">
+        <p className="text-[14px] font-medium leading-[1.45] tracking-[-0.01em] text-[#1d1d1f]">
           {omission.title}
         </p>
 
         {/* Key Omitted Figure */}
         {omission.key_value && (
-          <div className="inline-flex items-center rounded-lg bg-violet-50 px-2.5 py-1 font-mono text-xs font-medium text-violet-900">
+          <div className="inline-flex items-center rounded-full bg-[#af52de]/[0.09] px-3 py-1 font-mono text-[11.5px] font-medium text-[#6b21a8] tabular-nums">
             {omission.key_value}
           </div>
         )}
 
         {/* Why it matters */}
-        <p className="text-xs leading-relaxed text-slate-500">
+        <p className="text-[12.5px] leading-[1.5] text-[#6e6e73]">
           {omission.why_it_matters}
         </p>
       </div>

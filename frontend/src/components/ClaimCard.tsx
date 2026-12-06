@@ -12,45 +12,56 @@ const VERDICT_META: Record<
   {
     label: string;
     dot: string;
-    text: string;
+    pillBg: string;
+    pillText: string;
     bar: string;
-    selectedBorder: string;
+    selectedClass: string;
   }
 > = {
   CONTRADICTED: {
     label: "Contradicted",
-    dot: "bg-rose-500",
-    text: "text-rose-700",
-    bar: "bg-rose-500",
-    selectedBorder: "border-rose-300 bg-rose-50/30 ring-1 ring-rose-300",
+    dot: "bg-[#ff3b30]",
+    pillBg: "bg-[#ff3b30]/10",
+    pillText: "text-[#c81e1e]",
+    bar: "bg-[#ff3b30]",
+    selectedClass:
+      "bg-white border-[#ff3b30]/40 ring-2 ring-[#ff3b30]/15 shadow-[0_8px_24px_-12px_rgba(255,59,48,0.22)]",
   },
   SUPPORTED: {
     label: "Supported",
-    dot: "bg-emerald-500",
-    text: "text-emerald-700",
-    bar: "bg-emerald-500",
-    selectedBorder: "border-emerald-300 bg-emerald-50/25 ring-1 ring-emerald-300",
+    dot: "bg-[#34c759]",
+    pillBg: "bg-[#34c759]/12",
+    pillText: "text-[#15803d]",
+    bar: "bg-[#34c759]",
+    selectedClass:
+      "bg-white border-[#34c759]/45 ring-2 ring-[#34c759]/15 shadow-[0_8px_24px_-12px_rgba(52,199,89,0.22)]",
   },
   PARTIAL: {
     label: "Partial",
-    dot: "bg-amber-500",
-    text: "text-amber-700",
-    bar: "bg-amber-500",
-    selectedBorder: "border-amber-300 bg-amber-50/30 ring-1 ring-amber-300",
+    dot: "bg-[#ff9500]",
+    pillBg: "bg-[#ff9500]/12",
+    pillText: "text-[#b45309]",
+    bar: "bg-[#ff9500]",
+    selectedClass:
+      "bg-white border-[#ff9500]/45 ring-2 ring-[#ff9500]/16 shadow-[0_8px_24px_-12px_rgba(255,149,0,0.22)]",
   },
   UNSUPPORTED: {
     label: "Unsupported",
-    dot: "bg-slate-400",
-    text: "text-slate-600",
-    bar: "bg-slate-300",
-    selectedBorder: "border-slate-400 bg-slate-50 ring-1 ring-slate-300",
+    dot: "bg-[#8e8e93]",
+    pillBg: "bg-black/[0.055]",
+    pillText: "text-[#424245]",
+    bar: "bg-[#aeaeb2]",
+    selectedClass:
+      "bg-white border-black/20 ring-2 ring-black/[0.06] shadow-[0_8px_24px_-14px_rgba(0,0,0,0.16)]",
   },
   OPINION: {
     label: "Opinion",
-    dot: "bg-stone-300",
-    text: "text-stone-500",
-    bar: "bg-stone-300",
-    selectedBorder: "border-stone-400 bg-stone-50 ring-1 ring-stone-300",
+    dot: "bg-[#c7c7cc]",
+    pillBg: "bg-black/[0.04]",
+    pillText: "text-[#6e6e73]",
+    bar: "bg-[#d1d1d6]",
+    selectedClass:
+      "bg-white border-black/18 ring-2 ring-black/[0.05] shadow-[0_8px_24px_-14px_rgba(0,0,0,0.14)]",
   },
 };
 
@@ -71,68 +82,76 @@ export function ClaimCard({ claim, isSelected, onSelect }: ClaimCardProps) {
     <button
       type="button"
       onClick={() => onSelect(claim)}
-      className={`relative w-full text-left rounded-xl border transition-all overflow-hidden cursor-pointer ${
+      className={`relative w-full text-left rounded-[18px] border transition-all duration-200 cursor-pointer active:scale-[0.992] ${
         isSelected
-          ? meta.selectedBorder
-          : "border-slate-200 bg-white hover:border-slate-300"
+          ? meta.selectedClass
+          : "bg-white border-black/[0.055] shadow-[0_1px_2px_rgba(0,0,0,0.025)] hover:border-black/[0.12] hover:shadow-[0_6px_18px_-12px_rgba(0,0,0,0.14)]"
       }`}
       aria-pressed={isSelected}
     >
-      <span className={`absolute inset-y-0 left-0 w-1 ${meta.bar}`} aria-hidden="true" />
+      {/* Floating Apple-style inset vertical indicator pill */}
+      <span
+        className={`absolute top-3.5 bottom-3.5 left-1.5 w-[3px] rounded-full transition-opacity ${meta.bar} ${
+          isSelected ? "opacity-100" : "opacity-65"
+        }`}
+        aria-hidden="true"
+      />
 
-      <div className="pl-4 pr-4 py-3.5 space-y-2">
-        {/* Top Row: Clean Verdict + Page Citation */}
-        <div className="flex items-center justify-between gap-2 text-xs">
-          <span className={`inline-flex items-center gap-1.5 font-semibold ${meta.text}`}>
-            <span className={`h-2 w-2 rounded-full ${meta.dot}`} />
+      <div className="pl-5 pr-4 py-4 space-y-2.5">
+        {/* Top Row: Verdict Pill + Verified Page Citation */}
+        <div className="flex items-center justify-between gap-2 text-[11.5px]">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-medium ${meta.pillBg} ${meta.pillText}`}
+          >
+            <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
             {meta.label}
           </span>
 
           {claim.citation_verified && claim.page_number !== null ? (
             <span
-              className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-500"
+              className="inline-flex items-center gap-1 font-mono text-[11px] text-[#6e6e73] tabular-nums"
               title={
                 claim.reanchored_from_page !== null
                   ? `Quote verified on Page ${claim.page_number} (re-anchored from Page ${claim.reanchored_from_page})`
                   : `Quote verified on Page ${claim.page_number}`
               }
             >
-              <Check className="h-3 w-3 text-emerald-600" />
+              <Check className="h-3 w-3 text-[#34c759]" strokeWidth={2.5} />
               {claim.reanchored_from_page !== null
                 ? `p.${claim.reanchored_from_page} → p.${claim.page_number}`
                 : `Page ${claim.page_number}`}
             </span>
           ) : claim.unverified_citation ? (
-            <span className="text-[11px] font-medium text-amber-700">
+            <span className="text-[11px] font-medium text-[#b45309]">
               Unverified citation
             </span>
           ) : (
-            <span className="text-[11px] text-slate-400">
+            <span className="text-[11px] text-[#86868b]">
               {claim.verdict === "OPINION" ? "Not scored" : "No source match"}
             </span>
           )}
         </div>
 
         {/* Claim Statement */}
-        <p className="text-sm font-medium leading-snug text-slate-900">
+        <p className="text-[14px] font-medium leading-[1.45] tracking-[-0.01em] text-[#1d1d1f]">
           {claim.claim_text}
         </p>
 
-        {/* Inline Diff — ONLY when there is an actual discrepancy */}
+        {/* Inline Diff Capsule */}
         {showNumericDiff && (
-          <div className="inline-flex flex-wrap items-center gap-1.5 rounded-lg bg-rose-50 px-2.5 py-1 font-mono text-xs">
-            <span className="text-rose-700 line-through decoration-rose-400">
+          <div className="inline-flex flex-wrap items-center gap-1.5 rounded-full bg-[#f5f5f7] border border-black/[0.04] px-3 py-1 font-mono text-[11.5px] tabular-nums">
+            <span className="text-[#c81e1e] line-through decoration-[#ff3b30]/60">
               {claim.claimed_value}
             </span>
-            <ArrowRight className="h-3 w-3 text-slate-400" />
-            <span className="font-semibold text-emerald-800">
+            <ArrowRight className="h-3 w-3 text-[#86868b]" />
+            <span className="font-semibold text-[#15803d]">
               {claim.source_value}
             </span>
           </div>
         )}
 
-        {/* Concise 1-sentence rationale */}
-        <p className="text-xs leading-relaxed text-slate-500">
+        {/* Concise Rationale */}
+        <p className="text-[12.5px] leading-[1.5] text-[#6e6e73]">
           {claim.explanation}
         </p>
       </div>

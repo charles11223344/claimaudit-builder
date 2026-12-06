@@ -161,6 +161,8 @@ class HealthQuota(BaseModel):
     remaining_today: int
     global_exhausted: bool
     owner_unlocked: bool = False
+    access_code_configured: bool = False
+    upgrade_url: Optional[str] = None
 
 
 class HealthResponse(BaseModel):
@@ -184,10 +186,45 @@ def _effective_concurrency(base_url: str) -> int:
     return settings.max_concurrent_verifications
 
 
-def _is_owner_request(owner_code: Optional[str]) -> bool:
-    configured = (settings.owner_access_code or "").strip()
-    supplied = (owner_code or "").strip()
-    return bool(configured and supplied and hmac.compare_digest(configured, supplied))
+def _configured_access_codes() -> list[str]:
+    codes: list[str] = []
+    owner = (settings.owner_access_code or "").strip()
+    if owner:
+        codes.append(owner)
+    raw_multi = (settings.access_codes or "").strip()
+    if raw_multi:
+        for part in raw_multi.split(","):
+            cleaned = part.strip()
+            if cleaned and cleaned not in codes:
+                codes.append(cleaned)
+    return codes
+
+
+def _safe_upgrade_url() -> Optional[str]:
+    raw = (settings.upgrade_payment_url or "").strip()
+    if not raw:
+        return None
+    parsed = urlparse(raw)
+    if parsed.scheme == "https" and parsed.netloc:
+        return raw
+    return None
+
+
+def _is_owner_request(
+    owner_code: Optional[str], access_code: Optional[str] = None
+) -> bool:
+    """Validate X-Access-Code or X-Owner-Code in constant time against configured passcodes."""
+    supplied = (access_code or owner_code or "").strip()
+    if not supplied:
+        return False
+    valid_codes = _configured_access_codes()
+    if not valid_codes:
+        return False
+    matched = False
+    for code in valid_codes:
+        if hmac.compare_digest(code, supplied):
+            matched = True
+    return matched
 
 
 def _quota_enabled() -> bool:
@@ -479,13 +516,14 @@ async def health_check(
     request: Request,
     response: Response,
     x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
+    x_access_code: Optional[str] = Header(default=None, alias="X-Access-Code"),
 ) -> HealthResponse:
     """Return service health, capabilities, quota status, and active model name (never exposes secrets)."""
     visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
     if is_new_cookie:
         _attach_visitor_cookie(response, visitor_id, request)
 
-    owner_unlocked = _is_owner_request(x_owner_code)
+    owner_unlocked = _is_owner_request(x_owner_code, x_access_code)
     quota_on = _quota_enabled()
     client_ip = extract_client_ip(request)
     q = quota_tracker.get_status(
@@ -515,6 +553,8 @@ async def health_check(
             remaining_today=q.per_visitor_limit if owner_unlocked else q.remaining_today,
             global_exhausted=False if owner_unlocked else q.global_exhausted,
             owner_unlocked=owner_unlocked,
+            access_code_configured=bool(_configured_access_codes()),
+            upgrade_url=_safe_upgrade_url(),
         ),
     )
 
@@ -536,6 +576,7 @@ async def run_audit(
     auto_generate_summary: bool = Form(default=False),
     x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
     x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
+    x_access_code: Optional[str] = Header(default=None, alias="X-Access-Code"),
     llm: LLMClient = Depends(get_llm_client),
 ) -> AuditResponse:
     """Run the full verifiable claim-audit pipeline and cache PDF bytes for PNG rendering."""
@@ -544,7 +585,7 @@ async def run_audit(
         _attach_visitor_cookie(http_response, visitor_id, request)
 
     has_byok = bool((x_llm_api_key or "").strip())
-    is_owner = _is_owner_request(x_owner_code)
+    is_owner = _is_owner_request(x_owner_code, x_access_code)
     has_files = bool(files)
     zero_cost_demo = (not has_files) and _should_use_zero_cost_demo(
         file=file,
@@ -671,12 +712,13 @@ async def run_audit_stream(
     auto_generate_summary: bool = Form(default=False),
     x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
     x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
+    x_access_code: Optional[str] = Header(default=None, alias="X-Access-Code"),
     llm: LLMClient = Depends(get_llm_client),
 ) -> StreamingResponse:
     """Real-time SSE streaming audit endpoint pushing stage progress and verified claims live."""
     visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
     has_byok = bool((x_llm_api_key or "").strip())
-    is_owner = _is_owner_request(x_owner_code)
+    is_owner = _is_owner_request(x_owner_code, x_access_code)
     has_files = bool(files)
     zero_cost_demo = (not has_files) and _should_use_zero_cost_demo(
         file=file,
@@ -1094,4 +1136,7 @@ if FRONTEND_DIST_DIR.is_dir() and FRONTEND_INDEX_FILE.is_file():
                     headers={"Cache-Control": "no-cache"},
                 )
             return FileResponse(str(candidate))
-        return FileResponse(str(FRONTEND_INDEX_FILE))
+        return FileResponse(
+            str(FRONTEND_INDEX_FILE),
+            headers={"Cache-Control": "no-cache"},
+        )

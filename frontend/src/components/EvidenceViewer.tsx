@@ -173,28 +173,28 @@ export function EvidenceViewer({
     : selectedClaim?.evidence_quote ?? null;
 
   return (
-    <div className="flex flex-col rounded-xl border border-slate-200 bg-white overflow-hidden lg:sticky lg:top-20">
-      {/* Minimal Single-Row Toolbar */}
-      <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-2.5">
+    <div className="apple-surface flex flex-col rounded-[22px] overflow-hidden lg:sticky lg:top-[72px]">
+      {/* macOS Preview-style Single-Row Toolbar */}
+      <div className="flex items-center justify-between gap-2 border-b border-black/[0.06] bg-white/85 backdrop-blur-md px-4 py-2.5">
         <div className="flex items-center gap-2">
-          <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white">
+          <div className="inline-flex items-center rounded-full bg-[#f5f5f7] p-0.5">
             <button
               type="button"
               disabled={currentPage <= 1}
               onClick={() => onPageChange(currentPage - 1)}
-              className="p-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+              className="flex h-7 w-7 items-center justify-center rounded-full text-[#424245] hover:bg-white hover:shadow-2xs disabled:opacity-30 transition-all cursor-pointer disabled:cursor-not-allowed"
               aria-label="Previous page"
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
-            <span className="px-2.5 font-mono text-xs text-slate-700 select-none">
-              Page {currentPage} / {pageCount}
+            <span className="px-2.5 font-mono text-[11.5px] font-medium text-[#1d1d1f] tabular-nums select-none">
+              {currentPage} / {pageCount}
             </span>
             <button
               type="button"
               disabled={currentPage >= pageCount}
               onClick={() => onPageChange(currentPage + 1)}
-              className="p-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+              className="flex h-7 w-7 items-center justify-center rounded-full text-[#424245] hover:bg-white hover:shadow-2xs disabled:opacity-30 transition-all cursor-pointer disabled:cursor-not-allowed"
               aria-label="Next page"
             >
               <ChevronRight className="h-4 w-4" />
@@ -205,24 +205,24 @@ export function EvidenceViewer({
             <button
               type="button"
               onClick={() => onPageChange(activePageNumber)}
-              className="rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 cursor-pointer"
+              className="rounded-full bg-[#0071e3] px-3 py-1 text-[11.5px] font-medium text-white hover:bg-[#0077ed] active:scale-[0.97] transition-all cursor-pointer"
             >
               Jump to p.{activePageNumber}
             </button>
           )}
         </div>
 
-        <div className="hidden sm:inline-flex items-center rounded-lg border border-slate-200 bg-white">
+        <div className="hidden sm:inline-flex items-center rounded-full bg-[#f5f5f7] p-0.5">
           <button
             type="button"
             disabled={zoomIndex <= 0}
             onClick={() => setZoomIndex((z) => Math.max(0, z - 1))}
-            className="p-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+            className="flex h-7 w-7 items-center justify-center rounded-full text-[#424245] hover:bg-white hover:shadow-2xs disabled:opacity-30 transition-all cursor-pointer disabled:cursor-not-allowed"
             aria-label="Zoom out"
           >
             <ZoomOut className="h-3.5 w-3.5" />
           </button>
-          <span className="px-2 font-mono text-[11px] text-slate-500 select-none">
+          <span className="px-2 font-mono text-[11px] font-medium text-[#6e6e73] tabular-nums select-none">
             {zoomPct}%
           </span>
           <button
@@ -231,7 +231,7 @@ export function EvidenceViewer({
             onClick={() =>
               setZoomIndex((z) => Math.min(ZOOM_LEVELS.length - 1, z + 1))
             }
-            className="p-1.5 text-slate-600 hover:bg-slate-50 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+            className="flex h-7 w-7 items-center justify-center rounded-full text-[#424245] hover:bg-white hover:shadow-2xs disabled:opacity-30 transition-all cursor-pointer disabled:cursor-not-allowed"
             aria-label="Zoom in"
           >
             <ZoomIn className="h-3.5 w-3.5" />
@@ -240,24 +240,24 @@ export function EvidenceViewer({
       </div>
 
       {/* Rendered PDF Page Canvas */}
-      <div className="relative bg-slate-100/70 p-4 overflow-auto max-h-[70vh] min-h-[420px] flex justify-center items-start">
+      <div className="relative bg-[#ebebf0]/80 p-4 sm:p-5 overflow-auto max-h-[72vh] min-h-[420px] flex justify-center items-start">
         {loading && (
-          <div className="w-full max-w-[680px] aspect-[8.5/11] rounded-lg border border-slate-200 bg-white p-6 flex flex-col gap-3">
-            <div className="h-7 w-2/3 rounded animate-shimmer" />
-            <div className="h-4 w-full rounded animate-shimmer" />
-            <div className="h-4 w-5/6 rounded animate-shimmer" />
-            <div className="h-40 w-full rounded animate-shimmer mt-3" />
+          <div className="w-full max-w-[680px] aspect-[8.5/11] rounded-xl bg-white p-6 flex flex-col gap-3 shadow-[0_4px_20px_rgba(0,0,0,0.06)]">
+            <div className="h-7 w-2/3 rounded-lg animate-shimmer" />
+            <div className="h-4 w-full rounded-lg animate-shimmer" />
+            <div className="h-4 w-5/6 rounded-lg animate-shimmer" />
+            <div className="h-40 w-full rounded-xl animate-shimmer mt-3" />
           </div>
         )}
 
         {!loading && error && (
-          <div className="my-12 max-w-sm rounded-xl border border-rose-200 bg-white p-5 text-center">
-            <AlertCircle className="h-6 w-6 text-rose-500 mx-auto mb-2" />
-            <p className="text-xs text-slate-600">{error}</p>
+          <div className="my-12 max-w-sm rounded-[20px] bg-white p-6 text-center apple-surface">
+            <AlertCircle className="h-6 w-6 text-[#ff3b30] mx-auto mb-2" />
+            <p className="text-[12.5px] text-[#6e6e73]">{error}</p>
             <button
               type="button"
               onClick={() => setRetryCounter((n) => n + 1)}
-              className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 cursor-pointer"
+              className="mt-3.5 inline-flex items-center gap-1.5 rounded-full bg-[#1d1d1f] px-4 py-1.5 text-[12px] font-medium text-white hover:bg-[#2c2c2e] active:scale-[0.97] transition-all cursor-pointer"
             >
               <RefreshCw className="h-3.5 w-3.5" />
               Retry
@@ -273,7 +273,7 @@ export function EvidenceViewer({
             <img
               src={imageUrl}
               alt={`${documentTitle} — Page ${currentPage}`}
-              className="w-full max-w-[820px] rounded border border-slate-300/80 bg-white shadow-sm"
+              className="w-full max-w-[820px] rounded-lg bg-white shadow-[0_6px_28px_-8px_rgba(0,0,0,0.16),0_1px_3px_rgba(0,0,0,0.06)] ring-1 ring-black/[0.05]"
             />
           </div>
         )}
@@ -281,25 +281,25 @@ export function EvidenceViewer({
 
       {/* Collapsible Source-Text Excerpt */}
       {activeSnippet && (
-        <div className="border-t border-slate-200 bg-white">
+        <div className="border-t border-black/[0.06] bg-white">
           <button
             type="button"
             onClick={() => setExcerptOpen((v) => !v)}
-            className="flex w-full items-center justify-between px-4 py-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50 cursor-pointer"
+            className="flex w-full items-center justify-between px-5 py-3 text-[12px] font-medium text-[#6e6e73] hover:bg-[#f5f5f7]/60 hover:text-[#1d1d1f] transition-colors cursor-pointer"
           >
             <span>
               Source text (Page {activePageNumber})
-              {!highlightApplied && !loading && (targetId ? " · fallback" : "")}
+              {!highlightApplied && !loading && (targetId ? " · text match" : "")}
             </span>
             {excerptOpen ? (
-              <ChevronUp className="h-4 w-4 text-slate-400" />
+              <ChevronUp className="h-4 w-4 text-[#86868b]" />
             ) : (
-              <ChevronDown className="h-4 w-4 text-slate-400" />
+              <ChevronDown className="h-4 w-4 text-[#86868b]" />
             )}
           </button>
 
           {excerptOpen && (
-            <div className="border-t border-slate-100 bg-slate-50/70 px-4 py-3 text-xs leading-relaxed text-slate-700">
+            <div className="border-t border-black/[0.045] bg-[#f5f5f7]/65 px-5 py-3.5 text-[12.5px] leading-relaxed text-[#1d1d1f]">
               {renderHighlightedSnippet(activeSnippet, activeQuote, activeBadgeTone)}
             </div>
           )}

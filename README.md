@@ -169,7 +169,7 @@ claimaudit-builder/
 │   │   ├── llm_client.py    # AsyncOpenAI structured JSON calls, retry, Semaphore(5) & mock mode
 │   │   ├── verifier.py      # Deterministic quote anchoring, numeric diff & Trust Score
 │   │   └── samples.py       # Deterministic generator for 3 synthetic PDF demo packs
-│   ├── tests/               # 43 pytest unit & end-to-end API tests
+│   ├── tests/               # 44 pytest unit & end-to-end API tests
 │   └── requirements.txt
 ├── frontend/
 │   └── src/
@@ -247,7 +247,7 @@ Measured local median latencies (deterministic engine): **309.8 ms** PDF text/ta
 ## Running Tests
 
 ```bash
-# Backend unit & end-to-end API tests (43 tests)
+# Backend unit & end-to-end API tests (44 tests)
 pytest -v
 
 # Frontend TypeScript check & production build

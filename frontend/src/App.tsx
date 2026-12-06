@@ -13,10 +13,13 @@ import {
 } from "lucide-react";
 import {
   ApiError,
+  clearStoredAccessCode,
   fetchHealth,
   fetchSamples,
+  getStoredAccessCode,
   requestCorrectedSummary,
   runAuditStream,
+  setStoredAccessCode,
 } from "./api";
 import { ClaimCard } from "./components/ClaimCard";
 import { CorrectedSummaryModal } from "./components/CorrectedSummaryModal";
@@ -107,6 +110,7 @@ export default function App() {
     useState<BeforeInstallPromptEvent | null>(null);
   const [isStandalone, setIsStandalone] = useState<boolean>(detectStandaloneMode);
   const [installGuideOpen, setInstallGuideOpen] = useState<boolean>(false);
+  const [passNotice, setPassNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const isIosDevice = useMemo(() => detectIosDevice(), []);
 
   useEffect(() => {
@@ -149,16 +153,79 @@ export default function App() {
 
   const loadBootstrap = useCallback(async () => {
     setBootError(null);
+
+    // Support one-click magic links like https://claimaudit-builder.me/?code=alice88
+    let urlCode: string | null = null;
+    try {
+      const url = new URL(window.location.href);
+      const rawCode = url.searchParams.get("code");
+      if (rawCode && rawCode.trim()) {
+        urlCode = rawCode.trim();
+        setStoredAccessCode(urlCode);
+        // Strip ?code= from address bar immediately so it isn't leaked in screenshots/shares
+        url.searchParams.delete("code");
+        const cleanSearch = url.searchParams.toString();
+        window.history.replaceState(
+          {},
+          "",
+          `${url.pathname}${cleanSearch ? `?${cleanSearch}` : ""}${url.hash}`
+        );
+      }
+    } catch {
+      // ignore URL parsing errors
+    }
+
     try {
       const [h, s] = await Promise.all([fetchHealth(), fetchSamples()]);
       setHealth(h);
       setSamples(s);
+
+      if (urlCode) {
+        if (h.quota?.owner_unlocked) {
+          setPassNotice({ kind: "ok", text: "Unlimited access pass unlocked on this device." });
+          window.setTimeout(() => setPassNotice(null), 5000);
+        } else {
+          clearStoredAccessCode();
+          setPassNotice({ kind: "err", text: "Access link is invalid or has expired." });
+          window.setTimeout(() => setPassNotice(null), 6000);
+        }
+      } else if (getStoredAccessCode() && h.quota && !h.quota.owner_unlocked) {
+        // Silently clean up a previously saved code that was revoked on the server
+        clearStoredAccessCode();
+      }
     } catch (err: unknown) {
       setBootError(
         err instanceof ApiError
           ? err.detail
-          : "Cannot reach backend API. Ensure FastAPI is running."
+          : "Unable to reach the server right now. If it is waking up, tap Retry in a moment."
       );
+    }
+  }, []);
+
+  const handleUnlockAccessCode = useCallback(async (code: string): Promise<boolean> => {
+    try {
+      const h = await fetchHealth(code);
+      if (h.quota?.owner_unlocked) {
+        setStoredAccessCode(code);
+        setHealth(h);
+        setAuditError(null);
+        setPassNotice({ kind: "ok", text: "Unlimited access pass unlocked on this device." });
+        window.setTimeout(() => setPassNotice(null), 5000);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const handleClearAccessCode = useCallback(async () => {
+    clearStoredAccessCode();
+    try {
+      const h = await fetchHealth("");
+      setHealth(h);
+    } catch {
+      // ignore refresh errors
     }
   }, []);
 
@@ -385,10 +452,10 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#fafaf8] text-slate-900">
-      {/* Clean Single-Row Header */}
-      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-sm pwa-safe-top">
-        <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-4 px-4 sm:px-6 h-14">
+    <div className={`min-h-screen flex flex-col bg-[#f5f5f7] text-[#1d1d1f] ${!audit ? "apple-hero-glow" : ""}`}>
+      {/* Frosted Translucent Apple Navigation Bar */}
+      <header className="sticky top-0 z-30 border-b border-black/[0.06] apple-glass pwa-safe-top">
+        <div className="mx-auto flex max-w-[1360px] items-center justify-between gap-4 px-4 sm:px-8 h-[52px]">
           <button
             type="button"
             onClick={() => {
@@ -396,17 +463,17 @@ export default function App() {
               setActiveSampleId(null);
               setAuditError(null);
             }}
-            className="inline-flex items-center gap-2 text-left cursor-pointer"
+            className="inline-flex items-center gap-2.5 text-left cursor-pointer group"
           >
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-white">
-              <ShieldCheck className="h-4 w-4 text-emerald-400" />
+            <div className="flex h-7 w-7 items-center justify-center rounded-[8px] bg-gradient-to-b from-[#2c2c2e] to-[#141416] text-white shadow-[0_1px_2px_rgba(0,0,0,0.22),inset_0_1px_0_rgba(255,255,255,0.14)] transition-transform duration-200 group-active:scale-95">
+              <ShieldCheck className="h-[15px] w-[15px] text-[#34c759]" strokeWidth={2.2} />
             </div>
-            <span className="text-base font-semibold tracking-tight text-slate-900">
+            <span className="text-[15.5px] font-semibold tracking-[-0.024em] text-[#1d1d1f]">
               ClaimAudit
             </span>
           </button>
 
-          {/* Show sample switcher in header only when an audit is active */}
+          {/* Show iOS segmented sample switcher in header only when an audit is active */}
           {audit && samples.length > 0 && (
             <div className="hidden lg:block">
               <SampleSelector
@@ -422,23 +489,23 @@ export default function App() {
 
           <div className="flex items-center gap-2">
             {audit && (
-              <div className="hidden sm:flex items-center gap-1">
+              <div className="hidden sm:flex items-center gap-1 rounded-full bg-black/[0.045] p-0.5">
                 <button
                   type="button"
                   onClick={() => downloadMarkdownReport(audit)}
-                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-medium text-[#424245] hover:bg-white hover:text-[#1d1d1f] hover:shadow-2xs transition-all cursor-pointer"
                   title="Export Markdown report"
                 >
-                  <Download className="h-3.5 w-3.5" />
+                  <Download className="h-3 w-3" />
                   <span>.md</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => downloadJsonReport(audit)}
-                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900 cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-medium text-[#424245] hover:bg-white hover:text-[#1d1d1f] hover:shadow-2xs transition-all cursor-pointer"
                   title="Export JSON report"
                 >
-                  <FileJson className="h-3.5 w-3.5" />
+                  <FileJson className="h-3 w-3" />
                   <span>.json</span>
                 </button>
               </div>
@@ -451,30 +518,51 @@ export default function App() {
                 setAuditError(null);
                 setUploadOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#1d1d1f] px-4 py-1.5 text-[12.5px] font-medium tracking-[-0.01em] text-white shadow-[0_1px_2px_rgba(0,0,0,0.14)] hover:bg-[#2c2c2e] active:scale-[0.97] transition-all cursor-pointer disabled:opacity-45"
             >
               <FileUp className="h-3.5 w-3.5" />
-              <span>Upload PDF</span>
+              <span>Upload</span>
             </button>
           </div>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="mx-auto w-full max-w-[1400px] flex-1 px-4 sm:px-6 py-6 space-y-5">
+      <main className="mx-auto w-full max-w-[1360px] flex-1 px-4 sm:px-8 py-6 sm:py-8 space-y-5">
+        {passNotice && (
+          <div
+            role="status"
+            className={`flex items-center justify-between gap-3 rounded-2xl border px-4 py-2.5 text-[12.5px] shadow-xs animate-apple-fade-up ${
+              passNotice.kind === "ok"
+                ? "border-[#34c759]/25 bg-white/95 text-[#15803d]"
+                : "border-[#ff9500]/30 bg-white/95 text-[#92400e]"
+            }`}
+          >
+            <span className="font-medium">{passNotice.text}</span>
+            <button
+              type="button"
+              onClick={() => setPassNotice(null)}
+              className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/[0.06] text-[#6e6e73] cursor-pointer"
+              aria-label="Dismiss"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {bootError && (
           <div
             role="alert"
-            className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"
+            className="flex items-center justify-between gap-3 rounded-2xl border border-[#ff3b30]/18 bg-white/90 px-4 py-3 text-[12.5px] text-[#b91c1c] shadow-xs animate-apple-fade-up"
           >
-            <div className="flex items-center gap-2">
-              <AlertCircle className="h-4 w-4 shrink-0" />
+            <div className="flex items-center gap-2.5">
+              <AlertCircle className="h-4 w-4 text-[#ff3b30] shrink-0" />
               <span>{bootError}</span>
             </div>
             <button
               type="button"
               onClick={() => void loadBootstrap()}
-              className="inline-flex items-center gap-1 font-semibold underline cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#ff3b30]/10 px-3 py-1 text-[12px] font-medium text-[#b91c1c] hover:bg-[#ff3b30]/16 transition-colors cursor-pointer shrink-0"
             >
               <RefreshCw className="h-3 w-3" />
               Retry
@@ -485,16 +573,16 @@ export default function App() {
         {auditError && !uploadOpen && (
           <div
             role="alert"
-            className="flex items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"
+            className="flex items-center justify-between gap-3 rounded-2xl border border-[#ff3b30]/18 bg-white/90 px-4 py-3 text-[12.5px] text-[#b91c1c] shadow-xs animate-apple-fade-up"
           >
-            <div className="flex items-center gap-2">
-              <AlertCircle className="h-4 w-4 shrink-0" />
+            <div className="flex items-center gap-2.5">
+              <AlertCircle className="h-4 w-4 text-[#ff3b30] shrink-0" />
               <span>{auditError}</span>
             </div>
             <button
               type="button"
               onClick={() => setAuditError(null)}
-              className="p-1 hover:bg-rose-100 rounded cursor-pointer"
+              className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/[0.06] text-[#6e6e73] cursor-pointer"
               aria-label="Dismiss"
             >
               <X className="h-3.5 w-3.5" />
@@ -506,26 +594,26 @@ export default function App() {
           <div
             role="status"
             aria-live="polite"
-            className="rounded-xl border border-slate-200 bg-white px-4 py-3.5 space-y-2.5"
+            className="apple-surface rounded-[20px] px-5 py-4 space-y-3 animate-apple-fade-up"
           >
-            <div className="flex items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-2 font-medium text-slate-700">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-900 shrink-0" />
+            <div className="flex items-center justify-between gap-3 text-[13px]">
+              <div className="flex items-center gap-2.5 font-medium text-[#1d1d1f]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#0071e3] shrink-0" />
                 <span>{auditProgressMessage}</span>
               </div>
-              <span className="font-mono text-[11px] font-medium text-slate-500">
+              <span className="font-mono text-[12px] font-medium text-[#6e6e73] tabular-nums">
                 {auditProgress}%
               </span>
             </div>
             <div
-              className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100"
+              className="h-1.5 w-full overflow-hidden rounded-full bg-black/[0.06]"
               role="progressbar"
               aria-valuenow={auditProgress}
               aria-valuemin={0}
               aria-valuemax={100}
             >
               <div
-                className="h-full rounded-full bg-slate-900 transition-all duration-300 ease-out"
+                className="h-full rounded-full bg-gradient-to-r from-[#1d1d1f] to-[#0071e3] transition-all duration-300 ease-out"
                 style={{ width: `${auditProgress}%` }}
               />
             </div>
@@ -534,20 +622,20 @@ export default function App() {
                 {streamedClaims.slice(-5).map((c) => (
                   <span
                     key={c.id}
-                    className="inline-flex items-center gap-1 rounded-md bg-slate-50 border border-slate-200 px-2 py-0.5 text-[11px] text-slate-600"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[#f5f5f7] px-2.5 py-0.5 text-[11px] font-medium text-[#424245]"
                   >
                     <span
                       className={`h-1.5 w-1.5 rounded-full ${
                         c.verdict === "CONTRADICTED"
-                          ? "bg-rose-500"
+                          ? "bg-[#ff3b30]"
                           : c.verdict === "SUPPORTED"
-                            ? "bg-emerald-500"
+                            ? "bg-[#34c759]"
                             : c.verdict === "PARTIAL"
-                              ? "bg-amber-500"
-                              : "bg-slate-400"
+                              ? "bg-[#ff9500]"
+                              : "bg-[#8e8e93]"
                       }`}
                     />
-                    <span className="font-mono">{c.id.toUpperCase()}</span>
+                    <span className="font-mono tabular-nums">{c.id.toUpperCase()}</span>
                   </span>
                 ))}
               </div>
@@ -556,17 +644,28 @@ export default function App() {
         )}
 
         {!audit ? (
-          /* Minimalist Landing View */
-          <div className="mx-auto max-w-4xl py-10 sm:py-16 space-y-12">
-            <section className="text-center space-y-4">
-              <h1 className="font-serif text-3xl sm:text-5xl font-semibold tracking-tight text-slate-900">
-                Verify AI summaries against source PDFs.
+          /* Pure Apple-Style Minimalist Landing View */
+          <div className="mx-auto max-w-[960px] pt-12 pb-10 sm:pt-20 sm:pb-16 space-y-16 sm:space-y-20 animate-apple-fade-up">
+            <section className="text-center space-y-5">
+              <div className="inline-flex items-center gap-2 rounded-full border border-black/[0.06] bg-white/80 px-3.5 py-1 text-[12px] font-medium text-[#6e6e73] shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#34c759]" />
+                <span>Deterministic PDF &amp; photo claim verification</span>
+              </div>
+
+              <h1 className="mx-auto max-w-3xl text-[38px] sm:text-[58px] font-semibold tracking-[-0.04em] leading-[1.06] text-[#1d1d1f]">
+                Verify AI summaries
+                <br />
+                <span className="bg-gradient-to-b from-[#1d1d1f] to-[#6e6e73] bg-clip-text text-transparent">
+                  against source PDFs.
+                </span>
               </h1>
-              <p className="mx-auto max-w-xl text-sm sm:text-base leading-relaxed text-slate-500">
-                Check every claim, spot numeric mismatches, catch omitted contract penalties,
+
+              <p className="mx-auto max-w-[560px] text-[15.5px] sm:text-[18px] leading-[1.52] tracking-[-0.012em] text-[#6e6e73]">
+                Check every claim, spot altered numbers, catch hidden contract penalties,
                 and inspect the exact highlighted page.
               </p>
-              <div className="pt-2">
+
+              <div className="pt-3 flex flex-wrap items-center justify-center gap-3">
                 <button
                   type="button"
                   disabled={isAuditing}
@@ -574,17 +673,22 @@ export default function App() {
                     setAuditError(null);
                     setUploadOpen(true);
                   }}
-                  className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-sm font-semibold text-white hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-2 rounded-full bg-[#1d1d1f] px-7 py-3.5 text-[14.5px] font-medium tracking-[-0.01em] text-white shadow-[0_2px_6px_rgba(0,0,0,0.14),0_10px_24px_-10px_rgba(0,0,0,0.3)] hover:bg-[#2c2c2e] hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-45"
                 >
                   <FileUp className="h-4 w-4" />
-                  Upload PDF or Photo
+                  <span>Upload PDF or Photo</span>
                 </button>
               </div>
             </section>
 
-            <section className="space-y-3">
-              <div className="text-xs font-medium uppercase tracking-wider text-slate-400">
-                Or try a sample
+            <section className="space-y-4">
+              <div className="flex items-center justify-between px-1">
+                <span className="text-[12px] font-semibold tracking-[-0.005em] text-[#86868b]">
+                  Try a sample document
+                </span>
+                <span className="text-[12px] text-[#86868b] hidden sm:inline">
+                  Instant · Zero sign-in
+                </span>
               </div>
               <SampleSelector
                 samples={samples}
@@ -598,7 +702,7 @@ export default function App() {
           </div>
         ) : (
           /* Clean Split-Screen Audit View */
-          <div className="space-y-4">
+          <div className="space-y-5 animate-apple-fade-up">
             <ScoreHeader
               audit={audit}
               activeFilter={activeFilter}
@@ -612,12 +716,12 @@ export default function App() {
                 {activeFilter !== "OMISSIONS" && (
                   <div className="space-y-2.5">
                     {filteredClaims.length === 0 ? (
-                      <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-500">
+                      <div className="apple-surface rounded-[20px] p-7 text-center text-[13px] text-[#6e6e73]">
                         No matching claims.{" "}
                         <button
                           type="button"
                           onClick={() => handleFilterChange("ALL")}
-                          className="font-semibold text-slate-900 underline cursor-pointer"
+                          className="font-medium text-[#0071e3] hover:underline cursor-pointer"
                         >
                           Show all
                         </button>
@@ -639,8 +743,8 @@ export default function App() {
 
                 {visibleOmissions.length > 0 && (
                   <div className="space-y-2.5">
-                    <div className="flex items-center justify-between px-1">
-                      <span className="text-xs font-semibold uppercase tracking-wider text-violet-700">
+                    <div className="flex items-center justify-between px-1.5">
+                      <span className="text-[12px] font-semibold tracking-[-0.01em] text-[#7e22ce]">
                         Omitted from summary ({visibleOmissions.length})
                       </span>
                     </div>
@@ -673,24 +777,26 @@ export default function App() {
         )}
       </main>
 
-      {/* Minimal 1-Line Footer */}
-      <footer className="mt-auto border-t border-slate-200/70 bg-white pwa-safe-bottom">
-        <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-2 px-4 sm:px-6 py-3 text-xs text-slate-400">
-          <span>
-            {health?.ocr_available ? "PDFs & camera photos (OCR enabled)" : "PDFs & camera photos (Vision OCR)"}
+      {/* Whisper-Quiet Apple Footer */}
+      <footer className="mt-auto border-t border-black/[0.06] bg-white/55 backdrop-blur-md pwa-safe-bottom">
+        <div className="mx-auto flex max-w-[1360px] items-center justify-between gap-3 px-4 sm:px-8 py-3.5 text-[12px] text-[#86868b]">
+          <span className="truncate">
+            {health?.ocr_available ? "PDFs & camera photos · OCR ready" : "PDFs & camera photos · Vision OCR"}
             {health
-              ? ` · ${byok?.apiKey ? `Live BYOK (${byok.model || health.model})` : health.mock_llm ? "Demo mode" : health.model}`
+              ? ` · ${byok?.apiKey ? `BYOK (${byok.model || health.model})` : health.mock_llm ? "Demo mode" : health.model}`
               : ""}
             {health?.quota?.enabled && !byok?.apiKey
-              ? ` · ${health.quota.remaining_today}/${health.quota.per_visitor_limit} free left today`
+              ? health.quota.owner_unlocked
+                ? " · Unlimited pass"
+                : ` · ${health.quota.remaining_today}/${health.quota.per_visitor_limit} free left today`
               : ""}
           </span>
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-4 shrink-0">
             {showInstallTrigger && (
               <button
                 type="button"
                 onClick={() => void handleInstallClick()}
-                className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 underline underline-offset-2 cursor-pointer"
+                className="inline-flex items-center gap-1 font-medium text-[#0071e3] hover:underline underline-offset-2 cursor-pointer"
               >
                 <Smartphone className="h-3.5 w-3.5" />
                 <span>Install app</span>
@@ -699,7 +805,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setLimitationsOpen(true)}
-              className="text-slate-500 hover:text-slate-900 underline underline-offset-2 cursor-pointer"
+              className="text-[#6e6e73] hover:text-[#1d1d1f] transition-colors cursor-pointer"
             >
               Limitations
             </button>
@@ -718,6 +824,8 @@ export default function App() {
         initialByok={byok}
         quota={health?.quota}
         autoExpandByok={byokPromptExpand}
+        onUnlockAccessCode={handleUnlockAccessCode}
+        onClearAccessCode={handleClearAccessCode}
         isLoading={isAuditing}
         maxFileMb={health?.limits.max_file_mb ?? 10}
         maxPages={health?.limits.max_pages ?? 30}
@@ -738,21 +846,21 @@ export default function App() {
 
       {installGuideOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center apple-backdrop p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="install-guide-modal-title"
         >
           <div className="fixed inset-0" onClick={() => setInstallGuideOpen(false)} />
-          <div className="relative z-10 w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-4">
+          <div className="relative z-10 w-full max-w-sm rounded-[26px] bg-white p-6 apple-sheet-shadow space-y-4 animate-apple-scale-in">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-white">
-                  <ShieldCheck className="h-4 w-4 text-emerald-400" />
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-gradient-to-b from-[#2c2c2e] to-[#141416] text-white shadow-xs">
+                  <ShieldCheck className="h-4 w-4 text-[#34c759]" strokeWidth={2.2} />
                 </div>
                 <h2
                   id="install-guide-modal-title"
-                  className="text-base font-semibold text-slate-900"
+                  className="text-[16px] font-semibold tracking-[-0.02em] text-[#1d1d1f]"
                 >
                   Install ClaimAudit
                 </h2>
@@ -760,19 +868,19 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setInstallGuideOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 cursor-pointer"
+                className="flex h-7 w-7 items-center justify-center rounded-full bg-black/[0.05] text-[#6e6e73] hover:bg-black/[0.09] hover:text-[#1d1d1f] cursor-pointer"
                 aria-label="Close"
               >
-                <X className="h-4 w-4" />
+                <X className="h-3.5 w-3.5" />
               </button>
             </div>
-            <p className="text-xs leading-relaxed text-slate-500">
+            <p className="text-[13px] leading-relaxed text-[#6e6e73]">
               Add ClaimAudit to your iPhone or iPad Home Screen for a full-screen app experience:
             </p>
-            <ol className="space-y-2.5 text-xs leading-relaxed text-slate-700 list-decimal pl-4">
+            <ol className="space-y-2.5 text-[13px] leading-relaxed text-[#1d1d1f] list-decimal pl-4">
               <li>
                 Tap the{" "}
-                <span className="inline-flex items-center gap-1 font-semibold text-slate-900">
+                <span className="inline-flex items-center gap-1 font-semibold text-[#0071e3]">
                   <Share className="h-3.5 w-3.5 inline" />
                   Share
                 </span>{" "}
@@ -780,10 +888,8 @@ export default function App() {
               </li>
               <li>
                 Scroll down and tap{" "}
-                <span className="font-semibold text-slate-900">
-                  Add to Home Screen
-                </span>
-                , then tap <span className="font-semibold text-slate-900">Add</span>.
+                <span className="font-semibold">Add to Home Screen</span>, then tap{" "}
+                <span className="font-semibold">Add</span>.
               </li>
             </ol>
           </div>
@@ -792,27 +898,30 @@ export default function App() {
 
       {limitationsOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center apple-backdrop p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="limitations-modal-title"
         >
           <div className="fixed inset-0" onClick={() => setLimitationsOpen(false)} />
-          <div className="relative z-10 w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-4">
+          <div className="relative z-10 w-full max-w-md rounded-[26px] bg-white p-6 apple-sheet-shadow space-y-4 animate-apple-scale-in">
             <div className="flex items-center justify-between">
-              <h2 id="limitations-modal-title" className="text-base font-semibold text-slate-900">
+              <h2
+                id="limitations-modal-title"
+                className="text-[16px] font-semibold tracking-[-0.02em] text-[#1d1d1f]"
+              >
                 Limitations
               </h2>
               <button
                 type="button"
                 onClick={() => setLimitationsOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 cursor-pointer"
+                className="flex h-7 w-7 items-center justify-center rounded-full bg-black/[0.05] text-[#6e6e73] hover:bg-black/[0.09] hover:text-[#1d1d1f] cursor-pointer"
                 aria-label="Close"
               >
-                <X className="h-4 w-4" />
+                <X className="h-3.5 w-3.5" />
               </button>
             </div>
-            <ul className="space-y-2 text-xs leading-relaxed text-slate-600 list-disc pl-4">
+            <ul className="space-y-2.5 text-[13px] leading-relaxed text-[#424245] list-disc pl-4">
               <li>Embedded text and vector tables are parsed natively; scanned PDFs fall back to Tesseract OCR when available (included in Docker).</li>
               <li>Multi-page cross-table arithmetic should still receive human review.</li>
               <li>Quotes, omissions, and Trust Scores are verified deterministically in Python; semantic nuance depends on the configured LLM.</li>

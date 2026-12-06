@@ -1,4 +1,4 @@
-const CACHE_NAME = "claimaudit-shell-v1";
+const CACHE_NAME = "claimaudit-shell-v2";
 const SHELL_ASSETS = [
   "/",
   "/manifest.webmanifest",
