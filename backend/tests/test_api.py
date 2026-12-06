@@ -1196,3 +1196,635 @@ def test_multi_access_codes_revocation_and_safe_upgrade_url(client, monkeypatch)
     # Unsafe non-https upgrade_payment_url (e.g. javascript:) is rejected/stripped to None
     monkeypatch.setattr(settings, "upgrade_payment_url", "javascript:alert(1)")
     assert client.get("/api/health").json()["quota"]["upgrade_url"] is None
+
+
+# ---------------------------------------------------------------------------
+# New Feature Tests: Annotated PDF, Re-audit, Ask & Verify, Compare, DOCX, URL, Lenses, Privacy, CORS
+# ---------------------------------------------------------------------------
+
+
+def _build_minimal_docx_bytes(title: str, paragraphs: list[str], table_rows: list[list[str]]) -> bytes:
+    """Create a valid minimal OOXML .docx archive in memory using stdlib zipfile."""
+    import io
+    import zipfile
+    from xml.sax.saxutils import escape
+
+    p_xml = [
+        f'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>{escape(title)}</w:t></w:r></w:p>'
+    ]
+    for p in paragraphs:
+        p_xml.append(f"<w:p><w:r><w:t>{escape(p)}</w:t></w:r></w:p>")
+
+    tbl_xml = ""
+    if table_rows:
+        rows_str = []
+        for row in table_rows:
+            cells_str = "".join(
+                f"<w:tc><w:p><w:r><w:t>{escape(cell)}</w:t></w:r></w:p></w:tc>"
+                for cell in row
+            )
+            rows_str.append(f"<w:tr>{cells_str}</w:tr>")
+        tbl_xml = f"<w:tbl>{''.join(rows_str)}</w:tbl>"
+
+    doc_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        f"<w:body>{''.join(p_xml)}{tbl_xml}</w:body>"
+        "</w:document>"
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("word/document.xml", doc_xml.encode("utf-8"))
+    return buf.getvalue()
+
+
+def test_annotated_pdf_export_prepends_cover_and_native_annotations() -> None:
+    import pymupdf as fitz
+
+    client = TestClient(app)
+    res = client.post(
+        "/api/audit",
+        data={"sample_id": "student_lease", "auto_generate_summary": "false", "lens": "legal"},
+    )
+    assert res.status_code == 200
+    audit = res.json()
+    assert audit["lens"] == "legal"
+
+    pdf_res = client.get(f"/api/audit/{audit['audit_id']}/export/pdf")
+    assert pdf_res.status_code == 200
+    assert pdf_res.headers["content-type"].startswith("application/pdf")
+    assert "-audited.pdf" in pdf_res.headers.get("content-disposition", "")
+    assert pdf_res.content.startswith(b"%PDF-")
+
+    doc = fitz.open(stream=pdf_res.content, filetype="pdf")
+    try:
+        assert doc.page_count == audit["page_count"] + 1
+        cover_text = doc.load_page(0).get_text()
+        assert "CLAIMAUDIT VERIFICATION REPORT" in cover_text
+        assert str(audit["trust_score"]) in cover_text
+        assert "gpt-4.1-mini" not in cover_text.lower()
+
+        annot_count = 0
+        comment_found = False
+        for p_idx in range(1, doc.page_count):
+            for annot in doc.load_page(p_idx).annots() or []:
+                annot_count += 1
+                info = annot.info or {}
+                if "ClaimAudit" in (info.get("title") or "") and (info.get("content") or ""):
+                    comment_found = True
+        assert annot_count >= 2
+        assert comment_found is True
+    finally:
+        doc.close()
+
+
+def test_rewrite_and_reaudit_closed_loop_improves_score() -> None:
+    client = TestClient(app)
+    first = client.post(
+        "/api/audit",
+        data={"sample_id": "earnings_q3", "auto_generate_summary": "false", "lens": "financial"},
+    )
+    assert first.status_code == 200
+    a1 = first.json()
+    assert a1["lens"] == "financial"
+
+    rw = client.post(f"/api/audit/{a1['audit_id']}/rewrite")
+    assert rw.status_code == 200
+    corrected = rw.json()["corrected_summary"]
+    assert len(corrected) > 40
+
+    re_res = client.post(
+        f"/api/audit/{a1['audit_id']}/reaudit",
+        json={"summary_text": corrected},
+    )
+    assert re_res.status_code == 200
+    a2 = re_res.json()
+    assert a2["audit_id"] != a1["audit_id"]
+    assert a2["lens"] == "financial"
+    assert a2["trust_score"] > a1["trust_score"]
+    assert a2["counts"]["contradicted"] == 0
+
+    # Newly cached re-audited session can render highlighted PNG pages
+    pg = client.get(f"/api/audit/{a2['audit_id']}/page/1")
+    assert pg.status_code == 200
+    assert pg.content.startswith(b"\x89PNG")
+
+
+def test_ask_and_verify_returns_verified_citations_and_drops_hallucinated_ones(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = TestClient(app)
+    res = client.post(
+        "/api/audit",
+        data={"sample_id": "student_lease", "auto_generate_summary": "false"},
+    )
+    assert res.status_code == 200
+    audit_id = res.json()["audit_id"]
+
+    # Normal grounded question (English & Chinese keyword bridge)
+    q_res = client.post(
+        f"/api/audit/{audit_id}/ask",
+        json={"question": "How much is the early termination buyout and pet fee?"},
+    )
+    assert q_res.status_code == 200
+    payload = q_res.json()
+    assert payload["found_in_document"] is True
+    assert len(payload["citations"]) >= 1
+    first_cite = payload["citations"][0]
+    assert first_cite["page_number"] == 2
+    assert "citation_id=" in first_cite["highlight_image_url"]
+
+    img_res = client.get(first_cite["highlight_image_url"])
+    assert img_res.status_code == 200
+    assert img_res.content.startswith(b"\x89PNG")
+    assert img_res.headers.get("x-highlight-applied") == "true"
+
+    # Inject a fabricated quote alongside a real quote to verify deterministic dropping
+    async def _fake_ask(self, question, document, retriever):
+        return (
+            "The lease requires a $2,700 buyout and a fake $9,999 helicopter deposit.",
+            True,
+            [
+                {"page_number": 2, "evidence_quote": "Buyout equal to 2 months' rent ($2,700)"},
+                {"page_number": 1, "evidence_quote": "Tenant shall pay a $9,999 helicopter landing deposit."},
+            ],
+        )
+
+    monkeypatch.setattr(LLMClient, "answer_document_question", _fake_ask)
+    filtered_res = client.post(
+        f"/api/audit/{audit_id}/ask",
+        json={"question": "What fees apply?"},
+    )
+    assert filtered_res.status_code == 200
+    fdata = filtered_res.json()
+    assert len(fdata["citations"]) == 1
+    assert fdata["unverified_dropped"] == 1
+
+
+def test_compare_sample_lease_v1_vs_v2_and_render_highlights() -> None:
+    client = TestClient(app)
+    res = client.post("/api/compare", data={"sample_compare": "true"})
+    assert res.status_code == 200
+    data = res.json()
+    assert data["compare_id"]
+    assert data["high_risk_count"] >= 4
+    assert data["numeric_change_count"] >= 4
+    assert data["added_count"] >= 1
+    assert len(data["changes"]) >= 6
+
+    first_both = next(c for c in data["changes"] if c["v1_verified"] and c["v2_verified"])
+    p1 = client.get(first_both["v1_highlight_url"])
+    p2 = client.get(first_both["v2_highlight_url"])
+    assert p1.status_code == 200 and p1.content.startswith(b"\x89PNG")
+    assert p2.status_code == 200 and p2.content.startswith(b"\x89PNG")
+    assert p1.headers.get("x-highlight-applied") == "true"
+    assert p2.headers.get("x-highlight-applied") == "true"
+
+
+def test_compare_custom_two_uploaded_pdfs() -> None:
+    client = TestClient(app)
+    v1_pdf = _make_pdf_bytes(
+        [
+            "Master Service Agreement v1. Monthly platform subscription fee is $500 per seat. "
+            "Either party may cancel with 30 days written notice."
+        ]
+    )
+    v2_pdf = _make_pdf_bytes(
+        [
+            "Master Service Agreement v2. Monthly platform subscription fee is $650 per seat. "
+            "Either party may cancel with 90 days written notice. "
+            "Mandatory auto-renewal penalty applies after expiration."
+        ]
+    )
+    res = client.post(
+        "/api/compare",
+        files={
+            "file_v1": ("msa_v1.pdf", v1_pdf, "application/pdf"),
+            "file_v2": ("msa_v2.pdf", v2_pdf, "application/pdf"),
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert len(data["changes"]) >= 1
+    assert any(c["v1_verified"] or c["v2_verified"] for c in data["changes"])
+
+
+def test_docx_upload_converts_audits_and_exports_annotated_pdf() -> None:
+    client = TestClient(app)
+    docx_bytes = _build_minimal_docx_bytes(
+        title="Acme Annual Support Contract",
+        paragraphs=[
+            "Annual enterprise support fee is $12,000 due within 30 days of invoice.",
+            "Early termination penalty equals 50% of the remaining annual balance ($6,000).",
+        ],
+        table_rows=[
+            ["Tier", "Response SLA", "Annual Fee"],
+            ["Enterprise", "2 hours", "$12,000"],
+        ],
+    )
+    res = client.post(
+        "/api/audit",
+        files={
+            "file": (
+                "acme_support.docx",
+                docx_bytes,
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        },
+        data={
+            "summary_text": "Annual enterprise support fee is $12,000 due within 30 days of invoice.",
+            "auto_generate_summary": "false",
+            "lens": "legal",
+        },
+    )
+    assert res.status_code == 200
+    audit = res.json()
+    assert audit["page_count"] >= 1
+    assert audit["counts"]["supported"] >= 1
+    assert audit["lens"] == "legal"
+
+    png = client.get(f"/api/audit/{audit['audit_id']}/page/1")
+    assert png.status_code == 200 and png.content.startswith(b"\x89PNG")
+
+    ann = client.get(f"/api/audit/{audit['audit_id']}/export/pdf")
+    assert ann.status_code == 200 and ann.content.startswith(b"%PDF-")
+
+
+def test_source_url_ssrf_guard_blocks_private_hosts_and_html_converter_works() -> None:
+    from app.doc_converters import html_to_pdf_bytes
+
+    client = TestClient(app)
+    for unsafe_url in (
+        "http://127.0.0.1:8000/api/health",
+        "http://localhost/admin",
+        "http://169.254.169.254/latest/meta-data/",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+    ):
+        r = client.post(
+            "/api/audit",
+            data={"source_url": unsafe_url, "auto_generate_summary": "true"},
+        )
+        assert r.status_code == 400, f"Expected 400 for {unsafe_url}, got {r.status_code}"
+
+    sample_html = (
+        "<html><head><title>Sample Terms</title></head><body>"
+        "<h1>Terms of Service</h1>"
+        "<p>Subscription renews automatically at $29 per month unless cancelled 14 days prior.</p>"
+        "<table><tr><th>Plan</th><th>Price</th></tr><tr><td>Pro</td><td>$29</td></tr></table>"
+        "</body></html>"
+    )
+    pdf_bytes, title = html_to_pdf_bytes(sample_html, "https://example.com/terms")
+    assert title == "Sample Terms"
+    assert pdf_bytes.startswith(b"%PDF-")
+    doc = extract_pdf(pdf_bytes)
+    assert "$29" in doc.pages[0].combined_text
+
+
+def test_privacy_route_and_chrome_extension_cors() -> None:
+    client = TestClient(app)
+    priv = client.get("/privacy")
+    assert priv.status_code == 200
+    assert "text/html" in priv.headers["content-type"]
+    assert "charlesdataaws@gmail.com" in priv.text
+    assert "sidePanel" in priv.text
+    assert "contextMenus" in priv.text
+
+    ext_origin = "chrome-extension://abcdefghijklmnopqrstuvwxyzabcdef"
+    preflight = client.options(
+        "/api/audit",
+        headers={
+            "Origin": ext_origin,
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers.get("access-control-allow-origin") == ext_origin
+
+    evil = client.options(
+        "/api/audit",
+        headers={
+            "Origin": "https://evil.example.com",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert evil.headers.get("access-control-allow-origin") != "https://evil.example.com"
+
+
+def test_audit_lens_coercion() -> None:
+    client = TestClient(app)
+    r1 = client.post(
+        "/api/audit",
+        data={"sample_id": "clinical_study", "lens": "research", "auto_generate_summary": "false"},
+    )
+    assert r1.status_code == 200 and r1.json()["lens"] == "research"
+
+    r2 = client.post(
+        "/api/audit",
+        data={"sample_id": "clinical_study", "lens": "unknown-value", "auto_generate_summary": "false"},
+    )
+    assert r2.status_code == 200 and r2.json()["lens"] == "general"
+
+
+
+# ---------------------------------------------------------------------------
+# New Feature Tests: Annotated PDF, Re-Audit, Ask & Verify, Compare, DOCX, URL, Privacy/CORS, Lens
+# ---------------------------------------------------------------------------
+
+
+def _build_minimal_docx_bytes(title: str, paragraph: str, table_rows: list[list[str]]) -> bytes:
+    """Create a valid minimal OOXML .docx archive strictly with stdlib zipfile."""
+    import io
+    import zipfile
+    from xml.sax.saxutils import escape
+
+    ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    rows_xml = []
+    for row in table_rows:
+        cells = "".join(
+            f"<w:tc><w:p><w:r><w:t>{escape(cell)}</w:t></w:r></w:p></w:tc>"
+            for cell in row
+        )
+        rows_xml.append(f"<w:tr>{cells}</w:tr>")
+    doc_xml = (
+        f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        f'<w:document xmlns:w="{ns}"><w:body>'
+        f'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>'
+        f'<w:r><w:t>{escape(title)}</w:t></w:r></w:p>'
+        f'<w:p><w:r><w:t>{escape(paragraph)}</w:t></w:r></w:p>'
+        f'<w:tbl>{"".join(rows_xml)}</w:tbl>'
+        f"</w:body></w:document>"
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("word/document.xml", doc_xml.encode("utf-8"))
+    return buf.getvalue()
+
+
+def test_export_annotated_pdf_has_cover_page_and_native_annotations(client):
+    r = client.post(
+        "/api/audit",
+        data={"sample_id": "earnings_q3", "auto_generate_summary": "false"},
+    )
+    assert r.status_code == 200
+    audit = r.json()
+    audit_id = audit["audit_id"]
+    orig_pages = audit["page_count"]
+
+    exp = client.get(f"/api/audit/{audit_id}/export/pdf")
+    assert exp.status_code == 200
+    assert exp.headers["content-type"].startswith("application/pdf")
+    assert "-audited.pdf" in exp.headers.get("content-disposition", "")
+    assert exp.content.startswith(b"%PDF-")
+
+    doc = fitz.open(stream=exp.content, filetype="pdf")
+    try:
+        # Cover page prepended -> page_count == original + 1
+        assert doc.page_count == orig_pages + 1
+        cover_text = doc.load_page(0).get_text()
+        assert "CLAIMAUDIT VERIFICATION REPORT" in cover_text
+        assert str(audit["trust_score"]) in cover_text
+        # Never leak backend model name inside exported PDF
+        assert "gpt-4.1-mini" not in cover_text.lower()
+
+        annot_count = 0
+        comment_found = False
+        for p_idx in range(1, doc.page_count):
+            pg = doc.load_page(p_idx)
+            for annot in pg.annots() or []:
+                annot_count += 1
+                info = annot.info or {}
+                if info.get("content") and "ClaimAudit" in (info.get("title") or ""):
+                    comment_found = True
+        assert annot_count >= 3
+        assert comment_found is True
+    finally:
+        doc.close()
+
+
+def test_reaudit_corrected_summary_improves_trust_score(client):
+    r = client.post(
+        "/api/audit",
+        data={"sample_id": "earnings_q3", "auto_generate_summary": "false"},
+    )
+    assert r.status_code == 200
+    orig = r.json()
+    assert orig["trust_score"] < 80
+
+    rw = client.post(f"/api/audit/{orig['audit_id']}/rewrite")
+    assert rw.status_code == 200
+    corrected_text = rw.json()["corrected_summary"]
+
+    re_r = client.post(
+        f"/api/audit/{orig['audit_id']}/reaudit",
+        json={"summary_text": corrected_text, "lens": "financial"},
+    )
+    assert re_r.status_code == 200
+    updated = re_r.json()
+    assert updated["audit_id"] != orig["audit_id"]
+    assert updated["lens"] == "financial"
+    assert updated["trust_score"] > orig["trust_score"]
+    assert updated["counts"]["contradicted"] == 0
+
+    # Newly cached re-audit session also serves highlighted pages
+    pg = client.get(f"/api/audit/{updated['audit_id']}/page/1")
+    assert pg.status_code == 200
+    assert pg.headers["content-type"] == "image/png"
+
+
+def test_ask_document_verifies_citations_and_renders_highlight_png(client):
+    r = client.post(
+        "/api/audit",
+        data={"sample_id": "student_lease", "auto_generate_summary": "false"},
+    )
+    assert r.status_code == 200
+    audit_id = r.json()["audit_id"]
+
+    ask_r = client.post(
+        f"/api/audit/{audit_id}/ask",
+        json={"question": "What is the early termination buyout penalty?"},
+    )
+    assert ask_r.status_code == 200
+    body = ask_r.json()
+    assert body["found_in_document"] is True
+    assert len(body["citations"]) >= 1
+    first = body["citations"][0]
+    assert first["page_number"] in (1, 2)
+    assert "citation_id=" in first["highlight_image_url"]
+
+    png = client.get(first["highlight_image_url"])
+    assert png.status_code == 200
+    assert png.headers["content-type"] == "image/png"
+    assert png.content.startswith(b"\x89PNG")
+
+
+def test_ask_document_drops_fabricated_citations(client, monkeypatch):
+    r = client.post(
+        "/api/audit",
+        data={"sample_id": "student_lease", "auto_generate_summary": "false"},
+    )
+    assert r.status_code == 200
+    audit_id = r.json()["audit_id"]
+
+    async def fake_answer(self, question, document, retriever):
+        return (
+            "Rent is $1,350 and a free helicopter pad is included.",
+            True,
+            [
+                {
+                    "page_number": 1,
+                    "evidence_quote": "Base monthly rent is $1,350, due in full on the 1st day",
+                },
+                {
+                    "page_number": 2,
+                    "evidence_quote": "Complimentary rooftop helicopter pad is included for every tenant.",
+                },
+            ],
+        )
+
+    monkeypatch.setattr(LLMClient, "answer_document_question", fake_answer)
+
+    ask_r = client.post(
+        f"/api/audit/{audit_id}/ask",
+        json={"question": "What is the monthly rent?"},
+    )
+    assert ask_r.status_code == 200
+    data = ask_r.json()
+    assert len(data["citations"]) == 1
+    assert data["unverified_dropped"] == 1
+    assert "$1,350" in data["citations"][0]["evidence_quote"]
+
+
+def test_compare_sample_lease_v1_vs_v2_and_render_highlighted_pages(client):
+    r = client.post("/api/compare", data={"sample_compare": "true"})
+    assert r.status_code == 200
+    data = r.json()
+    assert data["high_risk_count"] >= 4
+    assert data["numeric_change_count"] >= 4
+    assert data["added_count"] >= 1
+    assert len(data["changes"]) >= 6
+
+    first_both = next(c for c in data["changes"] if c["v1_verified"] and c["v2_verified"])
+    png1 = client.get(first_both["v1_highlight_url"])
+    png2 = client.get(first_both["v2_highlight_url"])
+    assert png1.status_code == 200 and png1.headers["content-type"] == "image/png"
+    assert png2.status_code == 200 and png2.headers["content-type"] == "image/png"
+    assert png1.headers["x-highlight-applied"] == "true"
+    assert png2.headers["x-highlight-applied"] == "true"
+
+
+def test_compare_custom_two_pdf_upload(client):
+    d1 = fitz.open()
+    p1 = d1.new_page()
+    p1.insert_text((50, 72), "Master Service Agreement v1. Annual license fee is $10,000 due within 30 days.")
+    b1 = d1.tobytes()
+    d1.close()
+
+    d2 = fitz.open()
+    p2 = d2.new_page()
+    p2.insert_text(
+        (50, 72),
+        "Master Service Agreement v2. Annual license fee is $14,500 due within 15 days. Mandatory binding arbitration applies.",
+    )
+    b2 = d2.tobytes()
+    d2.close()
+
+    r = client.post(
+        "/api/compare",
+        files={
+            "file_v1": ("msa_v1.pdf", b1, "application/pdf"),
+            "file_v2": ("msa_v2.pdf", b2, "application/pdf"),
+        },
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert len(body["changes"]) >= 1
+    assert any(c["v2_verified"] for c in body["changes"])
+
+
+def test_docx_upload_conversion_and_audit(client):
+    docx_bytes = _build_minimal_docx_bytes(
+        title="Acme Vendor Contract 2026",
+        paragraph="Total subscription fee is $2,400 per year billed annually. Early cancellation carries a $600 buyout fee.",
+        table_rows=[
+            ["Item", "Amount"],
+            ["Annual License", "$2,400"],
+            ["Late Penalty", "$150"],
+        ],
+    )
+    r = client.post(
+        "/api/audit",
+        files={
+            "file": (
+                "acme_vendor_contract.docx",
+                docx_bytes,
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        },
+        data={
+            "summary_text": "Total subscription fee is $2,400 per year billed annually.",
+            "auto_generate_summary": "false",
+            "lens": "legal",
+        },
+    )
+    assert r.status_code == 200
+    data = r.json()
+    assert data["page_count"] >= 1
+    assert data["lens"] == "legal"
+    assert data["counts"]["supported"] >= 1
+    pg = client.get(f"/api/audit/{data['audit_id']}/page/1")
+    assert pg.status_code == 200 and pg.headers["content-type"] == "image/png"
+
+
+def test_source_url_ssrf_guard_blocks_private_hosts_and_html_converter_works(client):
+    from backend.app.doc_converters import html_to_pdf_bytes
+
+    for blocked in (
+        "http://127.0.0.1:8000/api/health",
+        "http://localhost/admin",
+        "http://169.254.169.254/latest/meta-data/",
+        "file:///etc/passwd",
+    ):
+        r = client.post(
+            "/api/audit",
+            data={"source_url": blocked, "auto_generate_summary": "true"},
+        )
+        assert r.status_code == 400, f"Expected 400 for {blocked}, got {r.status_code}"
+
+    pdf_bytes, title = html_to_pdf_bytes(
+        "<html><head><title>Sample Terms</title></head>"
+        "<body><h1>Terms of Service</h1><p>Subscriptions renew monthly at $19 unless canceled 7 days prior.</p></body></html>",
+        "https://example.com/terms",
+    )
+    assert title == "Sample Terms"
+    assert pdf_bytes.startswith(b"%PDF-")
+
+
+def test_privacy_route_chrome_extension_cors_and_audit_lens(client):
+    priv = client.get("/privacy")
+    assert priv.status_code == 200
+    assert "text/html" in priv.headers["content-type"]
+    assert "charlesdataaws@gmail.com" in priv.text
+
+    ext_origin = "chrome-extension://abcdefghijklmnopqrstuvwxyzabcdef"
+    cors_r = client.options(
+        "/api/audit",
+        headers={
+            "Origin": ext_origin,
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert cors_r.status_code == 200
+    assert cors_r.headers.get("access-control-allow-origin") == ext_origin
+
+    for lens_val in ("legal", "financial", "research"):
+        r = client.post(
+            "/api/audit",
+            data={
+                "sample_id": "student_lease",
+                "auto_generate_summary": "false",
+                "lens": lens_val,
+            },
+        )
+        assert r.status_code == 200
+        assert r.json()["lens"] == lens_val

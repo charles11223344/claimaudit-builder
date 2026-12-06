@@ -10,7 +10,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { ApiError, fetchPageImage, type PageHighlightTarget } from "../api";
-import type { AuditedClaim, Verdict, VerifiedOmission } from "../types";
+import type { AskCitation, AuditedClaim, Verdict, VerifiedOmission } from "../types";
 
 interface EvidenceViewerProps {
   auditId: string;
@@ -18,14 +18,17 @@ interface EvidenceViewerProps {
   pageCount: number;
   selectedClaim: AuditedClaim | null;
   selectedOmission: VerifiedOmission | null;
+  selectedCitation?: AskCitation | null;
   currentPage: number;
   onPageChange: (page: number) => void;
 }
 
-type HighlightTone = Verdict | "OMISSION";
+type HighlightTone = Verdict | "OMISSION" | "ASK";
 
 function getMarkClass(tone: HighlightTone): string {
   switch (tone) {
+    case "ASK":
+      return "bg-[#0071e3]/18 text-[#003b7a] rounded px-1";
     case "OMISSION":
       return "bg-violet-200/80 text-violet-950 rounded px-1";
     case "CONTRADICTED":
@@ -79,6 +82,7 @@ export function EvidenceViewer({
   pageCount,
   selectedClaim,
   selectedOmission,
+  selectedCitation = null,
   currentPage,
   onPageChange,
 }: EvidenceViewerProps) {
@@ -90,28 +94,37 @@ export function EvidenceViewer({
   const [excerptOpen, setExcerptOpen] = useState<boolean>(false);
   const [retryCounter, setRetryCounter] = useState<number>(0);
 
+  const activeCitationMatchesPage = Boolean(
+    selectedCitation && selectedCitation.page_number === currentPage
+  );
   const activeOmissionMatchesPage = Boolean(
-    selectedOmission &&
+    !selectedCitation &&
+      selectedOmission &&
       selectedOmission.citation_verified &&
       selectedOmission.page_number === currentPage
   );
   const activeClaimMatchesPage = Boolean(
-    !selectedOmission &&
+    !selectedCitation &&
+      !selectedOmission &&
       selectedClaim &&
       selectedClaim.citation_verified &&
       selectedClaim.page_number === currentPage
   );
 
-  const targetKind: "claim" | "omission" | null = activeOmissionMatchesPage
-    ? "omission"
-    : activeClaimMatchesPage
-      ? "claim"
-      : null;
-  const targetId: string | null = activeOmissionMatchesPage
-    ? selectedOmission?.id ?? null
-    : activeClaimMatchesPage
-      ? selectedClaim?.id ?? null
-      : null;
+  const targetKind: "claim" | "omission" | "citation" | null = activeCitationMatchesPage
+    ? "citation"
+    : activeOmissionMatchesPage
+      ? "omission"
+      : activeClaimMatchesPage
+        ? "claim"
+        : null;
+  const targetId: string | null = activeCitationMatchesPage
+    ? selectedCitation?.id ?? null
+    : activeOmissionMatchesPage
+      ? selectedOmission?.id ?? null
+      : activeClaimMatchesPage
+        ? selectedClaim?.id ?? null
+        : null;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -141,6 +154,9 @@ export function EvidenceViewer({
         setError(
           err instanceof ApiError ? err.detail : "Could not load PDF page."
         );
+        if (err instanceof ApiError && err.status === 404) {
+          setExcerptOpen(true);
+        }
         setLoading(false);
       });
 
@@ -152,25 +168,33 @@ export function EvidenceViewer({
 
   const zoomPct = ZOOM_LEVELS[zoomIndex];
 
-  const activePageNumber = selectedOmission
-    ? selectedOmission.page_number
-    : selectedClaim?.citation_verified
-      ? selectedClaim.page_number
-      : null;
+  const activePageNumber = selectedCitation
+    ? selectedCitation.page_number
+    : selectedOmission
+      ? selectedOmission.page_number
+      : selectedClaim?.citation_verified
+        ? selectedClaim.page_number
+        : null;
 
-  const activeBadgeTone: HighlightTone = selectedOmission
-    ? "OMISSION"
-    : selectedClaim?.verdict ?? "SUPPORTED";
+  const activeBadgeTone: HighlightTone = selectedCitation
+    ? "ASK"
+    : selectedOmission
+      ? "OMISSION"
+      : selectedClaim?.verdict ?? "SUPPORTED";
 
-  const activeSnippet = selectedOmission
-    ? selectedOmission.source_snippet || selectedOmission.evidence_quote
-    : selectedClaim
-      ? selectedClaim.source_snippet || selectedClaim.evidence_quote
-      : null;
+  const activeSnippet = selectedCitation
+    ? selectedCitation.source_snippet || selectedCitation.evidence_quote
+    : selectedOmission
+      ? selectedOmission.source_snippet || selectedOmission.evidence_quote
+      : selectedClaim
+        ? selectedClaim.source_snippet || selectedClaim.evidence_quote
+        : null;
 
-  const activeQuote = selectedOmission
-    ? selectedOmission.evidence_quote
-    : selectedClaim?.evidence_quote ?? null;
+  const activeQuote = selectedCitation
+    ? selectedCitation.evidence_quote
+    : selectedOmission
+      ? selectedOmission.evidence_quote
+      : selectedClaim?.evidence_quote ?? null;
 
   return (
     <div className="apple-surface flex flex-col rounded-[22px] overflow-hidden lg:sticky lg:top-[72px]">

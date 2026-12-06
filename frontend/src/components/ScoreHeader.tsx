@@ -1,13 +1,22 @@
 import { useState } from "react";
-import { AlertTriangle, HelpCircle, Sparkles } from "lucide-react";
+import { AlertTriangle, HelpCircle, MessageSquareText, Sparkles } from "lucide-react";
 import type { AuditResponse, VerdictFilter } from "../types";
 
 interface ScoreHeaderProps {
   audit: AuditResponse;
+  activeTab: "audit" | "ask";
+  onTabChange: (tab: "audit" | "ask") => void;
+  askCount?: number;
   activeFilter: VerdictFilter;
   onFilterChange: (filter: VerdictFilter) => void;
   onOpenRewrite: () => void;
 }
+
+const LENS_LABELS: Record<string, string> = {
+  legal: "Legal & Lease",
+  financial: "Financial",
+  research: "Research",
+};
 
 function getScorePalette(score: number): { stroke: string; track: string } {
   if (score >= 80) return { stroke: "#34c759", track: "rgba(52,199,89,0.16)" };
@@ -17,6 +26,9 @@ function getScorePalette(score: number): { stroke: string; track: string } {
 
 export function ScoreHeader({
   audit,
+  activeTab,
+  onTabChange,
+  askCount = 0,
   activeFilter,
   onFilterChange,
   onOpenRewrite,
@@ -155,6 +167,14 @@ export function ScoreHeader({
                   </span>
                 </>
               )}
+              {audit.lens && LENS_LABELS[audit.lens] && (
+                <>
+                  <span className="text-black/15">·</span>
+                  <span className="rounded-full bg-black/[0.055] px-2 py-0.5 text-[11px] font-medium text-[#424245]">
+                    {LENS_LABELS[audit.lens]}
+                  </span>
+                </>
+              )}
               {audit.summary_text && (
                 <>
                   <span className="text-black/15">·</span>
@@ -181,37 +201,54 @@ export function ScoreHeader({
           </div>
         </div>
 
-        {/* Right: Sleek Apple Pill Filter Bar */}
+        {/* Right: Sleek Apple Pill Filter Bar + Ask & Verify Switch */}
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter results">
-          {filters.map((f) => {
-            const isActive = activeFilter === f.key;
-            return (
-              <button
-                key={f.key}
-                type="button"
-                onClick={() => onFilterChange(f.key)}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium tracking-[-0.01em] transition-all duration-200 cursor-pointer active:scale-[0.97] ${
-                  isActive
-                    ? "bg-[#1d1d1f] text-white shadow-[0_1px_3px_rgba(0,0,0,0.16)]"
-                    : "bg-[#f5f5f7] text-[#424245] hover:bg-black/[0.075] hover:text-[#1d1d1f]"
-                }`}
-              >
-                {f.dot && (
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${isActive ? "bg-white/85" : f.dot}`}
-                  />
-                )}
-                <span>{f.label}</span>
-                <span
-                  className={`font-mono text-[11px] tabular-nums ${
-                    isActive ? "text-white/65" : "text-[#86868b]"
+          {activeTab === "audit" &&
+            filters.map((f) => {
+              const isActive = activeFilter === f.key;
+              return (
+                <button
+                  key={f.key}
+                  type="button"
+                  onClick={() => onFilterChange(f.key)}
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium tracking-[-0.01em] transition-all duration-200 cursor-pointer active:scale-[0.97] ${
+                    isActive
+                      ? "bg-[#1d1d1f] text-white shadow-[0_1px_3px_rgba(0,0,0,0.16)]"
+                      : "bg-[#f5f5f7] text-[#424245] hover:bg-black/[0.075] hover:text-[#1d1d1f]"
                   }`}
                 >
-                  {f.count}
-                </span>
-              </button>
-            );
-          })}
+                  {f.dot && (
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${isActive ? "bg-white/85" : f.dot}`}
+                    />
+                  )}
+                  <span>{f.label}</span>
+                  <span
+                    className={`font-mono text-[11px] tabular-nums ${
+                      isActive ? "text-white/65" : "text-[#86868b]"
+                    }`}
+                  >
+                    {f.count}
+                  </span>
+                </button>
+              );
+            })}
+
+          <button
+            type="button"
+            onClick={() => onTabChange(activeTab === "ask" ? "audit" : "ask")}
+            className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-medium tracking-[-0.01em] transition-all duration-200 cursor-pointer active:scale-[0.97] ${
+              activeTab === "ask"
+                ? "bg-[#0071e3] text-white shadow-[0_1px_3px_rgba(0,113,227,0.3)]"
+                : "bg-[#0071e3]/10 text-[#0071e3] hover:bg-[#0071e3]/16"
+            }`}
+          >
+            <MessageSquareText className="h-3.5 w-3.5" />
+            <span>{activeTab === "ask" ? "Back to Audit" : "Ask PDF"}</span>
+            {activeTab !== "ask" && askCount > 0 && (
+              <span className="font-mono text-[11px] opacity-80 tabular-nums">{askCount}</span>
+            )}
+          </button>
         </div>
       </div>
 

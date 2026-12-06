@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ClaimAudit</title>
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#34c759" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          <path d="m9 12 2 2 4-4" />
+        </svg>
+      </div>
+      <span class="brand-name">ClaimAudit</span>
+    </div>
+    <div class="topbar-actions">
+      <a class="icon-link" href="https://claimaudit-builder.me" target="_blank" rel="noopener noreferrer" title="Open full web app">Web</a>
+      <button id="btn-settings" type="button" class="icon-btn" title="Settings" aria-label="Settings">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Collapsible Settings Panel -->
+    <section id="settings-panel" class="card hidden">
+      <div class="card-row">
+        <span class="label">Extension Settings</span>
+        <button id="btn-close-settings" type="button" class="text-btn">Done</button>
+      </div>
+      <div class="field">
+        <label class="field-label" for="input-access-code">Access Code (optional)</label>
+        <input id="input-access-code" type="password" class="input" placeholder="Personal unlimited pass" autocomplete="off" />
+      </div>
+      <details class="details-box">
+        <summary>Use your own API key (BYOK)</summary>
+        <div class="details-body">
+          <input id="input-byok-key" type="password" class="input" placeholder="API Key (sent via header only)" autocomplete="off" />
+          <input id="input-byok-base" type="url" class="input mono" placeholder="Base URL (e.g. https://api.groq.com/openai/v1)" />
+          <input id="input-byok-model" type="text" class="input mono" placeholder="Model (e.g. llama-3.3-70b-versatile)" />
+        </div>
+      </details>
+      <div class="settings-footer">
+        <button id="btn-clear-settings" type="button" class="text-btn muted">Clear saved</button>
+        <button id="btn-save-settings" type="button" class="pill-btn primary sm">Save</button>
+      </div>
+      <p id="settings-status" class="hint hidden"></p>
+    </section>
+
+    <!-- Selection Imported Banner -->
+    <div id="selection-banner" class="banner info hidden">
+      <span>Selected text loaded from page.</span>
+      <button id="btn-dismiss-selection" type="button" class="text-btn">OK</button>
+    </div>
+
+    <!-- Input Form -->
+    <form id="audit-form" class="card stack">
+      <div class="segmented" role="tablist" aria-label="Document source">
+        <button type="button" class="seg-btn active" data-source="file">PDF / Word / Photo</button>
+        <button type="button" class="seg-btn" data-source="url">Page / PDF URL</button>
+      </div>
+
+      <!-- File Source -->
+      <div id="pane-file" class="source-pane">
+        <input id="file-input" type="file" accept=".pdf,.docx,.jpg,.jpeg,.png,.webp" class="hidden" />
+        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Choose document">
+          <div id="dropzone-empty">
+            <div class="dz-title">Drop PDF, .docx, or photo</div>
+            <div class="dz-sub">or click to browse · Max 10 MB</div>
+          </div>
+          <div id="dropzone-selected" class="hidden">
+            <div id="selected-file-name" class="dz-file"></div>
+            <div id="selected-file-meta" class="dz-sub"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- URL Source -->
+      <div id="pane-url" class="source-pane hidden">
+        <div class="url-row">
+          <input id="url-input" type="url" class="input" placeholder="https://example.com/terms" />
+          <button id="btn-use-tab" type="button" class="pill-btn secondary sm">Use tab</button>
+        </div>
+        <p class="hint">Works on public webpages, Terms of Service, Privacy Policies, or online PDFs.</p>
+      </div>
+
+      <!-- Audit Lens -->
+      <div class="field">
+        <span class="field-label">Audit Lens</span>
+        <div class="lens-grid" id="lens-group">
+          <button type="button" class="lens-pill active" data-lens="general">General</button>
+          <button type="button" class="lens-pill" data-lens="legal">Legal</button>
+          <button type="button" class="lens-pill" data-lens="financial">Financial</button>
+          <button type="button" class="lens-pill" data-lens="research">Research</button>
+        </div>
+      </div>
+
+      <!-- Optional Summary Text -->
+      <div class="field">
+        <div class="card-row">
+          <label class="field-label" for="summary-input">Summary Text</label>
+          <span class="optional-tag">Optional · right-click any text to fill</span>
+        </div>
+        <textarea id="summary-input" rows="4" class="textarea" placeholder="Paste an AI summary from ChatGPT / Claude, or leave blank to auto-summarize and audit…"></textarea>
+      </div>
+
+      <div id="error-box" class="banner error hidden" role="alert"></div>
+
+      <button id="btn-run" type="submit" class="pill-btn primary full">
+        Run Claim Audit
+      </button>
+
+      <div id="quota-line" class="quota-line hidden"></div>
+    </form>
+
+    <!-- Loading Indicator -->
+    <section id="loading-card" class="card hidden" role="status" aria-live="polite">
+      <div class="loading-row">
+        <div class="spinner"></div>
+        <span id="loading-text">Auditing claims &amp; scanning omitted risks…</span>
+      </div>
+    </section>
+
+    <!-- Audit Results -->
+    <section id="results-section" class="stack hidden">
+      <div class="card score-card">
+        <div class="score-top">
+          <div class="ring-wrap">
+            <svg viewBox="0 0 58 58" width="54" height="54" class="ring-svg" aria-hidden="true">
+              <circle cx="29" cy="29" r="23" fill="none" stroke-width="5.5" id="ring-track" />
+              <circle cx="29" cy="29" r="23" fill="none" stroke-width="5.5" stroke-linecap="round" id="ring-progress" />
+            </svg>
+            <span id="score-value" class="ring-num">0</span>
+          </div>
+          <div class="score-meta">
+            <h2 id="result-title" class="result-title"></h2>
+            <div id="result-subtitle" class="result-sub"></div>
+          </div>
+        </div>
+        <div class="score-actions">
+          <button id="btn-export-pdf" type="button" class="pill-btn secondary sm">Annotated .pdf</button>
+          <button id="btn-new-audit" type="button" class="pill-btn ghost sm">New audit</button>
+        </div>
+      </div>
+
+      <div id="filter-bar" class="filter-bar"></div>
+      <div id="findings-list" class="stack"></div>
+
+      <!-- Compact Ask & Verify Box -->
+      <div class="card stack ask-card">
+        <div class="card-row">
+          <span class="label">Ask &amp; Verify</span>
+          <span class="optional-tag">Verified page quotes</span>
+        </div>
+        <form id="ask-form" class="url-row">
+          <input id="ask-input" type="text" class="input" placeholder="Ask about a fee, clause, or number…" />
+          <button id="btn-ask" type="submit" class="pill-btn blue sm">Ask</button>
+        </form>
+        <div id="ask-answers" class="stack"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span id="mirror-status">Stateless · Zero sign-in</span>
+    <a href="https://claimaudit-builder.me/privacy" target="_blank" rel="noopener noreferrer">Privacy</a>
+  </footer>
+
+  <script src="sidepanel.js"></script>
+</body>
+</html>

@@ -1,27 +1,36 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
+  Clock,
   Download,
   FileJson,
+  FileText,
   FileUp,
+  GitCompareArrows,
   Loader2,
   RefreshCw,
   Share,
   ShieldCheck,
   Smartphone,
+  Trash2,
   X,
 } from "lucide-react";
 import {
   ApiError,
   clearStoredAccessCode,
+  downloadAnnotatedPdf,
   fetchHealth,
   fetchSamples,
   getStoredAccessCode,
+  reauditSummary,
   requestCorrectedSummary,
   runAuditStream,
+  runDocumentCompare,
   setStoredAccessCode,
 } from "./api";
+import { AskDocumentPanel } from "./components/AskDocumentPanel";
 import { ClaimCard } from "./components/ClaimCard";
+import { CompareView } from "./components/CompareView";
 import { CorrectedSummaryModal } from "./components/CorrectedSummaryModal";
 import { EvidenceViewer } from "./components/EvidenceViewer";
 import { OmissionCard } from "./components/OmissionCard";
@@ -29,16 +38,28 @@ import { SampleSelector } from "./components/SampleSelector";
 import { ScoreHeader } from "./components/ScoreHeader";
 import { UploadPanel, loadSavedByok } from "./components/UploadPanel";
 import type {
+  AskCitation,
+  AskDocumentResponse,
   AuditedClaim,
   AuditResponse,
   ByokConfig,
   CorrectedSummaryResponse,
+  DocumentCompareResponse,
   HealthResponse,
   RunAuditParams,
+  RunCompareParams,
   SamplePackMetadata,
   VerdictFilter,
   VerifiedOmission,
 } from "./types";
+import {
+  clearAuditHistory,
+  formatRelativeTime,
+  loadAuditHistory,
+  removeAuditFromHistory,
+  saveAuditToHistory,
+  type SavedAuditRecord,
+} from "./utils/auditHistory";
 import {
   downloadJsonReport,
   downloadMarkdownReport,
@@ -100,11 +121,21 @@ export default function App() {
   const [rewriteData, setRewriteData] = useState<CorrectedSummaryResponse | null>(null);
 
   const [activeFilter, setActiveFilter] = useState<VerdictFilter>("ALL");
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<"audit" | "ask">("audit");
   const [selectedClaimId, setSelectedClaimId] = useState<string | null>(null);
   const [selectedOmissionId, setSelectedOmissionId] = useState<string | null>(null);
+  const [selectedCitation, setSelectedCitation] = useState<AskCitation | null>(null);
+  const [askHistory, setAskHistory] = useState<AskDocumentResponse[]>([]);
   const [currentPage, setCurrentPage] = useState<number>(1);
+  const [exportingPdf, setExportingPdf] = useState<boolean>(false);
+
+  const [compareResult, setCompareResult] = useState<DocumentCompareResponse | null>(null);
+  const [recentHistory, setRecentHistory] = useState<SavedAuditRecord[]>(() => loadAuditHistory());
 
   const [uploadOpen, setUploadOpen] = useState<boolean>(false);
+  const [uploadInitialTab, setUploadInitialTab] = useState<
+    "upload" | "url" | "compare" | "sample"
+  >("upload");
   const [limitationsOpen, setLimitationsOpen] = useState<boolean>(false);
   const [deferredInstallPrompt, setDeferredInstallPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
@@ -266,9 +297,14 @@ export default function App() {
             },
           }
         );
+        setCompareResult(null);
         setAudit(result);
+        setRecentHistory(saveAuditToHistory(result));
+        setActiveWorkspaceTab("audit");
+        setSelectedCitation(null);
+        setAskHistory([]);
         setActiveSampleId(
-          params.file || (params.files && params.files.length > 0)
+          params.file || (params.files && params.files.length > 0) || params.sourceUrl
             ? null
             : params.sampleId ?? null
         );
@@ -403,7 +439,105 @@ export default function App() {
     return audit.omissions.find((o) => o.id === selectedOmissionId) ?? null;
   }, [audit, selectedOmissionId]);
 
+  const executeCompare = useCallback(
+    async (params: RunCompareParams) => {
+      setIsAuditing(true);
+      setAuditError(null);
+      setAuditProgress(28);
+      setAuditProgressMessage(
+        params.sampleCompare
+          ? "Comparing Cedar Grove 2026 lease vs. 2027 renewal…"
+          : "Comparing v1 and v2 documents & verifying quotes…"
+      );
+      const effectiveByok = params.byok !== undefined ? params.byok : byok;
+      if (params.byok !== undefined) setByok(params.byok);
+
+      try {
+        const res = await runDocumentCompare({ ...params, byok: effectiveByok });
+        setAuditProgress(100);
+        setAudit(null);
+        setActiveSampleId(null);
+        setCompareResult(res);
+        setUploadOpen(false);
+        setByokPromptExpand(false);
+        void fetchHealth().then(setHealth).catch(() => {});
+      } catch (err: unknown) {
+        if (err instanceof ApiError && err.status === 429) {
+          setAuditError(err.detail);
+          setByokPromptExpand(true);
+          setUploadOpen(true);
+          void fetchHealth().then(setHealth).catch(() => {});
+        } else {
+          setAuditError(
+            err instanceof ApiError
+              ? err.detail
+              : "Unexpected error while comparing documents."
+          );
+        }
+      } finally {
+        setIsAuditing(false);
+      }
+    },
+    [byok]
+  );
+
+  const handleDownloadAnnotatedPdf = useCallback(async () => {
+    if (!audit || exportingPdf) return;
+    setExportingPdf(true);
+    setAuditError(null);
+    try {
+      await downloadAnnotatedPdf(audit.audit_id, audit.document_title);
+    } catch (err: unknown) {
+      setAuditError(
+        err instanceof ApiError
+          ? err.detail
+          : "Could not export annotated PDF. Try re-running the audit if the 60-minute cache expired."
+      );
+    } finally {
+      setExportingPdf(false);
+    }
+  }, [audit, exportingPdf]);
+
+  const handleReauditSummary = useCallback(
+    async (correctedSummary: string): Promise<AuditResponse | null> => {
+      if (!audit) return null;
+      return reauditSummary(audit.audit_id, correctedSummary, audit.lens, byok);
+    },
+    [audit, byok]
+  );
+
+  const handleApplyReaudit = useCallback((nextAudit: AuditResponse) => {
+    setAudit(nextAudit);
+    setRecentHistory(saveAuditToHistory(nextAudit));
+    setRewriteData(null);
+    setActiveFilter("ALL");
+    setActiveWorkspaceTab("audit");
+    setSelectedCitation(null);
+    setAskHistory([]);
+    const initialClaim = pickDefaultClaim(nextAudit.claims);
+    setSelectedClaimId(initialClaim?.id ?? null);
+    setSelectedOmissionId(null);
+    setCurrentPage(initialClaim?.page_number ?? 1);
+  }, []);
+
+  const handleOpenHistoryItem = useCallback((item: SavedAuditRecord) => {
+    setCompareResult(null);
+    setAuditError(null);
+    setAudit(item.audit);
+    setActiveSampleId(null);
+    setActiveFilter("ALL");
+    setActiveWorkspaceTab("audit");
+    setSelectedCitation(null);
+    setAskHistory([]);
+    setRewriteData(null);
+    const initialClaim = pickDefaultClaim(item.audit.claims);
+    setSelectedClaimId(initialClaim?.id ?? null);
+    setSelectedOmissionId(null);
+    setCurrentPage(initialClaim?.page_number ?? 1);
+  }, []);
+
   const handleSelectClaim = useCallback((claim: AuditedClaim) => {
+    setSelectedCitation(null);
     setSelectedOmissionId(null);
     setSelectedClaimId(claim.id);
     if (claim.citation_verified && claim.page_number !== null) {
@@ -412,9 +546,17 @@ export default function App() {
   }, []);
 
   const handleSelectOmission = useCallback((omission: VerifiedOmission) => {
+    setSelectedCitation(null);
     setSelectedClaimId(null);
     setSelectedOmissionId(omission.id);
     setCurrentPage(omission.page_number);
+  }, []);
+
+  const handleSelectCitation = useCallback((citation: AskCitation) => {
+    setSelectedClaimId(null);
+    setSelectedOmissionId(null);
+    setSelectedCitation(citation);
+    setCurrentPage(citation.page_number);
   }, []);
 
   const handleFilterChange = useCallback(
@@ -452,7 +594,11 @@ export default function App() {
   );
 
   return (
-    <div className={`min-h-screen flex flex-col bg-[#f5f5f7] text-[#1d1d1f] ${!audit ? "apple-hero-glow" : ""}`}>
+    <div
+      className={`min-h-screen flex flex-col bg-[#f5f5f7] text-[#1d1d1f] ${
+        !audit && !compareResult ? "apple-hero-glow" : ""
+      }`}
+    >
       {/* Frosted Translucent Apple Navigation Bar */}
       <header className="sticky top-0 z-30 border-b border-black/[0.06] apple-glass pwa-safe-top">
         <div className="mx-auto flex max-w-[1360px] items-center justify-between gap-4 px-4 sm:px-8 h-[52px]">
@@ -460,6 +606,7 @@ export default function App() {
             type="button"
             onClick={() => {
               setAudit(null);
+              setCompareResult(null);
               setActiveSampleId(null);
               setAuditError(null);
             }}
@@ -492,6 +639,20 @@ export default function App() {
               <div className="hidden sm:flex items-center gap-1 rounded-full bg-black/[0.045] p-0.5">
                 <button
                   type="button"
+                  disabled={exportingPdf}
+                  onClick={() => void handleDownloadAnnotatedPdf()}
+                  className="inline-flex items-center gap-1 rounded-full bg-white/85 px-2.5 py-1 text-[11.5px] font-medium text-[#1d1d1f] shadow-2xs hover:bg-white transition-all cursor-pointer disabled:opacity-50"
+                  title="Download original PDF with native highlights, comments & cover page"
+                >
+                  {exportingPdf ? (
+                    <Loader2 className="h-3 w-3 animate-spin text-[#0071e3]" />
+                  ) : (
+                    <FileText className="h-3 w-3 text-[#ff3b30]" />
+                  )}
+                  <span>.pdf</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => downloadMarkdownReport(audit)}
                   className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-medium text-[#424245] hover:bg-white hover:text-[#1d1d1f] hover:shadow-2xs transition-all cursor-pointer"
                   title="Export Markdown report"
@@ -516,6 +677,7 @@ export default function App() {
               disabled={isAuditing}
               onClick={() => {
                 setAuditError(null);
+                setUploadInitialTab("upload");
                 setUploadOpen(true);
               }}
               className="inline-flex items-center gap-1.5 rounded-full bg-[#1d1d1f] px-4 py-1.5 text-[12.5px] font-medium tracking-[-0.01em] text-white shadow-[0_1px_2px_rgba(0,0,0,0.14)] hover:bg-[#2c2c2e] active:scale-[0.97] transition-all cursor-pointer disabled:opacity-45"
@@ -643,13 +805,23 @@ export default function App() {
           </div>
         )}
 
-        {!audit ? (
+        {compareResult ? (
+          <CompareView
+            data={compareResult}
+            onBack={() => setCompareResult(null)}
+            onOpenNewCompare={() => {
+              setAuditError(null);
+              setUploadInitialTab("compare");
+              setUploadOpen(true);
+            }}
+          />
+        ) : !audit ? (
           /* Pure Apple-Style Minimalist Landing View */
-          <div className="mx-auto max-w-[960px] pt-12 pb-10 sm:pt-20 sm:pb-16 space-y-16 sm:space-y-20 animate-apple-fade-up">
+          <div className="mx-auto max-w-[960px] pt-12 pb-10 sm:pt-20 sm:pb-16 space-y-14 sm:space-y-18 animate-apple-fade-up">
             <section className="text-center space-y-5">
               <div className="inline-flex items-center gap-2 rounded-full border border-black/[0.06] bg-white/80 px-3.5 py-1 text-[12px] font-medium text-[#6e6e73] shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#34c759]" />
-                <span>Deterministic PDF &amp; photo claim verification</span>
+                <span>PDF · Word · Photo · Web URL verification</span>
               </div>
 
               <h1 className="mx-auto max-w-3xl text-[38px] sm:text-[58px] font-semibold tracking-[-0.04em] leading-[1.06] text-[#1d1d1f]">
@@ -662,21 +834,35 @@ export default function App() {
 
               <p className="mx-auto max-w-[560px] text-[15.5px] sm:text-[18px] leading-[1.52] tracking-[-0.012em] text-[#6e6e73]">
                 Check every claim, spot altered numbers, catch hidden contract penalties,
-                and inspect the exact highlighted page.
+                and export an annotated PDF.
               </p>
 
-              <div className="pt-3 flex flex-wrap items-center justify-center gap-3">
+              <div className="pt-3 flex flex-wrap items-center justify-center gap-2.5">
                 <button
                   type="button"
                   disabled={isAuditing}
                   onClick={() => {
                     setAuditError(null);
+                    setUploadInitialTab("upload");
                     setUploadOpen(true);
                   }}
                   className="inline-flex items-center gap-2 rounded-full bg-[#1d1d1f] px-7 py-3.5 text-[14.5px] font-medium tracking-[-0.01em] text-white shadow-[0_2px_6px_rgba(0,0,0,0.14),0_10px_24px_-10px_rgba(0,0,0,0.3)] hover:bg-[#2c2c2e] hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-45"
                 >
                   <FileUp className="h-4 w-4" />
-                  <span>Upload PDF or Photo</span>
+                  <span>Upload Document</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isAuditing}
+                  onClick={() => {
+                    setAuditError(null);
+                    setUploadInitialTab("compare");
+                    setUploadOpen(true);
+                  }}
+                  className="inline-flex items-center gap-2 rounded-full border border-black/[0.08] bg-white/90 px-5 py-3.5 text-[14px] font-medium tracking-[-0.01em] text-[#1d1d1f] shadow-[0_1px_3px_rgba(0,0,0,0.04)] hover:bg-white hover:-translate-y-[1px] active:scale-[0.98] transition-all cursor-pointer disabled:opacity-45"
+                >
+                  <GitCompareArrows className="h-4 w-4 text-[#0071e3]" />
+                  <span>Compare v1 vs v2</span>
                 </button>
               </div>
             </section>
@@ -699,64 +885,159 @@ export default function App() {
                 onSelectSample={handleOneClickSample}
               />
             </section>
+
+            {/* Quiet local browser history — only shown when recent audits exist */}
+            {recentHistory.length > 0 && (
+              <section className="space-y-3">
+                <div className="flex items-center justify-between px-1">
+                  <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold tracking-[-0.005em] text-[#86868b]">
+                    <Clock className="h-3.5 w-3.5" />
+                    <span>Recent on this device</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearAuditHistory();
+                      setRecentHistory([]);
+                    }}
+                    className="text-[11.5px] text-[#86868b] hover:text-[#1d1d1f] transition-colors cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  {recentHistory.slice(0, 6).map((entry) => {
+                    const score = entry.audit.trust_score;
+                    const scoreCls =
+                      score >= 80
+                        ? "bg-[#34c759]/14 text-[#15803d]"
+                        : score >= 50
+                          ? "bg-[#ff9500]/14 text-[#b45309]"
+                          : "bg-[#ff3b30]/12 text-[#c81e1e]";
+                    return (
+                      <div
+                        key={entry.audit.audit_id}
+                        className="group apple-surface rounded-[16px] px-3.5 py-2.5 flex items-center justify-between gap-2 hover:shadow-[0_4px_14px_-6px_rgba(0,0,0,0.12)] transition-all"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleOpenHistoryItem(entry)}
+                          className="min-w-0 flex-1 text-left flex items-center gap-2.5 cursor-pointer"
+                        >
+                          <span
+                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full font-mono text-[11.5px] font-semibold tabular-nums ${scoreCls}`}
+                          >
+                            {score}
+                          </span>
+                          <span className="min-w-0">
+                            <span className="block truncate text-[12.5px] font-medium text-[#1d1d1f]">
+                              {entry.audit.document_title}
+                            </span>
+                            <span className="block text-[11px] text-[#86868b] tabular-nums">
+                              {entry.audit.page_count}p · {entry.audit.claims.length} claims ·{" "}
+                              {formatRelativeTime(entry.savedAt)}
+                            </span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setRecentHistory(removeAuditFromHistory(entry.audit.audit_id))
+                          }
+                          className="opacity-0 group-hover:opacity-100 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#86868b] hover:bg-black/[0.06] hover:text-[#1d1d1f] transition-all cursor-pointer"
+                          aria-label="Remove from history"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
           </div>
         ) : (
           /* Clean Split-Screen Audit View */
           <div className="space-y-5 animate-apple-fade-up">
             <ScoreHeader
               audit={audit}
+              activeTab={activeWorkspaceTab}
+              onTabChange={(tab) => {
+                setActiveWorkspaceTab(tab);
+                if (tab === "audit") {
+                  setSelectedCitation(null);
+                }
+              }}
+              askCount={askHistory.length}
               activeFilter={activeFilter}
               onFilterChange={handleFilterChange}
               onOpenRewrite={() => void handleOpenRewrite()}
             />
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-              {/* Left: Claims & Omissions List (45%) */}
+              {/* Left: Claims/Omissions List OR Ask & Verify Panel (45%) */}
               <div className="lg:col-span-5 space-y-6">
-                {activeFilter !== "OMISSIONS" && (
-                  <div className="space-y-2.5">
-                    {filteredClaims.length === 0 ? (
-                      <div className="apple-surface rounded-[20px] p-7 text-center text-[13px] text-[#6e6e73]">
-                        No matching claims.{" "}
-                        <button
-                          type="button"
-                          onClick={() => handleFilterChange("ALL")}
-                          className="font-medium text-[#0071e3] hover:underline cursor-pointer"
-                        >
-                          Show all
-                        </button>
+                {activeWorkspaceTab === "ask" ? (
+                  <AskDocumentPanel
+                    audit={audit}
+                    byok={byok}
+                    selectedCitationId={selectedCitation?.id ?? null}
+                    onSelectCitation={handleSelectCitation}
+                    history={askHistory}
+                    onAddAnswer={(item) => setAskHistory((prev) => [item, ...prev])}
+                  />
+                ) : (
+                  <>
+                    {activeFilter !== "OMISSIONS" && (
+                      <div className="space-y-2.5">
+                        {filteredClaims.length === 0 ? (
+                          <div className="apple-surface rounded-[20px] p-7 text-center text-[13px] text-[#6e6e73]">
+                            No matching claims.{" "}
+                            <button
+                              type="button"
+                              onClick={() => handleFilterChange("ALL")}
+                              className="font-medium text-[#0071e3] hover:underline cursor-pointer"
+                            >
+                              Show all
+                            </button>
+                          </div>
+                        ) : (
+                          filteredClaims.map((claim) => (
+                            <ClaimCard
+                              key={claim.id}
+                              claim={claim}
+                              isSelected={
+                                selectedCitation === null &&
+                                selectedOmissionId === null &&
+                                claim.id === selectedClaimId
+                              }
+                              onSelect={handleSelectClaim}
+                            />
+                          ))
+                        )}
                       </div>
-                    ) : (
-                      filteredClaims.map((claim) => (
-                        <ClaimCard
-                          key={claim.id}
-                          claim={claim}
-                          isSelected={
-                            selectedOmissionId === null && claim.id === selectedClaimId
-                          }
-                          onSelect={handleSelectClaim}
-                        />
-                      ))
                     )}
-                  </div>
-                )}
 
-                {visibleOmissions.length > 0 && (
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between px-1.5">
-                      <span className="text-[12px] font-semibold tracking-[-0.01em] text-[#7e22ce]">
-                        Omitted from summary ({visibleOmissions.length})
-                      </span>
-                    </div>
-                    {visibleOmissions.map((omission) => (
-                      <OmissionCard
-                        key={omission.id}
-                        omission={omission}
-                        isSelected={omission.id === selectedOmissionId}
-                        onSelect={handleSelectOmission}
-                      />
-                    ))}
-                  </div>
+                    {visibleOmissions.length > 0 && (
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between px-1.5">
+                          <span className="text-[12px] font-semibold tracking-[-0.01em] text-[#7e22ce]">
+                            Omitted from summary ({visibleOmissions.length})
+                          </span>
+                        </div>
+                        {visibleOmissions.map((omission) => (
+                          <OmissionCard
+                            key={omission.id}
+                            omission={omission}
+                            isSelected={
+                              selectedCitation === null && omission.id === selectedOmissionId
+                            }
+                            onSelect={handleSelectOmission}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
 
@@ -768,6 +1049,7 @@ export default function App() {
                   pageCount={audit.page_count}
                   selectedClaim={selectedClaim}
                   selectedOmission={selectedOmission}
+                  selectedCitation={selectedCitation}
                   currentPage={currentPage}
                   onPageChange={setCurrentPage}
                 />
@@ -802,6 +1084,12 @@ export default function App() {
                 <span>Install app</span>
               </button>
             )}
+            <a
+              href="/privacy"
+              className="text-[#6e6e73] hover:text-[#1d1d1f] transition-colors"
+            >
+              Privacy
+            </a>
             <button
               type="button"
               onClick={() => setLimitationsOpen(true)}
@@ -815,11 +1103,13 @@ export default function App() {
 
       <UploadPanel
         isOpen={uploadOpen}
+        initialSourceMode={uploadInitialTab}
         onClose={() => {
           setUploadOpen(false);
           setByokPromptExpand(false);
         }}
         onSubmit={(params) => executeAudit(params, true)}
+        onCompare={executeCompare}
         samples={samples}
         initialByok={byok}
         quota={health?.quota}
@@ -837,11 +1127,15 @@ export default function App() {
         isLoading={rewriteLoading}
         error={rewriteError}
         data={rewriteData}
+        originalSummary={audit?.summary_text ?? null}
+        originalScore={audit?.trust_score ?? 0}
         onClose={() => setRewriteOpen(false)}
         onRetry={() => {
           setRewriteData(null);
           void handleOpenRewrite();
         }}
+        onReaudit={handleReauditSummary}
+        onApplyReaudit={handleApplyReaudit}
       />
 
       {installGuideOpen && (

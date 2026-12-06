@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import re
 import threading
 import time
 import uuid
@@ -17,16 +18,23 @@ from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .config import settings
+from .doc_converters import (
+    build_sample_lease_v2_pdf,
+    docx_to_pdf_bytes,
+    fetch_url_as_pdf_bytes,
+    is_docx_filename,
+)
 from .llm_client import LLMClient, LLMClientError, LLMConfigurationError
 from .pdf_engine import (
     MAX_PHOTO_PAGES,
     PDFValidationError,
     RenderedPageResult,
+    export_annotated_pdf,
     extract_pdf,
     images_to_pdf_bytes,
     is_ocr_available,
@@ -38,9 +46,18 @@ from .retriever import DocumentRetriever
 from .samples import ensure_sample_pdfs, list_sample_metadata, load_sample_pack
 from .schemas import (
     TRUST_SCORE_FORMULA_NOTE,
+    AskCitation,
+    AskDocumentRequest,
+    AskDocumentResponse,
     AuditedClaim,
+    AuditLens,
     AuditResponse,
     CorrectedSummaryResponse,
+    DocumentCompareResponse,
+    DocumentDiffChange,
+    ExtractedDocument,
+    OmissionSeverity,
+    ReauditSummaryRequest,
     SamplePackMetadata,
     VerifiedOmission,
 )
@@ -50,6 +67,7 @@ from .verifier import (
     tally_claim_counts,
     verify_claim_proposal,
     verify_omission_proposals,
+    verify_quote_against_document,
 )
 
 
@@ -66,8 +84,10 @@ class CachedAuditEntry:
     claims_by_id: dict[str, AuditedClaim]
     omissions_by_id: dict[str, VerifiedOmission]
     created_at: float
+    document: Optional[ExtractedDocument] = None
     was_zero_cost_demo: bool = False
     cached_rewrite: Optional[CorrectedSummaryResponse] = None
+    ask_citations_by_id: dict[str, AskCitation] = field(default_factory=dict)
     rendered_pages: dict[tuple[int, Optional[str]], RenderedPageResult] = field(
         default_factory=dict
     )
@@ -97,6 +117,7 @@ class AuditCache:
         pdf_bytes: bytes,
         response: AuditResponse,
         was_zero_cost_demo: bool = False,
+        document: Optional[ExtractedDocument] = None,
     ) -> CachedAuditEntry:
         now = time.monotonic()
         entry = CachedAuditEntry(
@@ -106,6 +127,7 @@ class AuditCache:
             claims_by_id={c.id: c for c in response.claims},
             omissions_by_id={o.id: o for o in response.omissions},
             created_at=now,
+            document=document,
             was_zero_cost_demo=was_zero_cost_demo,
         )
         with self._lock:
@@ -136,8 +158,78 @@ class AuditCache:
             return len(self._store)
 
 
+@dataclass
+class CachedCompareEntry:
+    compare_id: str
+    v1_pdf_bytes: bytes
+    v2_pdf_bytes: bytes
+    response: DocumentCompareResponse
+    changes_by_id: dict[str, DocumentDiffChange]
+    created_at: float
+    rendered_pages: dict[tuple[str, int, Optional[str]], RenderedPageResult] = field(
+        default_factory=dict
+    )
+
+
+class CompareCache:
+    """Thread-safe bounded LRU cache with TTL expiration for side-by-side document diff sessions."""
+
+    def __init__(self, max_size: int = 10, ttl_seconds: int = 3600) -> None:
+        self.max_size = max(1, max_size)
+        self.ttl_seconds = max(1, ttl_seconds)
+        self._store: OrderedDict[str, CachedCompareEntry] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def _evict_expired_locked(self, now: float) -> None:
+        expired = [k for k, v in self._store.items() if (now - v.created_at) >= self.ttl_seconds]
+        for k in expired:
+            self._store.pop(k, None)
+
+    def put(
+        self,
+        compare_id: str,
+        v1_pdf_bytes: bytes,
+        v2_pdf_bytes: bytes,
+        response: DocumentCompareResponse,
+    ) -> CachedCompareEntry:
+        now = time.monotonic()
+        entry = CachedCompareEntry(
+            compare_id=compare_id,
+            v1_pdf_bytes=v1_pdf_bytes,
+            v2_pdf_bytes=v2_pdf_bytes,
+            response=response,
+            changes_by_id={c.id: c for c in response.changes},
+            created_at=now,
+        )
+        with self._lock:
+            self._evict_expired_locked(now)
+            self._store[compare_id] = entry
+            self._store.move_to_end(compare_id)
+            while len(self._store) > self.max_size:
+                self._store.popitem(last=False)
+        return entry
+
+    def get(self, compare_id: str) -> Optional[CachedCompareEntry]:
+        now = time.monotonic()
+        with self._lock:
+            self._evict_expired_locked(now)
+            entry = self._store.get(compare_id)
+            if entry is None:
+                return None
+            self._store.move_to_end(compare_id)
+            return entry
+
+    def clear(self) -> None:
+        with self._lock:
+            self._store.clear()
+
+
 audit_cache = AuditCache(
     max_size=settings.audit_cache_max_size,
+    ttl_seconds=settings.audit_cache_ttl_seconds,
+)
+compare_cache = CompareCache(
+    max_size=10,
     ttl_seconds=settings.audit_cache_ttl_seconds,
 )
 quota_tracker = DailyQuotaTracker()
@@ -244,6 +336,7 @@ def _should_use_zero_cost_demo(
     summary_text: Optional[str],
     auto_generate_summary: bool,
     has_byok: bool,
+    source_url: Optional[str] = None,
 ) -> bool:
     """Keep unmodified 1-click sample packs zero-cost so they don't burn server LLM quota."""
     return (
@@ -252,6 +345,7 @@ def _should_use_zero_cost_demo(
         and bool(settings.llm_api_key.strip())
         and not has_byok
         and file is None
+        and not (source_url or "").strip()
         and bool((sample_id or "").strip())
         and not auto_generate_summary
         and not (summary_text or "").strip()
@@ -339,8 +433,8 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="ClaimAudit API",
-    description="Verifiable anti-hallucination claim auditor for PDF reports and papers.",
-    version="0.4.0",
+    description="Verifiable anti-hallucination claim auditor for PDF, Word, photo, and web documents.",
+    version="0.5.0",
     lifespan=lifespan,
 )
 
@@ -351,11 +445,20 @@ app.add_middleware(
         "http://127.0.0.1:5173",
         "http://localhost:4173",
         "http://127.0.0.1:4173",
+        "https://claimaudit-builder.me",
+        "https://www.claimaudit-builder.me",
+        "https://claimaudit-builder.onrender.com",
     ],
+    allow_origin_regex=r"^chrome-extension://[a-z]{32}$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Highlight-Applied", "X-Highlight-Method", "X-Highlight-Rects"],
+    expose_headers=[
+        "X-Highlight-Applied",
+        "X-Highlight-Method",
+        "X-Highlight-Rects",
+        "Content-Disposition",
+    ],
 )
 
 
@@ -398,15 +501,72 @@ def _is_image_upload(upload: UploadFile) -> bool:
     return ctype.startswith("image/")
 
 
+def _is_docx_upload(upload: UploadFile) -> bool:
+    filename = (upload.filename or "").strip()
+    if filename:
+        return is_docx_filename(filename)
+    ctype = (upload.content_type or "").lower()
+    return "wordprocessingml.document" in ctype
+
+
+async def _single_upload_to_pdf(upload: UploadFile, label: str = "file") -> tuple[bytes, Optional[str], bool]:
+    """Convert one uploaded .pdf, .docx, or image file into (pdf_bytes, fallback_title, is_photo)."""
+    filename = (upload.filename or "").strip()
+    if _is_image_upload(upload):
+        raw_img = await _read_upload_with_limit(upload, settings.max_file_bytes)
+        if not raw_img:
+            raise HTTPException(status_code=400, detail=f"Uploaded {label} image is empty.")
+        try:
+            pdf_bytes = await asyncio.to_thread(images_to_pdf_bytes, [raw_img], 1)
+        except PDFValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        title = Path(filename).stem.replace("_", " ").strip() if filename else "Captured Document Photo"
+        return pdf_bytes, title, True
+
+    if _is_docx_upload(upload):
+        raw_docx = await _read_upload_with_limit(upload, settings.max_file_bytes)
+        if not raw_docx:
+            raise HTTPException(status_code=400, detail=f"Uploaded {label} .docx is empty.")
+        stem = Path(filename).stem.replace("_", " ").strip() if filename else "Word Document"
+        try:
+            pdf_bytes, doc_title = await asyncio.to_thread(docx_to_pdf_bytes, raw_docx, stem)
+        except PDFValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return pdf_bytes, doc_title, False
+
+    if filename and not filename.lower().endswith(".pdf"):
+        raise HTTPException(
+            status_code=400,
+            detail="Only PDF (.pdf), Word (.docx), and photo images (.jpg, .png, .webp) are supported.",
+        )
+    pdf_bytes = await _read_upload_with_limit(upload, settings.max_file_bytes)
+    if not pdf_bytes:
+        raise HTTPException(status_code=400, detail=f"Uploaded PDF {label} is empty.")
+    if not pdf_bytes.lstrip().startswith(b"%PDF-"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Uploaded {label} is not a valid PDF document.",
+        )
+    title = Path(filename).stem.replace("_", " ").strip() if filename else None
+    return pdf_bytes, title, False
+
+
+def _safe_filename_slug(text: str, fallback: str = "claimaudit-report") -> str:
+    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", (text or "").strip()).strip("-._").lower()
+    return (slug[:64] or fallback)
+
+
 async def _resolve_audit_inputs(
     file: Optional[UploadFile],
     files: Optional[list[UploadFile]],
     sample_id: Optional[str],
     summary_text: Optional[str],
     auto_generate_summary: bool,
+    source_url: Optional[str] = None,
 ) -> tuple[bytes, Optional[str], Optional[str], bool]:
     """Validate and resolve (pdf_bytes, fallback_title, summary_text, source_is_photo)."""
     sample_id_clean = (sample_id or "").strip() or None
+    source_url_clean = (source_url or "").strip() or None
     summary_clean = (summary_text or "").strip() or None
 
     uploads: list[UploadFile] = []
@@ -415,10 +575,10 @@ async def _resolve_audit_inputs(
     if files:
         uploads.extend(f for f in files if f is not None)
 
-    if not uploads and sample_id_clean is None:
+    if not uploads and sample_id_clean is None and source_url_clean is None:
         raise HTTPException(
             status_code=400,
-            detail="Either a PDF/photo upload or a 'sample_id' must be provided.",
+            detail="Provide a PDF/.docx/photo upload, a public 'source_url', or a 'sample_id'.",
         )
 
     fallback_title: Optional[str] = None
@@ -459,30 +619,22 @@ async def _resolve_audit_inputs(
         elif any(image_flags):
             raise HTTPException(
                 status_code=400,
-                detail="Please upload either a single PDF or photo image(s), not both together.",
+                detail="Please upload either a single PDF/.docx or photo image(s), not both together.",
             )
         else:
             if len(uploads) > 1:
                 raise HTTPException(
                     status_code=400,
-                    detail="Please upload one PDF file at a time (or multiple JPG/PNG/WebP photos).",
+                    detail="Please upload one PDF or .docx file at a time (or multiple JPG/PNG/WebP photos).",
                 )
-            single = uploads[0]
-            filename = (single.filename or "").strip()
-            if filename and not filename.lower().endswith(".pdf"):
-                raise HTTPException(
-                    status_code=400,
-                    detail="Only PDF (.pdf) and photo images (.jpg, .png, .webp) are supported.",
-                )
-            pdf_bytes = await _read_upload_with_limit(single, settings.max_file_bytes)
-            if not pdf_bytes:
-                raise HTTPException(status_code=400, detail="Uploaded PDF file is empty.")
-            if not pdf_bytes.lstrip().startswith(b"%PDF-"):
-                raise HTTPException(
-                    status_code=400,
-                    detail="Uploaded file is not a valid PDF document.",
-                )
-            fallback_title = Path(filename).stem.replace("_", " ").strip() if filename else None
+            pdf_bytes, fallback_title, source_is_photo = await _single_upload_to_pdf(uploads[0])
+    elif source_url_clean is not None:
+        try:
+            pdf_bytes, fallback_title = await fetch_url_as_pdf_bytes(
+                source_url_clean, max_pdf_bytes=settings.max_file_bytes
+            )
+        except PDFValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     else:
         assert sample_id_clean is not None
         try:
@@ -572,8 +724,10 @@ async def run_audit(
     file: Optional[UploadFile] = File(default=None),
     files: Optional[list[UploadFile]] = File(default=None),
     sample_id: Optional[str] = Form(default=None),
+    source_url: Optional[str] = Form(default=None),
     summary_text: Optional[str] = Form(default=None),
     auto_generate_summary: bool = Form(default=False),
+    lens: str = Form(default="general"),
     x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
     x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
     x_access_code: Optional[str] = Header(default=None, alias="X-Access-Code"),
@@ -584,6 +738,7 @@ async def run_audit(
     if is_new_cookie:
         _attach_visitor_cookie(http_response, visitor_id, request)
 
+    active_lens = AuditLens.coerce(lens).value
     has_byok = bool((x_llm_api_key or "").strip())
     is_owner = _is_owner_request(x_owner_code, x_access_code)
     has_files = bool(files)
@@ -593,6 +748,7 @@ async def run_audit(
         summary_text=summary_text,
         auto_generate_summary=auto_generate_summary,
         has_byok=has_byok,
+        source_url=source_url,
     )
     active_llm = (
         LLMClient(
@@ -612,6 +768,7 @@ async def run_audit(
         sample_id=sample_id,
         summary_text=summary_text,
         auto_generate_summary=auto_generate_summary,
+        source_url=source_url,
     )
 
     # PDF text/table extraction (validate BEFORE consuming any free-tier quota)
@@ -652,7 +809,7 @@ async def run_audit(
         )
         retriever = DocumentRetriever(document, full_doc_page_limit=5)
         active_summary = (
-            await active_llm.generate_summary(document)
+            await active_llm.generate_summary(document, lens=active_lens)
             if auto_generate_summary
             else (summary_clean or "")
         )
@@ -671,6 +828,7 @@ async def run_audit(
                 document=document,
                 retriever=retriever,
                 max_omissions=5,
+                lens=active_lens,
             ),
         )
     except LLMConfigurationError as exc:
@@ -691,6 +849,7 @@ async def run_audit(
         summary_text=active_summary,
         generated_summary=auto_generate_summary,
         model_used=active_llm.active_model_label,
+        lens=active_lens,
     )
 
     audit_cache.put(
@@ -698,6 +857,7 @@ async def run_audit(
         pdf_bytes=pdf_bytes,
         response=response,
         was_zero_cost_demo=zero_cost_demo,
+        document=document,
     )
     return response
 
@@ -708,8 +868,10 @@ async def run_audit_stream(
     file: Optional[UploadFile] = File(default=None),
     files: Optional[list[UploadFile]] = File(default=None),
     sample_id: Optional[str] = Form(default=None),
+    source_url: Optional[str] = Form(default=None),
     summary_text: Optional[str] = Form(default=None),
     auto_generate_summary: bool = Form(default=False),
+    lens: str = Form(default="general"),
     x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
     x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
     x_access_code: Optional[str] = Header(default=None, alias="X-Access-Code"),
@@ -717,6 +879,7 @@ async def run_audit_stream(
 ) -> StreamingResponse:
     """Real-time SSE streaming audit endpoint pushing stage progress and verified claims live."""
     visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
+    active_lens = AuditLens.coerce(lens).value
     has_byok = bool((x_llm_api_key or "").strip())
     is_owner = _is_owner_request(x_owner_code, x_access_code)
     has_files = bool(files)
@@ -726,6 +889,7 @@ async def run_audit_stream(
         summary_text=summary_text,
         auto_generate_summary=auto_generate_summary,
         has_byok=has_byok,
+        source_url=source_url,
     )
     active_llm = (
         LLMClient(
@@ -745,6 +909,7 @@ async def run_audit_stream(
         sample_id=sample_id,
         summary_text=summary_text,
         auto_generate_summary=auto_generate_summary,
+        source_url=source_url,
     )
 
     client_ip = extract_client_ip(request)
@@ -838,7 +1003,7 @@ async def run_audit_stream(
             audit_id = str(uuid.uuid4())
 
             active_summary = (
-                await active_llm.generate_summary(document)
+                await active_llm.generate_summary(document, lens=active_lens)
                 if auto_generate_summary
                 else (summary_clean or "")
             )
@@ -880,6 +1045,7 @@ async def run_audit_stream(
                     document=document,
                     retriever=retriever,
                     max_omissions=5,
+                    lens=active_lens,
                 )
             )
             claim_tasks = [asyncio.create_task(_verify_and_gate(c)) for c in decomposed_claims]
@@ -939,12 +1105,14 @@ async def run_audit_stream(
                 scanned_pdf_warning=document.is_scanned_warning,
                 ocr_used=document.ocr_used,
                 vision_ocr_used=document.vision_ocr_used,
+                lens=active_lens,
             )
             audit_cache.put(
                 audit_id=audit_id,
                 pdf_bytes=pdf_bytes,
                 response=response,
                 was_zero_cost_demo=zero_cost_demo,
+                document=document,
             )
 
             yield _format_sse("complete", response.model_dump(mode="json"))
@@ -1015,12 +1183,454 @@ async def rewrite_corrected_summary(
     return result
 
 
+@app.get("/api/audit/{audit_id}/export/pdf")
+async def export_audit_annotated_pdf(audit_id: str) -> Response:
+    """Export the original PDF with an Apple-style Trust Score cover page and native highlights/comments."""
+    entry = audit_cache.get(audit_id)
+    if entry is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Audit session not found or expired from in-memory cache. Please re-run the audit.",
+        )
+    try:
+        annotated_bytes = await asyncio.to_thread(
+            export_annotated_pdf, entry.pdf_bytes, entry.response
+        )
+    except PDFValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    slug = _safe_filename_slug(entry.response.document_title, "claimaudit-report")
+    return Response(
+        content=annotated_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{slug}-audited.pdf"',
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
+def _get_or_extract_document(entry: CachedAuditEntry) -> ExtractedDocument:
+    if entry.document is not None:
+        return entry.document
+    doc = extract_pdf(
+        pdf_bytes=entry.pdf_bytes,
+        fallback_title=entry.response.document_title,
+        max_file_bytes=settings.max_file_bytes,
+        max_pages=settings.max_pages,
+    )
+    entry.document = doc
+    return doc
+
+
+@app.post("/api/audit/{audit_id}/reaudit", response_model=AuditResponse)
+async def reaudit_cached_document(
+    audit_id: str,
+    payload: ReauditSummaryRequest,
+    x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
+    llm: LLMClient = Depends(get_llm_client),
+) -> AuditResponse:
+    """Re-verify an edited or corrected brief against the same cached source PDF (closed loop)."""
+    entry = audit_cache.get(audit_id)
+    if entry is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Audit session not found or expired from in-memory cache. Please re-run the audit.",
+        )
+
+    summary_clean = payload.summary_text.strip()
+    if len(summary_clean) < 10:
+        raise HTTPException(status_code=400, detail="Summary text is too short to re-audit.")
+
+    active_lens = AuditLens.coerce(payload.lens or entry.response.lens).value
+    has_byok = bool((x_llm_api_key or "").strip())
+    active_llm = (
+        LLMClient(
+            api_key=llm.api_key,
+            base_url=llm.base_url,
+            model=llm.model,
+            mock_llm=True,
+            max_concurrency=llm.max_concurrency,
+        )
+        if (entry.was_zero_cost_demo and not has_byok)
+        else llm
+    )
+
+    document = await asyncio.to_thread(_get_or_extract_document, entry)
+    retriever = DocumentRetriever(document, full_doc_page_limit=5)
+
+    try:
+        decomposed_claims = await active_llm.decompose_claims(
+            summary_clean,
+            max_claims=settings.max_claims,
+        )
+        proposals, omission_proposals = await asyncio.gather(
+            active_llm.verify_claims(
+                claims=decomposed_claims,
+                document=document,
+                retriever=retriever,
+            ),
+            active_llm.detect_omissions(
+                summary_text=summary_clean,
+                document=document,
+                retriever=retriever,
+                max_omissions=5,
+                lens=active_lens,
+            ),
+        )
+    except LLMConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except LLMClientError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    new_audit_id = str(uuid.uuid4())
+    response = build_audit_response(
+        audit_id=new_audit_id,
+        document=document,
+        proposals=proposals,
+        omission_proposals=omission_proposals,
+        summary_text=summary_clean,
+        generated_summary=False,
+        model_used=active_llm.active_model_label,
+        lens=active_lens,
+    )
+    audit_cache.put(
+        audit_id=new_audit_id,
+        pdf_bytes=entry.pdf_bytes,
+        response=response,
+        was_zero_cost_demo=entry.was_zero_cost_demo,
+        document=document,
+    )
+    return response
+
+
+@app.post("/api/audit/{audit_id}/ask", response_model=AskDocumentResponse)
+async def ask_cached_document(
+    audit_id: str,
+    payload: AskDocumentRequest,
+    x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
+    llm: LLMClient = Depends(get_llm_client),
+) -> AskDocumentResponse:
+    """Answer a document question with deterministically verified, highlightable PDF citations."""
+    entry = audit_cache.get(audit_id)
+    if entry is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Audit session not found or expired from in-memory cache. Please re-run the audit.",
+        )
+
+    question = payload.question.strip()
+    if len(question) < 2:
+        raise HTTPException(status_code=400, detail="Please enter a question.")
+
+    has_byok = bool((x_llm_api_key or "").strip())
+    active_llm = (
+        LLMClient(
+            api_key=llm.api_key,
+            base_url=llm.base_url,
+            model=llm.model,
+            mock_llm=True,
+            max_concurrency=llm.max_concurrency,
+        )
+        if (entry.was_zero_cost_demo and not has_byok)
+        else llm
+    )
+
+    document = await asyncio.to_thread(_get_or_extract_document, entry)
+    retriever = DocumentRetriever(document, full_doc_page_limit=5)
+
+    try:
+        answer_text, found_flag, raw_citations = await active_llm.answer_document_question(
+            question=question,
+            document=document,
+            retriever=retriever,
+        )
+    except LLMConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except LLMClientError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    verified_citations: list[AskCitation] = []
+    unverified_dropped = 0
+    seen_keys: set[tuple[int, str]] = set()
+
+    for raw in raw_citations:
+        quote = str(raw.get("evidence_quote") or "").strip()
+        raw_page = raw.get("page_number")
+        anchor = verify_quote_against_document(
+            quote=quote,
+            claimed_page=raw_page if isinstance(raw_page, int) else None,
+            document=document,
+        )
+        if not anchor.verified or anchor.matched_page is None or not anchor.matched_text:
+            unverified_dropped += 1
+            continue
+        dedupe_key = (anchor.matched_page, anchor.matched_text[:60].lower())
+        if dedupe_key in seen_keys:
+            continue
+        seen_keys.add(dedupe_key)
+
+        cid = f"q{len(entry.ask_citations_by_id) + 1}"
+        cite = AskCitation(
+            id=cid,
+            page_number=anchor.matched_page,
+            evidence_quote=anchor.matched_text,
+            match_confidence=round(anchor.match_confidence, 3),
+            reanchored_from_page=(anchor.original_page if anchor.reanchored else None),
+            highlight_image_url=f"/api/audit/{audit_id}/page/{anchor.matched_page}?citation_id={cid}",
+            source_snippet=anchor.source_snippet,
+        )
+        entry.ask_citations_by_id[cid] = cite
+        verified_citations.append(cite)
+
+    return AskDocumentResponse(
+        audit_id=audit_id,
+        question=question,
+        answer=answer_text,
+        found_in_document=found_flag and (bool(verified_citations) or not raw_citations),
+        citations=verified_citations,
+        unverified_dropped=unverified_dropped,
+        mode="deterministic" if active_llm.mock_llm else "live",
+    )
+
+
+@app.post("/api/compare", response_model=DocumentCompareResponse)
+async def compare_two_documents(
+    request: Request,
+    http_response: Response,
+    file_v1: Optional[UploadFile] = File(default=None),
+    file_v2: Optional[UploadFile] = File(default=None),
+    sample_compare: bool = Form(default=False),
+    x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
+    x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
+    x_access_code: Optional[str] = Header(default=None, alias="X-Access-Code"),
+    llm: LLMClient = Depends(get_llm_client),
+) -> DocumentCompareResponse:
+    """Compare two document versions (v1 vs v2) and deterministically verify quotes on both sides."""
+    visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
+    if is_new_cookie:
+        _attach_visitor_cookie(http_response, visitor_id, request)
+
+    has_byok = bool((x_llm_api_key or "").strip())
+    is_owner = _is_owner_request(x_owner_code, x_access_code)
+    use_sample_demo = bool(sample_compare and file_v1 is None and file_v2 is None)
+
+    if use_sample_demo:
+        sample_meta, v1_bytes = load_sample_pack("student_lease")
+        v1_title: Optional[str] = sample_meta.document_title
+        v1_is_photo = False
+        v2_bytes = await asyncio.to_thread(build_sample_lease_v2_pdf)
+        v2_title: Optional[str] = "Cedar Grove Student Residences — 2027 Renewal Lease (v2)"
+        v2_is_photo = False
+    else:
+        if file_v1 is None or file_v2 is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Upload both 'file_v1' (Original) and 'file_v2' (Revised), or set 'sample_compare=true'.",
+            )
+        v1_bytes, v1_title, v1_is_photo = await _single_upload_to_pdf(file_v1, label="v1")
+        v2_bytes, v2_title, v2_is_photo = await _single_upload_to_pdf(file_v2, label="v2")
+
+    try:
+        doc_v1 = await asyncio.to_thread(
+            extract_pdf, v1_bytes, v1_title, settings.max_file_bytes, settings.max_pages
+        )
+        doc_v2 = await asyncio.to_thread(
+            extract_pdf, v2_bytes, v2_title, settings.max_file_bytes, settings.max_pages
+        )
+    except PDFValidationError as exc:
+        msg = str(exc)
+        status_code = 413 if "maximum allowed size" in msg.lower() else 400
+        raise HTTPException(status_code=status_code, detail=msg) from exc
+
+    zero_cost_demo = (
+        use_sample_demo
+        and settings.demo_samples_use_mock
+        and not settings.mock_llm
+        and bool(settings.llm_api_key.strip())
+        and not has_byok
+    )
+    active_llm = (
+        LLMClient(
+            api_key=llm.api_key,
+            base_url=llm.base_url,
+            model=llm.model,
+            mock_llm=True,
+            max_concurrency=llm.max_concurrency,
+        )
+        if zero_cost_demo
+        else llm
+    )
+
+    client_ip = extract_client_ip(request)
+    charge_quota = (
+        (not active_llm.mock_llm)
+        and (not has_byok)
+        and (not is_owner)
+        and _quota_enabled()
+    )
+    if charge_quota:
+        allowed, reason, _ = quota_tracker.check_and_consume(
+            ip=client_ip,
+            visitor_id=visitor_id,
+            per_visitor_limit=settings.daily_live_limit_per_visitor,
+            global_limit=settings.daily_global_live_limit,
+        )
+        if not allowed:
+            raise HTTPException(status_code=429, detail=reason)
+
+    try:
+        if v1_is_photo:
+            doc_v1, _ = await active_llm.enhance_document_with_vision_ocr(doc_v1, v1_bytes, force_image_pages=True)
+        if v2_is_photo:
+            doc_v2, _ = await active_llm.enhance_document_with_vision_ocr(doc_v2, v2_bytes, force_image_pages=True)
+        summary_text, raw_changes = await active_llm.compare_documents(doc_v1, doc_v2)
+    except LLMConfigurationError as exc:
+        if charge_quota:
+            quota_tracker.refund(client_ip, visitor_id)
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except LLMClientError as exc:
+        if charge_quota:
+            quota_tracker.refund(client_ip, visitor_id)
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    compare_id = str(uuid.uuid4())
+    verified_changes: list[DocumentDiffChange] = []
+    for idx, item in enumerate(raw_changes, start=1):
+        cid = str(item.get("id") or f"d{idx}")
+        a1 = verify_quote_against_document(item.get("v1_quote"), item.get("v1_page"), doc_v1)
+        a2 = verify_quote_against_document(item.get("v2_quote"), item.get("v2_page"), doc_v2)
+
+        v1_page = a1.matched_page if a1.verified else item.get("v1_page")
+        v2_page = a2.matched_page if a2.verified else item.get("v2_page")
+        v1_quote = a1.matched_text if a1.verified else item.get("v1_quote")
+        v2_quote = a2.matched_text if a2.verified else item.get("v2_quote")
+
+        sev = item.get("severity")
+        if not isinstance(sev, OmissionSeverity):
+            sev = OmissionSeverity.coerce(str(sev) if sev else None)
+
+        verified_changes.append(
+            DocumentDiffChange(
+                id=cid,
+                title=str(item.get("title") or f"Change {idx}"),
+                change_type=str(item.get("change_type") or "modified"),
+                severity=sev,
+                v1_value=item.get("v1_value"),
+                v2_value=item.get("v2_value"),
+                v1_page=v1_page,
+                v2_page=v2_page,
+                v1_quote=v1_quote,
+                v2_quote=v2_quote,
+                v1_verified=a1.verified,
+                v2_verified=a2.verified,
+                v1_highlight_url=(
+                    f"/api/compare/{compare_id}/v1/page/{a1.matched_page}?change_id={cid}"
+                    if a1.verified and a1.matched_page
+                    else None
+                ),
+                v2_highlight_url=(
+                    f"/api/compare/{compare_id}/v2/page/{a2.matched_page}?change_id={cid}"
+                    if a2.verified and a2.matched_page
+                    else None
+                ),
+                impact=str(item.get("impact") or ""),
+            )
+        )
+
+    response = DocumentCompareResponse(
+        compare_id=compare_id,
+        v1_title=doc_v1.title,
+        v2_title=doc_v2.title,
+        v1_page_count=doc_v1.page_count,
+        v2_page_count=doc_v2.page_count,
+        summary=summary_text,
+        high_risk_count=sum(1 for c in verified_changes if c.severity == OmissionSeverity.HIGH),
+        numeric_change_count=sum(1 for c in verified_changes if c.change_type == "numeric_change"),
+        added_count=sum(1 for c in verified_changes if c.change_type == "added"),
+        removed_count=sum(1 for c in verified_changes if c.change_type == "removed"),
+        modified_count=sum(1 for c in verified_changes if c.change_type == "modified"),
+        changes=verified_changes,
+        model_used=active_llm.active_model_label,
+    )
+    compare_cache.put(compare_id, v1_bytes, v2_bytes, response)
+    return response
+
+
+@app.get("/api/compare/{compare_id}/{side}/page/{page_num}")
+async def get_compare_highlighted_page(
+    compare_id: str,
+    side: str,
+    page_num: int,
+    change_id: Optional[str] = Query(default=None),
+) -> Response:
+    """Render a highlighted 150 DPI page PNG for either v1 (Original) or v2 (Revised)."""
+    side_clean = side.strip().lower()
+    if side_clean not in {"v1", "v2"}:
+        raise HTTPException(status_code=400, detail="Side must be 'v1' or 'v2'.")
+    entry = compare_cache.get(compare_id)
+    if entry is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Comparison session not found or expired from cache. Please compare again.",
+        )
+
+    pdf_bytes = entry.v1_pdf_bytes if side_clean == "v1" else entry.v2_pdf_bytes
+    max_pages = entry.response.v1_page_count if side_clean == "v1" else entry.response.v2_page_count
+    if page_num < 1 or page_num > max_pages:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Page {page_num} is out of range (1..{max_pages}).",
+        )
+
+    cid = (change_id or "").strip() or None
+    quote: Optional[str] = None
+    color_tag: Optional[str] = None
+    if cid is not None:
+        change = entry.changes_by_id.get(cid)
+        if change is None:
+            raise HTTPException(status_code=404, detail=f"Change '{cid}' not found.")
+        if side_clean == "v1" and change.v1_verified and change.v1_quote and change.v1_page == page_num:
+            quote = change.v1_quote
+            color_tag = "DIFF_V1"
+        elif side_clean == "v2" and change.v2_verified and change.v2_quote and change.v2_page == page_num:
+            quote = change.v2_quote
+            color_tag = "DIFF_V2"
+
+    cache_key = (side_clean, page_num, cid if quote else None)
+    rendered = entry.rendered_pages.get(cache_key)
+    if rendered is None:
+        try:
+            rendered = render_highlighted_page(
+                pdf_bytes=pdf_bytes,
+                page_number=page_num,
+                quote=quote,
+                verdict=color_tag,
+                dpi=settings.render_dpi,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        entry.rendered_pages[cache_key] = rendered
+
+    return Response(
+        content=rendered.png_bytes,
+        media_type="image/png",
+        headers={
+            "X-Highlight-Applied": str(rendered.highlight_applied).lower(),
+            "X-Highlight-Method": rendered.highlight_method,
+            "X-Highlight-Rects": str(rendered.highlight_rect_count),
+            "Cache-Control": "private, max-age=600",
+        },
+    )
+
+
 @app.get("/api/audit/{audit_id}/page/{page_num}")
 async def get_highlighted_page(
     audit_id: str,
     page_num: int,
     claim_id: Optional[str] = Query(default=None),
     omission_id: Optional[str] = Query(default=None),
+    citation_id: Optional[str] = Query(default=None),
 ) -> Response:
     """Render a 1-indexed PDF page PNG with color-coded PyMuPDF highlight annotations."""
     entry = audit_cache.get(audit_id)
@@ -1038,11 +1648,23 @@ async def get_highlighted_page(
 
     claim_id_clean = (claim_id or "").strip() or None
     omission_id_clean = (omission_id or "").strip() or None
+    citation_id_clean = (citation_id or "").strip() or None
     quote_to_highlight: Optional[str] = None
     verdict_for_color: Optional[object] = None
     highlight_cache_tag: Optional[str] = None
 
-    if omission_id_clean is not None:
+    if citation_id_clean is not None:
+        cite = entry.ask_citations_by_id.get(citation_id_clean)
+        if cite is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Citation '{citation_id_clean}' was not found in audit '{audit_id}'.",
+            )
+        if cite.page_number == page_num:
+            quote_to_highlight = cite.evidence_quote
+            verdict_for_color = "ASK"
+            highlight_cache_tag = f"citation:{citation_id_clean}"
+    elif omission_id_clean is not None:
         omission = entry.omissions_by_id.get(omission_id_clean)
         if omission is None:
             raise HTTPException(
@@ -1094,6 +1716,120 @@ async def get_highlighted_page(
             "Cache-Control": "private, max-age=600",
         },
     )
+
+
+_PRIVACY_HTML = """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Privacy Policy — ClaimAudit</title>
+  <style>
+    :root { color-scheme: light; }
+    body {
+      margin: 0;
+      background: #f5f5f7;
+      color: #1d1d1f;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      line-height: 1.65;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap {
+      max-width: 720px;
+      margin: 0 auto;
+      padding: 48px 24px 72px;
+    }
+    .card {
+      background: #ffffff;
+      border-radius: 22px;
+      padding: 36px 32px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.04), 0 12px 32px rgba(0,0,0,0.04);
+      border: 1px solid rgba(0,0,0,0.06);
+    }
+    a { color: #0071e3; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .eyebrow {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #6e6e73;
+      margin: 0 0 8px;
+    }
+    h1 { font-size: 28px; letter-spacing: -0.02em; margin: 0 0 8px; }
+    .updated { font-size: 13px; color: #6e6e73; margin: 0 0 28px; }
+    h2 { font-size: 16px; margin: 26px 0 8px; letter-spacing: -0.01em; }
+    p, li { font-size: 14.5px; color: #3a3a3c; }
+    ul { padding-left: 20px; }
+    li { margin-bottom: 6px; }
+    .back { display: inline-block; margin-bottom: 18px; font-size: 14px; font-weight: 500; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <a class="back" href="/">← Back to ClaimAudit</a>
+    <div class="card">
+      <p class="eyebrow">ClaimAudit Web App &amp; Chrome Extension</p>
+      <h1>Privacy Policy</h1>
+      <p class="updated">Last updated: December 2026</p>
+
+      <p>
+        ClaimAudit is a stateless, zero-login document verification tool designed to minimize data collection.
+        This policy applies to both the ClaimAudit web application (<code>claimaudit-builder.me</code>) and the
+        ClaimAudit Chrome extension.
+      </p>
+
+      <h2>1. Zero Accounts &amp; Zero Database Storage</h2>
+      <ul>
+        <li>ClaimAudit does not require user registration, login, names, or email addresses.</li>
+        <li>Uploaded PDFs, Word (.docx) files, document photos, fetched webpage text, and submitted summaries are <strong>never</strong> written to a permanent database or disk archive.</li>
+        <li>Active audit and comparison sessions are held transiently in server RAM solely to render highlighted PDF pages, answer follow-up questions, and export annotated PDFs. Cached sessions automatically expire within 60 minutes (or sooner when evicted by the bounded LRU cache or on server restart).</li>
+      </ul>
+
+      <h2>2. Local Browser Storage</h2>
+      <ul>
+        <li>Your recent audit summary history (web app) and optional personal settings in the Chrome extension (such as an access code or optional BYOK API key) are stored strictly in your own browser (<code>localStorage</code> or <code>chrome.storage.local</code>). You can clear them at any time.</li>
+        <li>A random anonymous <code>HttpOnly</code> cookie (<code>claimaudit_vid</code>) is used exclusively alongside request IP to enforce fair daily free-tier audit quotas. It is not used for advertising or cross-site tracking.</li>
+      </ul>
+
+      <h2>3. Optional Bring-Your-Own-Key (BYOK) Headers</h2>
+      <p>
+        If you supply your own OpenAI-compatible API key, it is transmitted only in HTTPS request headers (<code>X-LLM-API-Key</code>) for that specific request and is never logged or persisted on ClaimAudit servers.
+      </p>
+
+      <h2>4. Third-Party AI Inference Processing</h2>
+      <p>
+        When running live AI audits, Ask &amp; Verify queries, rewrites, or document comparisons, extracted text snippets (and low-quality scanned page images when Vision OCR is needed) are sent over HTTPS to the configured LLM inference provider (or your chosen BYOK provider) solely to return structured verification results. Built-in sample demos run locally in deterministic mock mode without calling external AI APIs.
+      </p>
+
+      <h2>5. Chrome Extension Permissions</h2>
+      <ul>
+        <li><code>sidePanel</code>: Opens the ClaimAudit workspace alongside the page you are reading.</li>
+        <li><code>contextMenus</code>: Adds a right-click action (“Audit selected text with ClaimAudit”) for text you explicitly highlight.</li>
+        <li><code>activeTab</code>: Reads the current tab URL only when you explicitly click “Use current page URL” to audit that webpage or online PDF. ClaimAudit does not passively read browsing history or inject tracking scripts.</li>
+        <li><code>storage</code>: Saves optional extension preferences (access code, BYOK settings, lens choice) locally in Chrome.</li>
+      </ul>
+
+      <h2>6. No Sale of Data &amp; No Ads</h2>
+      <p>
+        ClaimAudit does not sell, rent, or transfer user data to data brokers, advertisers, or unrelated third parties.
+      </p>
+
+      <h2>7. Contact</h2>
+      <p>
+        Questions, feedback, or deletion/privacy inquiries? Contact <a href="mailto:charlesdataaws@gmail.com">charlesdataaws@gmail.com</a>.
+      </p>
+    </div>
+  </div>
+</body>
+</html>
+"""
+
+
+@app.get("/privacy", response_class=HTMLResponse, include_in_schema=False)
+async def privacy_policy_page() -> HTMLResponse:
+    """Serve the hosted Privacy Policy page required by the web app and Chrome Web Store."""
+    return HTMLResponse(content=_PRIVACY_HTML, headers={"Cache-Control": "public, max-age=3600"})
 
 
 # ---------------------------------------------------------------------------

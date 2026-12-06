@@ -1,0 +1,218 @@
+import { useMemo, useState } from "react";
+import {
+  AlertCircle,
+  ArrowUp,
+  CheckCircle2,
+  Loader2,
+  MessageSquareText,
+  ShieldAlert,
+} from "lucide-react";
+import { ApiError, askDocument } from "../api";
+import type { AskCitation, AskDocumentResponse, AuditResponse, ByokConfig } from "../types";
+
+interface AskDocumentPanelProps {
+  audit: AuditResponse;
+  byok?: ByokConfig | null;
+  selectedCitationId: string | null;
+  onSelectCitation: (citation: AskCitation) => void;
+  history: AskDocumentResponse[];
+  onAddAnswer: (item: AskDocumentResponse) => void;
+}
+
+function getSuggestedQuestions(audit: AuditResponse): string[] {
+  const titleL = audit.document_title.toLowerCase();
+  const lens = (audit.lens || "general").toLowerCase();
+  if (titleL.includes("lease") || titleL.includes("cedar grove") || lens === "legal") {
+    return [
+      "How much is the pet fee?",
+      "What is the early termination buyout?",
+      "When does the late fee start?",
+    ];
+  }
+  if (titleL.includes("earnings") || titleL.includes("meridian") || lens === "financial") {
+    return [
+      "How much long-term debt is listed?",
+      "What was GAAP vs. Non-GAAP gross margin?",
+      "What FX headwinds are mentioned?",
+    ];
+  }
+  if (titleL.includes("cardiopulse") || lens === "research") {
+    return [
+      "What is the Positive Predictive Value (PPV)?",
+      "How many patients were enrolled?",
+      "What are the study's generalizability limits?",
+    ];
+  }
+  return [
+    "Are there any penalties, fees, or deadlines?",
+    "What are the main risks or limitations?",
+    "Summarize the key numbers with page citations.",
+  ];
+}
+
+export function AskDocumentPanel({
+  audit,
+  byok = null,
+  selectedCitationId,
+  onSelectCitation,
+  history,
+  onAddAnswer,
+}: AskDocumentPanelProps) {
+  const [question, setQuestion] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const suggestions = useMemo(() => getSuggestedQuestions(audit), [audit]);
+
+  const submitQuestion = async (rawQ: string) => {
+    const cleaned = rawQ.trim();
+    if (cleaned.length < 2 || loading) return;
+    setLoading(true);
+    setError(null);
+    setQuestion("");
+    try {
+      const res = await askDocument(audit.audit_id, cleaned, byok);
+      onAddAnswer(res);
+      if (res.citations.length > 0) {
+        onSelectCitation(res.citations[0]);
+      }
+    } catch (err: unknown) {
+      setError(
+        err instanceof ApiError
+          ? err.detail
+          : "Could not answer that question right now."
+      );
+      setQuestion(cleaned);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      {/* Input Card */}
+      <div className="apple-surface rounded-[20px] p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="inline-flex items-center gap-2 text-[12.5px] font-semibold tracking-[-0.01em] text-[#1d1d1f]">
+            <MessageSquareText className="h-4 w-4 text-[#0071e3]" />
+            <span>Ask &amp; Verify</span>
+          </div>
+          <span className="text-[11px] text-[#86868b]">
+            Every quote checked in Python
+          </span>
+        </div>
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submitQuestion(question);
+          }}
+          className="flex items-center gap-2 rounded-full border border-black/[0.09] bg-[#f5f5f7]/70 pl-4 pr-1.5 py-1.5 focus-within:bg-white focus-within:border-[#0071e3] focus-within:ring-3 focus-within:ring-[#0071e3]/15 transition-all"
+        >
+          <input
+            type="text"
+            value={question}
+            disabled={loading}
+            onChange={(e) => setQuestion(e.target.value)}
+            placeholder="Ask a question about this document…"
+            className="min-w-0 flex-1 bg-transparent text-[13px] text-[#1d1d1f] placeholder:text-[#86868b] focus:outline-none"
+          />
+          <button
+            type="submit"
+            disabled={loading || question.trim().length < 2}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#0071e3] text-white hover:bg-[#0077ed] active:scale-95 transition-all cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+            aria-label="Send question"
+          >
+            {loading ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <ArrowUp className="h-3.5 w-3.5" strokeWidth={2.5} />
+            )}
+          </button>
+        </form>
+
+        {history.length === 0 && (
+          <div className="flex flex-wrap gap-1.5 pt-0.5">
+            {suggestions.map((s) => (
+              <button
+                key={s}
+                type="button"
+                disabled={loading}
+                onClick={() => void submitQuestion(s)}
+                className="rounded-full bg-[#f5f5f7] border border-black/[0.04] px-3 py-1 text-[11.5px] text-[#424245] hover:bg-black/[0.06] hover:text-[#1d1d1f] transition-colors cursor-pointer text-left"
+              >
+                {s}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {error && (
+          <div className="flex items-start gap-2 rounded-xl bg-[#ff3b30]/[0.07] border border-[#ff3b30]/15 px-3 py-2 text-[12px] text-[#b91c1c]">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+            <span>{error}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Verified Answer Cards */}
+      {history.map((item, idx) => (
+        <article
+          key={`${idx}-${item.question}`}
+          className="apple-surface rounded-[20px] p-4 space-y-3 animate-apple-fade-up"
+        >
+          <p className="text-[12px] font-semibold tracking-[-0.01em] text-[#6e6e73]">
+            {item.question}
+          </p>
+          <p className="text-[13.5px] leading-[1.6] text-[#1d1d1f]">
+            {item.answer}
+          </p>
+
+          {item.citations.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              {item.citations.map((cite) => {
+                const isSelected = selectedCitationId === cite.id;
+                return (
+                  <button
+                    key={cite.id}
+                    type="button"
+                    onClick={() => onSelectCitation(cite)}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium transition-all cursor-pointer active:scale-[0.97] ${
+                      isSelected
+                        ? "bg-[#0071e3] text-white shadow-xs"
+                        : "bg-[#0071e3]/10 text-[#0071e3] hover:bg-[#0071e3]/18"
+                    }`}
+                  >
+                    <CheckCircle2 className="h-3 w-3" />
+                    <span className="tabular-nums">Page {cite.page_number}</span>
+                    {cite.reanchored_from_page && (
+                      <span className="opacity-75 text-[10.5px]">
+                        (from p.{cite.reanchored_from_page})
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="inline-flex items-center gap-1.5 text-[11.5px] text-[#86868b]">
+              <ShieldAlert className="h-3.5 w-3.5" />
+              <span>
+                {item.found_in_document
+                  ? "No verbatim page quote matched this answer."
+                  : "Not stated in this document."}
+              </span>
+            </div>
+          )}
+
+          {item.unverified_dropped > 0 && (
+            <p className="text-[11px] text-[#92400e] bg-[#ff9500]/10 rounded-xl px-2.5 py-1.5">
+              Filtered out {item.unverified_dropped} unverified AI citation
+              {item.unverified_dropped === 1 ? "" : "s"} that didn&apos;t match exact PDF text.
+            </p>
+          )}
+        </article>
+      ))}
+    </div>
+  );
+}

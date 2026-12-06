@@ -1,3 +1,5 @@
+export type AuditLens = "general" | "legal" | "financial" | "research";
+
 export type Verdict =
   | "SUPPORTED"
   | "PARTIAL"
@@ -95,6 +97,63 @@ export interface AuditResponse {
   scanned_pdf_warning: boolean;
   ocr_used?: boolean;
   vision_ocr_used?: boolean;
+  lens?: AuditLens | string;
+}
+
+export interface AskCitation {
+  id: string;
+  page_number: number;
+  evidence_quote: string;
+  match_confidence: number;
+  reanchored_from_page: number | null;
+  highlight_image_url: string;
+  source_snippet: string | null;
+}
+
+export interface AskDocumentResponse {
+  audit_id: string;
+  question: string;
+  answer: string;
+  found_in_document: boolean;
+  citations: AskCitation[];
+  unverified_dropped: number;
+  mode: string;
+}
+
+export type DiffChangeType = "numeric_change" | "modified" | "added" | "removed";
+
+export interface DocumentDiffChange {
+  id: string;
+  title: string;
+  change_type: DiffChangeType;
+  severity: OmissionSeverity;
+  v1_value: string | null;
+  v2_value: string | null;
+  v1_page: number | null;
+  v2_page: number | null;
+  v1_quote: string | null;
+  v2_quote: string | null;
+  v1_verified: boolean;
+  v2_verified: boolean;
+  v1_highlight_url: string | null;
+  v2_highlight_url: string | null;
+  impact: string;
+}
+
+export interface DocumentCompareResponse {
+  compare_id: string;
+  v1_title: string;
+  v2_title: string;
+  v1_page_count: number;
+  v2_page_count: number;
+  summary: string;
+  high_risk_count: number;
+  numeric_change_count: number;
+  added_count: number;
+  removed_count: number;
+  modified_count: number;
+  changes: DocumentDiffChange[];
+  model_used: string | null;
 }
 
 export interface CorrectedSummaryResponse {
@@ -156,7 +215,16 @@ export interface RunAuditParams {
   file?: File | null;
   files?: File[] | null;
   sampleId?: string | null;
+  sourceUrl?: string | null;
   summaryText?: string;
   autoGenerateSummary?: boolean;
+  lens?: AuditLens;
+  byok?: ByokConfig | null;
+}
+
+export interface RunCompareParams {
+  fileV1?: File | null;
+  fileV2?: File | null;
+  sampleCompare?: boolean;
   byok?: ByokConfig | null;
 }

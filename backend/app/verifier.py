@@ -911,6 +911,7 @@ def build_audit_response(
     generated_summary: bool = False,
     model_used: Optional[str] = None,
     threshold: Optional[float] = None,
+    lens: str = "general",
 ) -> AuditResponse:
     """Verify all proposed claims and omissions deterministically and build AuditResponse."""
     audited_claims = [
@@ -950,4 +951,5 @@ def build_audit_response(
         scanned_pdf_warning=document.is_scanned_warning,
         ocr_used=document.ocr_used,
         vision_ocr_used=document.vision_ocr_used,
+        lens=lens,
     )

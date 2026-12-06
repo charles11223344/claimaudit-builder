@@ -1,10 +1,14 @@
 import type {
+  AskDocumentResponse,
   AuditedClaim,
+  AuditLens,
   AuditResponse,
   ByokConfig,
   CorrectedSummaryResponse,
+  DocumentCompareResponse,
   HealthResponse,
   RunAuditParams,
+  RunCompareParams,
   SamplePackMetadata,
   VerifiedOmission,
 } from "./types";
@@ -90,8 +94,14 @@ function buildAuditFormData(params: RunAuditParams): FormData {
     form.append("file", params.file);
   }
   if (params.sampleId) form.append("sample_id", params.sampleId);
+  if (params.sourceUrl && params.sourceUrl.trim()) {
+    form.append("source_url", params.sourceUrl.trim());
+  }
   if (params.summaryText && params.summaryText.trim()) {
     form.append("summary_text", params.summaryText.trim());
+  }
+  if (params.lens && params.lens !== "general") {
+    form.append("lens", params.lens);
   }
   form.append(
     "auto_generate_summary",
@@ -259,6 +269,114 @@ export async function requestCorrectedSummary(
   return (await res.json()) as CorrectedSummaryResponse;
 }
 
+export async function downloadAnnotatedPdf(
+  auditId: string,
+  documentTitle: string
+): Promise<void> {
+  const res = await fetch(
+    `${API_BASE}/api/audit/${encodeURIComponent(auditId)}/export/pdf`
+  );
+  if (!res.ok) throw await parseErrorResponse(res);
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const slug =
+    documentTitle
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 60) || "claimaudit-report";
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${slug}-audited.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function reauditSummary(
+  auditId: string,
+  summaryText: string,
+  lens?: AuditLens | string | null,
+  byok?: ByokConfig | null
+): Promise<AuditResponse> {
+  const res = await fetch(
+    `${API_BASE}/api/audit/${encodeURIComponent(auditId)}/reaudit`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...buildRequestHeaders(byok),
+      },
+      body: JSON.stringify({
+        summary_text: summaryText,
+        lens: lens || undefined,
+      }),
+    }
+  );
+  if (!res.ok) throw await parseErrorResponse(res);
+  return (await res.json()) as AuditResponse;
+}
+
+export async function askDocument(
+  auditId: string,
+  question: string,
+  byok?: ByokConfig | null
+): Promise<AskDocumentResponse> {
+  const res = await fetch(
+    `${API_BASE}/api/audit/${encodeURIComponent(auditId)}/ask`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...buildRequestHeaders(byok),
+      },
+      body: JSON.stringify({ question }),
+    }
+  );
+  if (!res.ok) throw await parseErrorResponse(res);
+  return (await res.json()) as AskDocumentResponse;
+}
+
+export async function runDocumentCompare(
+  params: RunCompareParams
+): Promise<DocumentCompareResponse> {
+  const form = new FormData();
+  if (params.sampleCompare) {
+    form.append("sample_compare", "true");
+  } else {
+    if (params.fileV1) form.append("file_v1", params.fileV1);
+    if (params.fileV2) form.append("file_v2", params.fileV2);
+  }
+  const res = await fetch(`${API_BASE}/api/compare`, {
+    method: "POST",
+    headers: buildRequestHeaders(params.byok),
+    body: form,
+  });
+  if (!res.ok) throw await parseErrorResponse(res);
+  return (await res.json()) as DocumentCompareResponse;
+}
+
+export async function fetchComparePageImage(
+  compareId: string,
+  side: "v1" | "v2",
+  pageNum: number,
+  changeId?: string | null,
+  signal?: AbortSignal
+): Promise<PageImagePayload> {
+  const query = changeId ? `?change_id=${encodeURIComponent(changeId)}` : "";
+  const url = `${API_BASE}/api/compare/${encodeURIComponent(compareId)}/${side}/page/${pageNum}${query}`;
+  const res = await fetch(url, { signal });
+  if (!res.ok) throw await parseErrorResponse(res);
+  const blob = await res.blob();
+  return {
+    objectUrl: URL.createObjectURL(blob),
+    highlightApplied: res.headers.get("X-Highlight-Applied") === "true",
+    highlightMethod: res.headers.get("X-Highlight-Method") ?? "none",
+    highlightRects: Number(res.headers.get("X-Highlight-Rects") ?? "0") || 0,
+  };
+}
+
 export interface PageImagePayload {
   objectUrl: string;
   highlightApplied: boolean;
@@ -267,7 +385,7 @@ export interface PageImagePayload {
 }
 
 export interface PageHighlightTarget {
-  kind: "claim" | "omission";
+  kind: "claim" | "omission" | "citation";
   id: string;
 }
 
@@ -280,7 +398,9 @@ export async function fetchPageImage(
   const query = target
     ? target.kind === "omission"
       ? `?omission_id=${encodeURIComponent(target.id)}`
-      : `?claim_id=${encodeURIComponent(target.id)}`
+      : target.kind === "citation"
+        ? `?citation_id=${encodeURIComponent(target.id)}`
+        : `?claim_id=${encodeURIComponent(target.id)}`
     : "";
   const url = `${API_BASE}/api/audit/${encodeURIComponent(auditId)}/page/${pageNum}${query}`;
   const res = await fetch(url, { signal });
