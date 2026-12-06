@@ -86,7 +86,7 @@ Audit highlighted summaries directly alongside ChatGPT, Claude, online PDFs, or 
 2. Click **Load unpacked** and choose [`chrome-extension/`](chrome-extension/).
 3. Pin **ClaimAudit** to the toolbar, or select any text on a webpage -> right-click -> **Audit selected text with ClaimAudit**.
 
-A Chrome Web Store–ready package is prebuilt at [`docs/claimaudit-chrome-extension.zip`](docs/claimaudit-chrome-extension.zip), with listing copy and permission justifications in [`chrome-extension/STORE_LISTING.md`](chrome-extension/STORE_LISTING.md). The extension connects to `https://claimaudit-builder.me` and fails over automatically to `https://claimaudit-builder.onrender.com` if the primary domain is unreachable.
+A Chrome Web Store–ready package is prebuilt at [`docs/claimaudit-chrome-extension.zip`](docs/claimaudit-chrome-extension.zip), with listing copy and permission justifications in [`chrome-extension/STORE_LISTING.md`](chrome-extension/STORE_LISTING.md) and a 1280×800 store screenshot at [`docs/chrome-store-screenshot-1280x800.png`](docs/chrome-store-screenshot-1280x800.png). The extension connects to `https://claimaudit-builder.me` and fails over automatically to `https://claimaudit-builder.onrender.com` if the primary domain is unreachable.
 
 ---
 
@@ -199,7 +199,7 @@ claimaudit-builder/
 │       └── components/      # UploadPanel, ScoreHeader, ClaimCard, OmissionCard, EvidenceViewer,
 │                            # CorrectedSummaryModal, AskDocumentPanel, CompareView
 ├── chrome-extension/        # Manifest V3 Side Panel extension + STORE_LISTING.md
-├── docs/                    # Screenshots & packaged claimaudit-chrome-extension.zip
+├── docs/                    # Screenshots, 3:2 Devpost cover, Web Store screenshot & extension .zip
 ├── Dockerfile               # Multi-stage build (Node 20 -> Python 3.12 + eng/chi_sim Tesseract)
 ├── docker-compose.yml       # 1-command local Docker startup
 ├── .env.example             # Secret-free configuration template
