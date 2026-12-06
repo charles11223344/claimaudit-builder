@@ -1,0 +1,27 @@
+name: Health Check Ping
+
+on:
+  schedule:
+    # Offset by 3 minutes from :00 to reduce GitHub Actions peak-hour scheduling jitter
+    - cron: "3,13,23,33,43,53 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: health-check-ping
+  cancel-in-progress: true
+
+jobs:
+  ping:
+    name: Ping /api/health
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check service health
+        run: |
+          status=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 60 --retry 1 --retry-delay 5 "https://claimaudit-builder.onrender.com/api/health" || echo "000")
+          echo "Health endpoint returned HTTP ${status}"
+          if [ "${status}" != "200" ]; then
+            echo "::warning::Service returned HTTP ${status} (may be restarting or waking up)."
+          fi
