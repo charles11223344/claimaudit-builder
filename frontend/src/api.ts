@@ -6,6 +6,8 @@ import type {
   ByokConfig,
   CorrectedSummaryResponse,
   DocumentCompareResponse,
+  FeedbackResponse,
+  FeedbackSubmission,
   HealthResponse,
   RunAuditParams,
   RunCompareParams,
@@ -336,6 +338,29 @@ export async function askDocument(
   );
   if (!res.ok) throw await parseErrorResponse(res);
   return (await res.json()) as AskDocumentResponse;
+}
+
+export async function submitAuditFeedback(
+  auditId: string,
+  feedback: FeedbackSubmission
+): Promise<FeedbackResponse> {
+  const res = await fetch(
+    `${API_BASE}/api/audit/${encodeURIComponent(auditId)}/feedback`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        item_id: feedback.itemId,
+        item_type: feedback.itemType,
+        vote: feedback.vote,
+        reason: feedback.reason,
+        expected_verdict: feedback.expectedVerdict,
+        client: "web",
+      }),
+    }
+  );
+  if (!res.ok) throw await parseErrorResponse(res);
+  return (await res.json()) as FeedbackResponse;
 }
 
 export async function runDocumentCompare(

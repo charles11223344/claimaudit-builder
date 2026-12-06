@@ -59,4 +59,5 @@ Key Features:
 
 ### Data Usage Disclosures
 - Check **Website content** (only when user explicitly sends selected text, a file, or clicks "Use tab" to audit a webpage).
+- Optional anonymous feedback labels: if a user clicks 👍/👎 on a finding, only a strictly text-free enum label and verifier score (vote, preset reason code, verdict, confidence bucket, coarse file type, lens) is sent — no document text, quotes, filenames, URLs, free-form comments, or IPs are stored. (In the Chrome Web Store console, disclose under **User activity** only if prompted for optional in-extension thumbs-up/down clicks, noting they are anonymous and text-free.)
 - Check **User-provided data** is NOT used for advertising, creditworthiness, or sold to third parties (certify all three compliance checkboxes).

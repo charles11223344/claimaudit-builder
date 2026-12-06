@@ -1,22 +1,38 @@
 import { Check } from "lucide-react";
-import type { VerifiedOmission } from "../types";
+import type {
+  FeedbackRecordState,
+  FeedbackSubmission,
+  VerifiedOmission,
+} from "../types";
+import { FeedbackBar } from "./FeedbackBar";
 
 interface OmissionCardProps {
   omission: VerifiedOmission;
   isSelected: boolean;
   onSelect: (omission: VerifiedOmission) => void;
+  feedback?: FeedbackRecordState;
+  onFeedback?: (submission: FeedbackSubmission) => Promise<void>;
 }
 
 export function OmissionCard({
   omission,
   isSelected,
   onSelect,
+  feedback,
+  onFeedback,
 }: OmissionCardProps) {
   return (
-    <button
-      type="button"
+    <div
+      role="button"
+      tabIndex={0}
       onClick={() => onSelect(omission)}
-      className={`relative w-full text-left rounded-[18px] border transition-all duration-200 cursor-pointer active:scale-[0.992] ${
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          onSelect(omission);
+        }
+      }}
+      className={`group relative w-full text-left rounded-[18px] border transition-all duration-200 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#af52de]/40 ${
         isSelected
           ? "bg-white border-[#af52de]/45 ring-2 ring-[#af52de]/16 shadow-[0_8px_24px_-12px_rgba(175,82,222,0.24)]"
           : "bg-white border-black/[0.055] shadow-[0_1px_2px_rgba(0,0,0,0.025)] hover:border-[#af52de]/35 hover:shadow-[0_6px_18px_-12px_rgba(175,82,222,0.16)]"
@@ -76,7 +92,16 @@ export function OmissionCard({
         <p className="text-[12.5px] leading-[1.5] text-[#6e6e73]">
           {omission.why_it_matters}
         </p>
+
+        {onFeedback && (
+          <FeedbackBar
+            itemId={omission.id}
+            itemType="omission"
+            value={feedback}
+            onSubmit={onFeedback}
+          />
+        )}
       </div>
-    </button>
+    </div>
   );
 }

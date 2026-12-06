@@ -29,6 +29,7 @@ from .doc_converters import (
     fetch_url_as_pdf_bytes,
     is_docx_filename,
 )
+from .feedback import FeedbackStore, build_feedback_record, summarize_feedback
 from .llm_client import LLMClient, LLMClientError, LLMConfigurationError
 from .pdf_engine import (
     MAX_PHOTO_PAGES,
@@ -56,6 +57,9 @@ from .schemas import (
     DocumentCompareResponse,
     DocumentDiffChange,
     ExtractedDocument,
+    FeedbackItemType,
+    FeedbackRequest,
+    FeedbackResponse,
     OmissionSeverity,
     ReauditSummaryRequest,
     SamplePackMetadata,
@@ -86,6 +90,9 @@ class CachedAuditEntry:
     created_at: float
     document: Optional[ExtractedDocument] = None
     was_zero_cost_demo: bool = False
+    source_kind: str = "unknown"
+    sample_id: Optional[str] = None
+    is_reaudit: bool = False
     cached_rewrite: Optional[CorrectedSummaryResponse] = None
     ask_citations_by_id: dict[str, AskCitation] = field(default_factory=dict)
     rendered_pages: dict[tuple[int, Optional[str]], RenderedPageResult] = field(
@@ -118,6 +125,9 @@ class AuditCache:
         response: AuditResponse,
         was_zero_cost_demo: bool = False,
         document: Optional[ExtractedDocument] = None,
+        source_kind: str = "unknown",
+        sample_id: Optional[str] = None,
+        is_reaudit: bool = False,
     ) -> CachedAuditEntry:
         now = time.monotonic()
         entry = CachedAuditEntry(
@@ -129,6 +139,9 @@ class AuditCache:
             created_at=now,
             document=document,
             was_zero_cost_demo=was_zero_cost_demo,
+            source_kind=source_kind,
+            sample_id=sample_id,
+            is_reaudit=is_reaudit,
         )
         with self._lock:
             self._evict_expired_locked(now)
@@ -233,6 +246,13 @@ compare_cache = CompareCache(
     ttl_seconds=settings.audit_cache_ttl_seconds,
 )
 quota_tracker = DailyQuotaTracker()
+feedback_store = FeedbackStore(
+    log_path=Path(settings.feedback_log_path).expanduser()
+    if settings.feedback_log_path.strip()
+    else None,
+    emit_stdout=settings.feedback_emit_stdout,
+    webhook_url=settings.feedback_webhook_url,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -556,6 +576,32 @@ def _safe_filename_slug(text: str, fallback: str = "claimaudit-report") -> str:
     return (slug[:64] or fallback)
 
 
+def _infer_source_kind(
+    *,
+    file: Optional[UploadFile],
+    files: Optional[list[UploadFile]],
+    source_url: Optional[str],
+    sample_id: Optional[str],
+    source_is_photo: bool,
+) -> tuple[str, Optional[str]]:
+    """Return coarse input type and (if built-in sample) sample_id without recording filenames/URLs."""
+    if source_is_photo:
+        return "photo", None
+    uploads: list[UploadFile] = []
+    if file is not None:
+        uploads.append(file)
+    if files:
+        uploads.extend(f for f in files if f is not None)
+    if uploads:
+        return ("docx" if _is_docx_upload(uploads[0]) else "pdf"), None
+    if (source_url or "").strip():
+        return "url", None
+    cleaned_sample = (sample_id or "").strip() or None
+    if cleaned_sample:
+        return "sample", cleaned_sample
+    return "unknown", None
+
+
 async def _resolve_audit_inputs(
     file: Optional[UploadFile],
     files: Optional[list[UploadFile]],
@@ -852,12 +898,21 @@ async def run_audit(
         lens=active_lens,
     )
 
+    source_kind, resolved_sample_id = _infer_source_kind(
+        file=file,
+        files=files,
+        source_url=source_url,
+        sample_id=sample_id,
+        source_is_photo=source_is_photo,
+    )
     audit_cache.put(
         audit_id=audit_id,
         pdf_bytes=pdf_bytes,
         response=response,
         was_zero_cost_demo=zero_cost_demo,
         document=document,
+        source_kind=source_kind,
+        sample_id=resolved_sample_id,
     )
     return response
 
@@ -1107,12 +1162,21 @@ async def run_audit_stream(
                 vision_ocr_used=document.vision_ocr_used,
                 lens=active_lens,
             )
+            stream_source_kind, stream_sample_id = _infer_source_kind(
+                file=file,
+                files=files,
+                source_url=source_url,
+                sample_id=sample_id,
+                source_is_photo=source_is_photo,
+            )
             audit_cache.put(
                 audit_id=audit_id,
                 pdf_bytes=pdf_bytes,
                 response=response,
                 was_zero_cost_demo=zero_cost_demo,
                 document=document,
+                source_kind=stream_source_kind,
+                sample_id=stream_sample_id,
             )
 
             yield _format_sse("complete", response.model_dump(mode="json"))
@@ -1300,6 +1364,9 @@ async def reaudit_cached_document(
         response=response,
         was_zero_cost_demo=entry.was_zero_cost_demo,
         document=document,
+        source_kind=entry.source_kind,
+        sample_id=entry.sample_id,
+        is_reaudit=True,
     )
     return response
 
@@ -1718,6 +1785,97 @@ async def get_highlighted_page(
     )
 
 
+@app.post("/api/audit/{audit_id}/feedback", response_model=FeedbackResponse)
+async def submit_audit_feedback(
+    audit_id: str,
+    payload: FeedbackRequest,
+    request: Request,
+    http_response: Response,
+) -> FeedbackResponse:
+    """Record an anonymous, text-free 👍/👎 label for an audited claim or omission.
+
+    No document content, summary text, quotes, filenames, URLs, IP addresses, or free-form
+    comments are stored — only fixed enum labels and deterministic verifier signals.
+    """
+    entry = audit_cache.get(audit_id)
+    if entry is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Audit session not found or expired (sessions stay in memory for up to 60 minutes).",
+        )
+
+    claim: Optional[AuditedClaim] = None
+    omission: Optional[VerifiedOmission] = None
+    if payload.item_type == FeedbackItemType.CLAIM:
+        claim = entry.claims_by_id.get(payload.item_id)
+        if claim is None:
+            raise HTTPException(status_code=404, detail="Claim ID not found in this audit.")
+    else:
+        omission = entry.omissions_by_id.get(payload.item_id)
+        if omission is None:
+            raise HTTPException(status_code=404, detail="Omission ID not found in this audit.")
+
+    visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
+    if is_new_cookie:
+        _attach_visitor_cookie(http_response, visitor_id, request)
+    visitor_key = f"{extract_client_ip(request)}:{visitor_id}"
+
+    record = build_feedback_record(
+        payload=payload,
+        audit=entry.response,
+        audit_ref=feedback_store.audit_ref(audit_id),
+        claim=claim,
+        omission=omission,
+        source_kind=entry.source_kind,
+        sample_id=entry.sample_id,
+        is_reaudit=entry.is_reaudit,
+        demo_mode=entry.was_zero_cost_demo or settings.mock_llm,
+    )
+    signature = (record["vote"], record["reason"], record["expected_verdict"])
+
+    if feedback_store.is_duplicate(
+        visitor_key, audit_id, payload.item_type.value, payload.item_id, signature
+    ):
+        return FeedbackResponse(accepted=True, duplicate=True, event_id=None)
+
+    if not feedback_store.check_rate_limit(visitor_key):
+        raise HTTPException(
+            status_code=429,
+            detail="Daily anonymous feedback limit reached. Thank you for helping test ClaimAudit!",
+        )
+
+    feedback_store.record(record, visitor_key=visitor_key, audit_id=audit_id, signature=signature)
+    return FeedbackResponse(accepted=True, duplicate=False, event_id=record["event_id"])
+
+
+@app.get("/api/feedback/summary")
+async def get_feedback_summary(
+    x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
+    x_access_code: Optional[str] = Header(default=None, alias="X-Access-Code"),
+) -> dict:
+    """Return aggregated anonymous feedback metrics (requires configured owner/access code)."""
+    if not _is_owner_request(x_owner_code, x_access_code):
+        raise HTTPException(status_code=403, detail="Valid access code required.")
+    return summarize_feedback(feedback_store.load_persisted())
+
+
+@app.get("/api/feedback/export")
+async def export_feedback_jsonl(
+    x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
+    x_access_code: Optional[str] = Header(default=None, alias="X-Access-Code"),
+) -> Response:
+    """Download recorded anonymous, text-free feedback records as JSONL (requires access code)."""
+    if not _is_owner_request(x_owner_code, x_access_code):
+        raise HTTPException(status_code=403, detail="Valid access code required.")
+    rows = feedback_store.load_persisted()
+    body = "".join(json.dumps(r, separators=(",", ":"), ensure_ascii=True) + "\n" for r in rows)
+    return Response(
+        content=body,
+        media_type="application/x-ndjson",
+        headers={"Content-Disposition": 'attachment; filename="claimaudit-feedback.jsonl"'},
+    )
+
+
 _PRIVACY_HTML = """<!doctype html>
 <html lang="en">
 <head>
@@ -1802,7 +1960,14 @@ _PRIVACY_HTML = """<!doctype html>
         When running live AI audits, Ask &amp; Verify queries, rewrites, or document comparisons, extracted text snippets (and low-quality scanned page images when Vision OCR is needed) are sent over HTTPS to the configured LLM inference provider (or your chosen BYOK provider) solely to return structured verification results. Built-in sample demos run locally in deterministic mock mode without calling external AI APIs.
       </p>
 
-      <h2>5. Chrome Extension Permissions</h2>
+      <h2>5. Optional Anonymous Feedback Labels (👍 / 👎)</h2>
+      <ul>
+        <li>When you voluntarily click a thumbs-up or thumbs-down button on a claim or omission card, ClaimAudit records only a strictly text-free feedback label to help calibrate and improve verification accuracy.</li>
+        <li>Recorded fields are limited to fixed category codes and numeric verifier signals: vote (<code>up</code>/<code>down</code>), optional preset reason code (e.g., <code>wrong_verdict</code>, <code>wrong_page</code>, <code>numbers_misread</code>, <code>not_omitted</code>), optional expected verdict enum, model label, audit lens, coarse input type (<code>pdf</code>/<code>docx</code>/<code>photo</code>/<code>url</code>/<code>sample</code>), page count, OCR flags, match confidence, and a salted one-way session hash that resets on server restart.</li>
+        <li>No document text, summary text, claim text, evidence quotes, filenames, URLs, free-form comments, IP addresses, or cookies are ever included in feedback logs.</li>
+      </ul>
+
+      <h2>6. Chrome Extension Permissions</h2>
       <ul>
         <li><code>sidePanel</code>: Opens the ClaimAudit workspace alongside the page you are reading.</li>
         <li><code>contextMenus</code>: Adds a right-click action (“Audit selected text with ClaimAudit”) for text you explicitly highlight.</li>
@@ -1810,12 +1975,12 @@ _PRIVACY_HTML = """<!doctype html>
         <li><code>storage</code>: Saves optional extension preferences (access code, BYOK settings, lens choice) locally in Chrome.</li>
       </ul>
 
-      <h2>6. No Sale of Data &amp; No Ads</h2>
+      <h2>7. No Sale of Data &amp; No Ads</h2>
       <p>
         ClaimAudit does not sell, rent, or transfer user data to data brokers, advertisers, or unrelated third parties.
       </p>
 
-      <h2>7. Contact</h2>
+      <h2>8. Contact</h2>
       <p>
         Questions, feedback, or deletion/privacy inquiries? Contact <a href="mailto:charlesdataaws@gmail.com">charlesdataaws@gmail.com</a>.
       </p>

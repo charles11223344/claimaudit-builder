@@ -12,7 +12,28 @@ let activeLens = "general";
 let selectedFile = null;
 let currentAudit = null;
 let activeFilter = "ALL";
+let feedbackByKey = {};
 let savedSettings = { accessCode: "", byokKey: "", byokBase: "", byokModel: "" };
+
+const CLAIM_FB_REASONS = [
+  { key: "wrong_verdict", label: "Wrong verdict" },
+  { key: "numbers_misread", label: "Numbers misread" },
+  { key: "wrong_page", label: "Wrong page" },
+  { key: "other", label: "Other" },
+];
+const OMISSION_FB_REASONS = [
+  { key: "not_omitted", label: "Already in summary" },
+  { key: "not_important", label: "Not important" },
+  { key: "wrong_page", label: "Wrong page" },
+  { key: "other", label: "Other" },
+];
+const VERDICT_CHOICES = [
+  { key: "SUPPORTED", label: "Supported" },
+  { key: "PARTIAL", label: "Partial" },
+  { key: "CONTRADICTED", label: "Contradicted" },
+  { key: "UNSUPPORTED", label: "Unsupported" },
+  { key: "OPINION", label: "Opinion" },
+];
 
 const $ = (id) => document.getElementById(id);
 
@@ -220,6 +241,7 @@ function setSourceMode(next) {
 function renderResults(audit) {
   currentAudit = audit;
   activeFilter = "ALL";
+  feedbackByKey = {};
   $("results-section").classList.remove("hidden");
   $("ask-answers").innerHTML = "";
 
@@ -302,6 +324,164 @@ async function togglePagePreview(container, pathUrl, btn) {
   }
 }
 
+function buildFeedbackRow(itemType, itemId, currentVerdict) {
+  const key = `${itemType}:${itemId}`;
+  const reasons = itemType === "claim" ? CLAIM_FB_REASONS : OMISSION_FB_REASONS;
+  const wrap = document.createElement("div");
+  wrap.className = "fb-wrap";
+
+  const bar = document.createElement("div");
+  bar.className = "fb-bar";
+  const status = document.createElement("span");
+  status.className = "fb-status";
+
+  const actions = document.createElement("div");
+  actions.className = "fb-actions";
+  const upBtn = document.createElement("button");
+  upBtn.type = "button";
+  upBtn.className = "fb-btn";
+  upBtn.textContent = "👍";
+  upBtn.title = "Accurate finding (anonymous label only, no text saved)";
+  upBtn.setAttribute("aria-label", "Mark finding accurate");
+
+  const downBtn = document.createElement("button");
+  downBtn.type = "button";
+  downBtn.className = "fb-btn";
+  downBtn.textContent = "👎 Flag";
+  downBtn.title = "Flag wrong finding (anonymous label only, no text saved)";
+  downBtn.setAttribute("aria-label", "Flag incorrect finding");
+
+  const picker = document.createElement("div");
+  picker.className = "fb-picker hidden";
+
+  const caption = document.createElement("div");
+  caption.className = "fb-caption";
+  caption.textContent = "What was wrong? (No text saved)";
+  picker.appendChild(caption);
+
+  const reasonRow = document.createElement("div");
+  reasonRow.className = "fb-chips";
+  picker.appendChild(reasonRow);
+
+  const expectedRow = document.createElement("div");
+  expectedRow.className = "fb-chips fb-expected hidden";
+  picker.appendChild(expectedRow);
+
+  async function sendFeedback(vote, reason, expectedVerdict) {
+    if (!currentAudit) return;
+    upBtn.disabled = true;
+    downBtn.disabled = true;
+    try {
+      const body = {
+        item_id: itemId,
+        item_type: itemType,
+        vote,
+        client: "extension",
+      };
+      if (reason) body.reason = reason;
+      if (expectedVerdict) body.expected_verdict = expectedVerdict;
+      const res = await apiFetch(
+        `/api/audit/${encodeURIComponent(currentAudit.audit_id)}/feedback`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        }
+      );
+      if (!res.ok) throw new Error(res.status === 404 ? "Session expired" : "Failed");
+      feedbackByKey[key] = { vote, reason, expectedVerdict };
+      syncState();
+    } catch (err) {
+      status.textContent = err.message || "Couldn't save";
+      status.className = "fb-status err";
+    } finally {
+      upBtn.disabled = false;
+      downBtn.disabled = false;
+    }
+  }
+
+  function syncState() {
+    const saved = feedbackByKey[key];
+    upBtn.classList.toggle("active-up", Boolean(saved && saved.vote === "up"));
+    downBtn.classList.toggle("active-down", Boolean(saved && saved.vote === "down"));
+    if (saved && saved.vote === "up") {
+      status.textContent = "Label saved · no text";
+      status.className = "fb-status ok";
+    } else if (saved && saved.vote === "down") {
+      const rLabel = (reasons.find((r) => r.key === saved.reason) || {}).label || "Flagged";
+      const vLabel = saved.expectedVerdict
+        ? ` → ${(VERDICT_CHOICES.find((v) => v.key === saved.expectedVerdict) || {}).label || saved.expectedVerdict}`
+        : "";
+      status.textContent = `Flagged (${rLabel}${vLabel})`;
+      status.className = "fb-status flagged";
+    } else {
+      status.textContent = "";
+      status.className = "fb-status";
+    }
+    reasonRow.querySelectorAll("button.fb-chip").forEach((b) => {
+      b.classList.toggle("selected", Boolean(saved && saved.vote === "down" && saved.reason === b.dataset.reason));
+    });
+    const showExpected =
+      itemType === "claim" && saved && saved.vote === "down" && saved.reason === "wrong_verdict";
+    expectedRow.classList.toggle("hidden", !showExpected);
+    expectedRow.querySelectorAll("button.fb-chip").forEach((b) => {
+      b.classList.toggle("selected", Boolean(saved && saved.expectedVerdict === b.dataset.verdict));
+    });
+  }
+
+  for (const r of reasons) {
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "fb-chip";
+    chip.dataset.reason = r.key;
+    chip.textContent = r.label;
+    chip.addEventListener("click", () => {
+      void sendFeedback("down", r.key, undefined).then(() => {
+        if (r.key !== "wrong_verdict") picker.classList.add("hidden");
+      });
+    });
+    reasonRow.appendChild(chip);
+  }
+
+  if (itemType === "claim") {
+    const lbl = document.createElement("span");
+    lbl.className = "fb-caption";
+    lbl.textContent = "Should be:";
+    expectedRow.appendChild(lbl);
+    for (const v of VERDICT_CHOICES) {
+      if (v.key === currentVerdict) continue;
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "fb-chip";
+      chip.dataset.verdict = v.key;
+      chip.textContent = v.label;
+      chip.addEventListener("click", () => {
+        void sendFeedback("down", "wrong_verdict", v.key).then(() => {
+          picker.classList.add("hidden");
+        });
+      });
+      expectedRow.appendChild(chip);
+    }
+  }
+
+  upBtn.addEventListener("click", () => {
+    picker.classList.add("hidden");
+    void sendFeedback("up", "correct", undefined);
+  });
+  downBtn.addEventListener("click", () => {
+    picker.classList.toggle("hidden");
+  });
+
+  actions.appendChild(upBtn);
+  actions.appendChild(downBtn);
+  bar.appendChild(status);
+  bar.appendChild(actions);
+  wrap.appendChild(bar);
+  wrap.appendChild(picker);
+  syncState();
+  return wrap;
+}
+
 function renderFindings() {
   if (!currentAudit) return;
   const list = $("findings-list");
@@ -350,6 +530,7 @@ function renderFindings() {
       wrap.appendChild(btn);
       el.appendChild(wrap);
     }
+    el.appendChild(buildFeedbackRow("claim", c.id, c.verdict));
     list.appendChild(el);
   }
 
@@ -377,6 +558,7 @@ function renderFindings() {
       wrap.appendChild(btn);
       el.appendChild(wrap);
     }
+    el.appendChild(buildFeedbackRow("omission", o.id, null));
     list.appendChild(el);
   }
 }

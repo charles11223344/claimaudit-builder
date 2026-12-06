@@ -1,0 +1,378 @@
+"""Tests for anonymous text-free feedback labels and public synthetic dataset pipeline."""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+import random
+
+import fitz
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.app import main as main_mod
+from backend.app.config import settings
+from backend.app.feedback import (
+    LOG_PREFIX,
+    MAX_EVENTS_PER_VISITOR_PER_DAY,
+    FeedbackStore,
+)
+from eval.analyze_feedback import parse_feedback_lines
+from eval.build_dataset import (
+    PublicDocument,
+    build_sft_examples,
+    fetch_builtin_docs,
+    generate_cases_for_document,
+    html_to_text,
+    paginate_text,
+    tamper_sentence_number,
+    write_jsonl,
+)
+from eval.run_benchmark import run_dataset_benchmark
+
+
+def _make_simple_pdf(text: str) -> bytes:
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), text, fontsize=11)
+    buf = io.BytesIO()
+    doc.save(buf)
+    doc.close()
+    return buf.getvalue()
+
+
+@pytest.fixture()
+def isolated_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(settings, "mock_llm", True)
+    monkeypatch.setattr(settings, "owner_access_code", "secret-owner-pass")
+    monkeypatch.setattr(settings, "access_codes", "")
+    log_file = tmp_path / "feedback.jsonl"
+    store = FeedbackStore(log_path=log_file, emit_stdout=True)
+    monkeypatch.setattr(main_mod, "feedback_store", store)
+    main_mod.audit_cache.clear()
+    main_mod.quota_tracker.reset()
+    with TestClient(main_mod.app) as client:
+        yield client, store, log_file
+
+
+def test_feedback_privacy_zero_user_text_and_forbids_free_text(
+    isolated_client, capsys: pytest.CaptureFixture[str]
+):
+    client, store, log_file = isolated_client
+
+    secret_name = "SECRET_PATIENT_ZEBRA_991"
+    secret_addr = "CONFIDENTIAL_STREET_4200"
+    secret_summary = "SUMMARY_TOKEN_OMEGA_77"
+    secret_filename = "PRIVATE_UPLOAD_TOKEN_88.pdf"
+    pdf_bytes = _make_simple_pdf(
+        f"Lease for {secret_name} at {secret_addr}.\n"
+        "Monthly rent is $1,500 due on the 1st. Early termination fee is $3,000."
+    )
+    audit_res = client.post(
+        "/api/audit",
+        files={"file": (secret_filename, pdf_bytes, "application/pdf")},
+        data={
+            "summary_text": f"{secret_summary}: Monthly rent is $1,500 due on the 1st.",
+            "lens": "legal",
+        },
+        headers={"X-Forwarded-For": "203.0.113.77"},
+    )
+    assert audit_res.status_code == 200
+    audit = audit_res.json()
+    audit_id = audit["audit_id"]
+    first_claim = audit["claims"][0]
+
+    # Free-form extra text field MUST be rejected (HTTP 422)
+    bad = client.post(
+        f"/api/audit/{audit_id}/feedback",
+        json={
+            "item_id": first_claim["id"],
+            "item_type": "claim",
+            "vote": "down",
+            "reason": "wrong_verdict",
+            "comment": "SHOULD_NEVER_BE_ACCEPTED",
+        },
+    )
+    assert bad.status_code == 422
+
+    # Valid 👍 vote forces reason="correct" and expected_verdict=None
+    capsys.readouterr()
+    up = client.post(
+        f"/api/audit/{audit_id}/feedback",
+        json={
+            "item_id": first_claim["id"],
+            "item_type": "claim",
+            "vote": "up",
+            "reason": "wrong_page",
+            "expected_verdict": "CONTRADICTED",
+            "client": "web",
+        },
+        headers={"X-Forwarded-For": "203.0.113.77"},
+    )
+    assert up.status_code == 200
+    up_body = up.json()
+    assert up_body["accepted"] is True and up_body["duplicate"] is False and up_body["event_id"]
+
+    # Exact duplicate vote is suppressed
+    dup = client.post(
+        f"/api/audit/{audit_id}/feedback",
+        json={
+            "item_id": first_claim["id"],
+            "item_type": "claim",
+            "vote": "up",
+            "client": "web",
+        },
+        headers={"X-Forwarded-For": "203.0.113.77"},
+    )
+    assert dup.status_code == 200
+    assert dup.json()["duplicate"] is True
+
+    # Changing vote to 👎 with expected verdict records a second event
+    down = client.post(
+        f"/api/audit/{audit_id}/feedback",
+        json={
+            "item_id": first_claim["id"],
+            "item_type": "claim",
+            "vote": "down",
+            "reason": "wrong_verdict",
+            "expected_verdict": "CONTRADICTED",
+            "client": "extension",
+        },
+        headers={"X-Forwarded-For": "203.0.113.77"},
+    )
+    assert down.status_code == 200
+    assert down.json()["duplicate"] is False
+
+    stdout_text = capsys.readouterr().out
+    raw_log = log_file.read_text(encoding="utf-8")
+    for blob in (raw_log, stdout_text):
+        for forbidden in (
+            secret_name,
+            secret_addr,
+            secret_summary,
+            secret_filename,
+            first_claim["claim_text"],
+            "203.0.113.77",
+            audit_id,
+            "SHOULD_NEVER_BE_ACCEPTED",
+        ):
+            assert forbidden not in blob
+
+    rows = [json.loads(line) for line in raw_log.splitlines() if line.strip()]
+    assert len(rows) == 2
+    assert rows[0]["vote"] == "up"
+    assert rows[0]["reason"] == "correct"
+    assert rows[0]["expected_verdict"] is None
+    assert rows[0]["doc"]["source_kind"] == "pdf"
+    assert rows[0]["doc"]["sample_id"] is None
+    assert rows[0]["doc"]["lens"] == "legal"
+    assert rows[0]["doc"]["is_reaudit"] is False
+    assert rows[1]["vote"] == "down"
+    assert rows[1]["reason"] == "wrong_verdict"
+    assert rows[1]["expected_verdict"] == "CONTRADICTED"
+    assert rows[1]["client"] == "extension"
+    assert rows[0]["audit_ref"] == rows[1]["audit_ref"]
+
+    # Verify log parser extracts prefixed stdout lines cleanly
+    parsed = parse_feedback_lines(["INFO boot ok", *stdout_text.splitlines(), "other log"])
+    assert len(parsed) == 2
+    assert LOG_PREFIX in stdout_text
+
+
+def test_feedback_omission_reaudit_auth_and_errors(
+    isolated_client, monkeypatch: pytest.MonkeyPatch
+):
+    client, store, _ = isolated_client
+
+    # Run built-in sample audit
+    res = client.post("/api/audit", data={"sample_id": "student_lease"})
+    assert res.status_code == 200
+    audit = res.json()
+    audit_id = audit["audit_id"]
+    assert audit["omissions"], "student_lease demo should include omissions"
+    om_id = audit["omissions"][0]["id"]
+
+    # Omission feedback clears any accidentally supplied expected_verdict
+    fb_om = client.post(
+        f"/api/audit/{audit_id}/feedback",
+        json={
+            "item_id": om_id,
+            "item_type": "omission",
+            "vote": "down",
+            "reason": "not_omitted",
+            "expected_verdict": "SUPPORTED",
+        },
+    )
+    assert fb_om.status_code == 200
+    rec = store.events()[-1]
+    assert rec["item_type"] == "omission"
+    assert rec["expected_verdict"] is None
+    assert rec["doc"]["source_kind"] == "sample"
+    assert rec["doc"]["sample_id"] == "student_lease"
+
+    # Re-audit preserves source_kind and flags is_reaudit=True
+    re_res = client.post(
+        f"/api/audit/{audit_id}/reaudit",
+        json={"summary_text": "Monthly rent is $1,350 due on the 1st of every month."},
+    )
+    assert re_res.status_code == 200
+    re_audit = re_res.json()
+    fb_re = client.post(
+        f"/api/audit/{re_audit['audit_id']}/feedback",
+        json={
+            "item_id": re_audit["claims"][0]["id"],
+            "item_type": "claim",
+            "vote": "up",
+        },
+    )
+    assert fb_re.status_code == 200
+    assert store.events()[-1]["doc"]["is_reaudit"] is True
+    assert store.events()[-1]["doc"]["source_kind"] == "sample"
+
+    # Missing audit or item returns 404
+    assert (
+        client.post(
+            "/api/audit/nonexistent-id/feedback",
+            json={"item_id": "c1", "item_type": "claim", "vote": "up"},
+        ).status_code
+        == 404
+    )
+    assert (
+        client.post(
+            f"/api/audit/{audit_id}/feedback",
+            json={"item_id": "missing_99", "item_type": "claim", "vote": "up"},
+        ).status_code
+        == 404
+    )
+
+    # Admin summary & export endpoints require valid access code
+    assert client.get("/api/feedback/summary").status_code == 403
+    assert client.get("/api/feedback/export").status_code == 403
+    assert (
+        client.get("/api/feedback/summary", headers={"X-Access-Code": "wrong"}).status_code == 403
+    )
+
+    summary_res = client.get(
+        "/api/feedback/summary", headers={"X-Access-Code": "secret-owner-pass"}
+    )
+    assert summary_res.status_code == 200
+    summary = summary_res.json()
+    assert summary["total"] == 2
+    assert summary["up"] == 1
+    assert summary["down"] == 1
+    assert summary["down_reasons"] == {"not_omitted": 1}
+
+    export_res = client.get(
+        "/api/feedback/export", headers={"X-Access-Code": "secret-owner-pass"}
+    )
+    assert export_res.status_code == 200
+    assert export_res.headers["content-type"].startswith("application/x-ndjson")
+    exported_lines = [l for l in export_res.text.splitlines() if l.strip()]
+    assert len(exported_lines) == 2
+
+    # When no access code is configured, admin endpoints stay locked (403)
+    monkeypatch.setattr(settings, "owner_access_code", "")
+    assert (
+        client.get("/api/feedback/summary", headers={"X-Access-Code": "anything"}).status_code
+        == 403
+    )
+
+    # Rate limit triggers HTTP 429 once daily cap is hit
+    for k in list(store._per_visitor_counts.keys()):
+        store._per_visitor_counts[k] = MAX_EVENTS_PER_VISITOR_PER_DAY
+    limited = client.post(
+        f"/api/audit/{audit_id}/feedback",
+        json={
+            "item_id": audit["claims"][0]["id"],
+            "item_type": "claim",
+            "vote": "down",
+            "reason": "other",
+        },
+    )
+    assert limited.status_code == 429
+
+    # Privacy page discloses anonymous text-free feedback labels
+    priv = client.get("/privacy")
+    assert priv.status_code == 200
+    assert "Anonymous Feedback Labels" in priv.text
+    assert "No document text" in priv.text
+
+
+def test_tamper_sentence_number_covers_all_numeric_kinds():
+    rng = random.Random(123)
+    samples = [
+        ("Revenue rose 18.4% year-over-year in Q3.", "percent"),
+        ("Buyout penalty equals $2,700 due prior to move-out.", "currency"),
+        ("A total of N = 420 adult patients met inclusion criteria.", "sample_size"),
+        ("Improvement was significant (DeLong test p = 0.018).", "pvalue"),
+        ("Tenant must provide 60 days advance written notice.", "duration"),
+    ]
+    for sent, expected_kind in samples:
+        mut = tamper_sentence_number(sent, rng)
+        assert mut is not None, f"Failed to tamper: {sent}"
+        assert mut["mutation_kind"] == expected_kind
+        assert mut["tampered_quote"] != sent
+        assert mut["claimed_value"] != mut["source_value"]
+
+
+def test_public_dataset_pipeline_and_benchmark_roundtrip(tmp_path: Path):
+    text = html_to_text(
+        "<html><head><style>body{color:red}</style></head>"
+        "<body><h1>Notice</h1><p>Fee is $75 after 3 days.</p><script>evil()</script></body></html>"
+    )
+    assert "Fee is $75 after 3 days." in text
+    assert "evil" not in text and "color:red" not in text
+
+    pages = paginate_text("\n".join(f"Paragraph {i}: sample text content." for i in range(200)), chars_per_page=400, max_pages=4)
+    assert len(pages) == 4
+
+    docs = fetch_builtin_docs()
+    assert len(docs) == 3
+    cases = []
+    for d in docs:
+        cases.extend(generate_cases_for_document(d, seed=2026))
+    task_types = {c["task_type"] for c in cases}
+    assert {
+        "supported_exact",
+        "tampered_number",
+        "cross_page_reanchor",
+        "fabricated_citation",
+        "omission_true",
+        "omission_false_alarm",
+        "omission_hallucinated",
+    }.issubset(task_types)
+
+    # SFT export matches chat schema
+    sft = build_sft_examples({d.doc_id: d for d in docs}, cases)
+    assert len(sft) > 0
+    first_msg_roles = [m["role"] for m in sft[0]["messages"]]
+    assert first_msg_roles == ["system", "user", "assistant"]
+    parsed_assistant = json.loads(sft[0]["messages"][2]["content"])
+    assert parsed_assistant["verdict"] in {"SUPPORTED", "CONTRADICTED", "UNSUPPORTED"}
+
+    # Benchmark runner works end-to-end on written JSONL
+    docs_path = tmp_path / "public_docs.jsonl"
+    bench_path = tmp_path / "public_benchmark.jsonl"
+    write_jsonl(docs_path, (d.to_json_dict() for d in docs))
+    write_jsonl(bench_path, cases)
+
+    metrics = run_dataset_benchmark(bench_path, docs_path)
+    assert metrics["documents"] == 3
+    assert metrics["total_cases"] == len(cases)
+    assert metrics["by_task"]["tampered_number"]["passed"] == metrics["by_task"]["tampered_number"]["total"]
+    assert metrics["by_task"]["fabricated_citation"]["passed"] == metrics["by_task"]["fabricated_citation"]["total"]
+    assert metrics["naive_tamper_baseline"]["caught"] == 0
+
+    # Empty synthetic document produces zero cases cleanly
+    empty_doc = PublicDocument(
+        doc_id="empty",
+        source="local",
+        domain="general",
+        title="Empty",
+        source_url="local://empty",
+        license_note="test",
+        pages=["short"],
+        fetched_at="2026-12-06T00:00:00+00:00",
+    )
+    assert generate_cases_for_document(empty_doc) == []

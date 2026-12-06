@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 TRUST_SCORE_FORMULA_NOTE = (
@@ -440,6 +440,8 @@ class FeedbackClient(str, Enum):
 
 class FeedbackRequest(BaseModel):
     """Anonymous 👍/👎 label on one audited claim or omission (no free text accepted)."""
+
+    model_config = ConfigDict(extra="forbid")
 
     item_id: str = Field(..., min_length=1, max_length=32, pattern=r"^[A-Za-z0-9_\-]+$")
     item_type: FeedbackItemType

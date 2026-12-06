@@ -1,0 +1,78 @@
+{
+  "dataset": "eval/datasets/public_benchmark.jsonl",
+  "documents": 23,
+  "total_cases": 390,
+  "total_passed": 389,
+  "overall_accuracy_pct": 99.7,
+  "elapsed_ms": 995.2,
+  "ms_per_case": 2.55,
+  "naive_tamper_baseline": {
+    "caught": 0,
+    "total": 68,
+    "avg_raw_rapidfuzz_score": 98.6
+  },
+  "by_task": {
+    "cross_page_reanchor": {
+      "passed": 92,
+      "total": 92
+    },
+    "fabricated_citation": {
+      "passed": 46,
+      "total": 46
+    },
+    "omission_false_alarm": {
+      "passed": 33,
+      "total": 33
+    },
+    "omission_hallucinated": {
+      "passed": 18,
+      "total": 18
+    },
+    "omission_true": {
+      "passed": 40,
+      "total": 41
+    },
+    "supported_exact": {
+      "passed": 92,
+      "total": 92
+    },
+    "tampered_number": {
+      "passed": 68,
+      "total": 68
+    }
+  },
+  "by_source": {
+    "arxiv": {
+      "passed": 89,
+      "total": 89
+    },
+    "builtin": {
+      "passed": 57,
+      "total": 57
+    },
+    "lease_tos": {
+      "passed": 80,
+      "total": 80
+    },
+    "pubmed": {
+      "passed": 68,
+      "total": 68
+    },
+    "sec_edgar": {
+      "passed": 95,
+      "total": 96
+    }
+  },
+  "failure_count": 1,
+  "sample_failures": [
+    {
+      "case_id": "sec_msft_10q_20261028__om_true_15",
+      "task_type": "omission_true",
+      "source": "sec_edgar",
+      "expected_kept": true,
+      "got_kept": false,
+      "key_value": null,
+      "quote": "For equity investments not recorded at fair value, we perform a qualitative assessment on a periodic basis and recognize an impairment if th"
+    }
+  ]
+}

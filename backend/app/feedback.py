@@ -75,9 +75,10 @@ def build_feedback_record(
     demo_mode: bool = False,
 ) -> dict[str, Any]:
     """Build a strictly text-free feedback record from verifier metadata."""
-    reason = payload.reason
-    if reason is None:
-        reason = FeedbackReason.CORRECT if payload.vote == FeedbackVote.UP else FeedbackReason.OTHER
+    if payload.vote == FeedbackVote.UP:
+        reason = FeedbackReason.CORRECT
+    else:
+        reason = payload.reason or FeedbackReason.OTHER
 
     expected_verdict = (
         payload.expected_verdict.value
