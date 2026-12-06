@@ -135,7 +135,7 @@ class DailyQuotaTracker:
                 )
                 return (
                     False,
-                    "Today's shared free AI quota is full. Come back tomorrow, or enter your own API key under 'Upload PDF' for unlimited audits.",
+                    "Today's shared free AI quota is full. Come back tomorrow, enter your own API key for unlimited audits, or email charlesdataaws@gmail.com if you don't have one.",
                     status,
                 )
 
@@ -151,7 +151,7 @@ class DailyQuotaTracker:
                 )
                 return (
                     False,
-                    f"You've used all {per_visitor_limit} free live AI audits for today. Come back tomorrow, or enter your own API key under 'Upload PDF' for unlimited audits.",
+                    f"You've used all {per_visitor_limit} free live AI audits for today. Come back tomorrow, enter your own API key for unlimited audits, or email charlesdataaws@gmail.com if you don't have one.",
                     status,
                 )
 

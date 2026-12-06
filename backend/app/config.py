@@ -45,6 +45,8 @@ class Settings(BaseSettings):
     daily_global_live_limit: int = 50
     demo_samples_use_mock: bool = True
     owner_access_code: str = ""
+    access_codes: str = ""
+    upgrade_payment_url: str = ""
 
     # Paths
     sample_pdf_dir: Path = Path(__file__).resolve().parent / "sample_pdfs"

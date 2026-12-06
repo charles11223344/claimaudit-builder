@@ -33,6 +33,9 @@ def reset_runtime_state(monkeypatch):
     quota_tracker.reset()
     monkeypatch.setattr(settings, "mock_llm", True)
     monkeypatch.setattr(settings, "llm_fallback_api_key", "")
+    monkeypatch.setattr(settings, "owner_access_code", "")
+    monkeypatch.setattr(settings, "access_codes", "")
+    monkeypatch.setattr(settings, "upgrade_payment_url", "")
     yield
     audit_cache.clear()
     quota_tracker.reset()
@@ -1145,3 +1148,51 @@ def test_multi_photo_upload_triggers_vision_ocr_and_gracefully_handles_text_only
         openai_client=SimpleNamespace(chat=SimpleNamespace(completions=_TextOnlyCompletions())),
     )
     assert asyncio.run(text_only_llm.extract_page_text_with_vision("AAAA", 1)) is None
+
+
+def test_multi_access_codes_revocation_and_safe_upgrade_url(client, monkeypatch):
+    monkeypatch.setattr(settings, "mock_llm", False)
+    monkeypatch.setattr(settings, "llm_api_key", "az-fake-key")
+    monkeypatch.setattr(settings, "owner_access_code", "master-owner-99")
+    monkeypatch.setattr(settings, "access_codes", "judge2026, alice88 , vip-demo")
+    monkeypatch.setattr(
+        settings, "upgrade_payment_url", "https://buy.stripe.com/test_claimaudit"
+    )
+
+    # Without code -> locked, exposes access_code_configured & safe https upgrade_url, NEVER leaks codes
+    r_locked = client.get("/api/health")
+    assert r_locked.status_code == 200
+    q_locked = r_locked.json()["quota"]
+    assert q_locked["owner_unlocked"] is False
+    assert q_locked["access_code_configured"] is True
+    assert q_locked["upgrade_url"] == "https://buy.stripe.com/test_claimaudit"
+    assert "judge2026" not in r_locked.text
+    assert "alice88" not in r_locked.text
+    assert "master-owner-99" not in r_locked.text
+
+    # Valid code via X-Access-Code unlocks cleanly
+    for valid_code in ("judge2026", "alice88", "vip-demo", "master-owner-99"):
+        r_ok = client.get("/api/health", headers={"X-Access-Code": valid_code})
+        assert r_ok.status_code == 200
+        assert r_ok.json()["quota"]["owner_unlocked"] is True
+
+    # Invalid code stays locked
+    r_bad = client.get("/api/health", headers={"X-Access-Code": "wrong-code"})
+    assert r_bad.json()["quota"]["owner_unlocked"] is False
+
+    # Revoking alice88 immediately locks alice88 while keeping judge2026 active
+    monkeypatch.setattr(settings, "access_codes", "judge2026")
+    assert (
+        client.get("/api/health", headers={"X-Access-Code": "alice88"})
+        .json()["quota"]["owner_unlocked"]
+        is False
+    )
+    assert (
+        client.get("/api/health", headers={"X-Access-Code": "judge2026"})
+        .json()["quota"]["owner_unlocked"]
+        is True
+    )
+
+    # Unsafe non-https upgrade_payment_url (e.g. javascript:) is rejected/stripped to None
+    monkeypatch.setattr(settings, "upgrade_payment_url", "javascript:alert(1)")
+    assert client.get("/api/health").json()["quota"]["upgrade_url"] is None

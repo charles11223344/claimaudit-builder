@@ -36,40 +36,45 @@ export function CorrectedSummaryModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/35 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center apple-backdrop p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="corrected-summary-title"
     >
       <div className="fixed inset-0" onClick={onClose} />
-      <div className="relative z-10 w-full max-w-2xl rounded-2xl border border-slate-200 bg-white shadow-xl overflow-hidden">
-        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
-          <div className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-emerald-600" />
-            <h2 id="corrected-summary-title" className="text-base font-semibold text-slate-900">
-              Verified Corrected Summary
+      <div className="relative z-10 w-full max-w-2xl rounded-[26px] bg-white apple-sheet-shadow overflow-hidden animate-apple-scale-in">
+        <div className="flex items-center justify-between border-b border-black/[0.06] px-6 py-4">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-[#34c759]/14 text-[#15803d]">
+              <Sparkles className="h-3.5 w-3.5" />
+            </span>
+            <h2
+              id="corrected-summary-title"
+              className="text-[16px] font-semibold tracking-[-0.02em] text-[#1d1d1f]"
+            >
+              Verified Summary
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+            className="flex h-7 w-7 items-center justify-center rounded-full bg-black/[0.05] text-[#6e6e73] hover:bg-black/[0.09] hover:text-[#1d1d1f] transition-colors cursor-pointer"
             aria-label="Close"
           >
-            <X className="h-4 w-4" />
+            <X className="h-3.5 w-3.5" />
           </button>
         </div>
 
         <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto">
           {isLoading && (
-            <div className="flex items-center justify-center gap-2.5 py-12 text-xs text-slate-600">
-              <Loader2 className="h-4 w-4 animate-spin text-slate-900" />
-              <span>Rewriting summary strictly from verified source evidence…</span>
+            <div className="flex items-center justify-center gap-2.5 py-12 text-[13px] text-[#6e6e73]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#1d1d1f]" />
+              <span>Rewriting strictly from verified source evidence…</span>
             </div>
           )}
 
           {!isLoading && error && (
-            <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-800 space-y-3">
+            <div className="rounded-2xl bg-[#ff3b30]/[0.07] border border-[#ff3b30]/15 p-4 text-[13px] text-[#b91c1c] space-y-3">
               <div className="flex items-start gap-2">
                 <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
                 <span>{error}</span>
@@ -77,48 +82,48 @@ export function CorrectedSummaryModal({
               <button
                 type="button"
                 onClick={onRetry}
-                className="rounded-lg bg-slate-900 px-3 py-1.5 font-medium text-white hover:bg-slate-800 cursor-pointer"
+                className="rounded-full bg-[#1d1d1f] px-4 py-1.5 text-xs font-medium text-white hover:bg-[#2c2c2e] active:scale-[0.98] transition-all cursor-pointer"
               >
-                Retry
+                Try again
               </button>
             </div>
           )}
 
           {!isLoading && !error && data && (
             <>
-              {/* Summary Metrics */}
-              <div className="flex flex-wrap items-center gap-2 text-xs">
+              {/* Metric Pills */}
+              <div className="flex flex-wrap items-center gap-2 text-[12px]">
                 {data.contradictions_fixed > 0 && (
-                  <span className="rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 font-medium text-emerald-800">
+                  <span className="rounded-full bg-[#34c759]/12 px-3 py-1 font-medium text-[#15803d] tabular-nums">
                     {data.contradictions_fixed} fixed
                   </span>
                 )}
                 {data.unsupported_removed > 0 && (
-                  <span className="rounded-md bg-rose-50 border border-rose-200 px-2 py-0.5 font-medium text-rose-800">
+                  <span className="rounded-full bg-[#ff3b30]/10 px-3 py-1 font-medium text-[#c81e1e] tabular-nums">
                     {data.unsupported_removed} unsupported removed
                   </span>
                 )}
                 {data.omissions_added > 0 && (
-                  <span className="rounded-md bg-violet-50 border border-violet-200 px-2 py-0.5 font-medium text-violet-800">
-                    {data.omissions_added} omitted risk{data.omissions_added === 1 ? "" : "s"} disclosed
+                  <span className="rounded-full bg-[#af52de]/12 px-3 py-1 font-medium text-[#7e22ce] tabular-nums">
+                    {data.omissions_added} omitted risk{data.omissions_added === 1 ? "" : "s"} added
                   </span>
                 )}
               </div>
 
-              {/* Clean Corrected Summary */}
-              <div className="rounded-xl border border-slate-200 bg-[#fafaf8] p-4 space-y-3">
-                <p className="text-sm leading-relaxed text-slate-900">
+              {/* Clean Corrected Brief */}
+              <div className="rounded-[20px] bg-[#f5f5f7] border border-black/[0.04] p-5 space-y-4">
+                <p className="text-[14.5px] leading-[1.62] tracking-[-0.006em] text-[#1d1d1f]">
                   {data.corrected_summary}
                 </p>
                 <div className="flex justify-end">
                   <button
                     type="button"
                     onClick={() => void handleCopy()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[#1d1d1f] px-4 py-2 text-[12.5px] font-medium text-white hover:bg-[#2c2c2e] active:scale-[0.975] transition-all cursor-pointer shadow-xs"
                   >
                     {copied ? (
                       <>
-                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        <Check className="h-3.5 w-3.5 text-[#34c759]" />
                         <span>Copied</span>
                       </>
                     ) : (
@@ -133,11 +138,11 @@ export function CorrectedSummaryModal({
 
               {/* Changes Applied */}
               {data.changes_applied.length > 0 && (
-                <div className="space-y-2">
-                  <div className="text-xs font-medium text-slate-500">
+                <div className="space-y-2.5">
+                  <div className="text-[12px] font-semibold tracking-[-0.01em] text-[#6e6e73]">
                     Changes applied
                   </div>
-                  <ul className="space-y-1.5 text-xs text-slate-600 list-disc pl-4">
+                  <ul className="space-y-1.5 text-[12.5px] leading-relaxed text-[#424245] list-disc pl-4">
                     {data.changes_applied.map((item, idx) => (
                       <li key={idx}>{item}</li>
                     ))}

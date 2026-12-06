@@ -133,6 +133,8 @@ export interface HealthQuota {
   remaining_today: number;
   global_exhausted: boolean;
   owner_unlocked?: boolean;
+  access_code_configured?: boolean;
+  upgrade_url?: string | null;
 }
 
 export interface HealthResponse {

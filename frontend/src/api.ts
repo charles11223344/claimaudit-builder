@@ -12,6 +12,38 @@ import type {
 const API_BASE =
   (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, "") ?? "";
 
+const ACCESS_CODE_STORAGE_KEY = "claimaudit_access_code_v1";
+
+export function getStoredAccessCode(): string | null {
+  try {
+    const val = window.localStorage.getItem(ACCESS_CODE_STORAGE_KEY);
+    return val && val.trim() ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredAccessCode(code: string): void {
+  try {
+    const cleaned = code.trim();
+    if (cleaned) {
+      window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, cleaned);
+    } else {
+      window.localStorage.removeItem(ACCESS_CODE_STORAGE_KEY);
+    }
+  } catch {
+    // ignore private mode storage restrictions
+  }
+}
+
+export function clearStoredAccessCode(): void {
+  try {
+    window.localStorage.removeItem(ACCESS_CODE_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 export class ApiError extends Error {
   status: number;
   detail: string;
@@ -24,7 +56,10 @@ export class ApiError extends Error {
   }
 }
 
-function buildByokHeaders(byok?: ByokConfig | null): Record<string, string> {
+function buildRequestHeaders(
+  byok?: ByokConfig | null,
+  explicitAccessCode?: string | null
+): Record<string, string> {
   const headers: Record<string, string> = {};
   if (byok?.apiKey && byok.apiKey.trim()) {
     headers["X-LLM-API-Key"] = byok.apiKey.trim();
@@ -34,6 +69,13 @@ function buildByokHeaders(byok?: ByokConfig | null): Record<string, string> {
     if (byok.model && byok.model.trim()) {
       headers["X-LLM-Model"] = byok.model.trim();
     }
+  }
+  const code =
+    explicitAccessCode !== undefined
+      ? (explicitAccessCode || "").trim()
+      : (getStoredAccessCode() || "").trim();
+  if (code) {
+    headers["X-Access-Code"] = code;
   }
   return headers;
 }
@@ -78,8 +120,12 @@ async function parseErrorResponse(res: Response): Promise<ApiError> {
   return new ApiError(res.status, detail);
 }
 
-export async function fetchHealth(): Promise<HealthResponse> {
-  const res = await fetch(`${API_BASE}/api/health`);
+export async function fetchHealth(
+  explicitAccessCode?: string | null
+): Promise<HealthResponse> {
+  const res = await fetch(`${API_BASE}/api/health`, {
+    headers: buildRequestHeaders(null, explicitAccessCode),
+  });
   if (!res.ok) throw await parseErrorResponse(res);
   return (await res.json()) as HealthResponse;
 }
@@ -94,7 +140,7 @@ export async function fetchSamples(): Promise<SamplePackMetadata[]> {
 export async function runAudit(params: RunAuditParams): Promise<AuditResponse> {
   const res = await fetch(`${API_BASE}/api/audit`, {
     method: "POST",
-    headers: buildByokHeaders(params.byok),
+    headers: buildRequestHeaders(params.byok),
     body: buildAuditFormData(params),
   });
   if (!res.ok) throw await parseErrorResponse(res);
@@ -113,7 +159,7 @@ export async function runAuditStream(
 ): Promise<AuditResponse> {
   const res = await fetch(`${API_BASE}/api/audit/stream`, {
     method: "POST",
-    headers: buildByokHeaders(params.byok),
+    headers: buildRequestHeaders(params.byok),
     body: buildAuditFormData(params),
   });
   if (!res.ok) throw await parseErrorResponse(res);
@@ -206,7 +252,7 @@ export async function requestCorrectedSummary(
     `${API_BASE}/api/audit/${encodeURIComponent(auditId)}/rewrite`,
     {
       method: "POST",
-      headers: buildByokHeaders(byok),
+      headers: buildRequestHeaders(byok),
     }
   );
   if (!res.ok) throw await parseErrorResponse(res);
