@@ -405,6 +405,58 @@ class CorrectedSummaryResponse(BaseModel):
     mode: str = "deterministic"
 
 
+class FeedbackItemType(str, Enum):
+    """Which audited finding a feedback label refers to."""
+
+    CLAIM = "claim"
+    OMISSION = "omission"
+
+
+class FeedbackVote(str, Enum):
+    """Thumbs up (finding is correct) or thumbs down (finding is wrong)."""
+
+    UP = "up"
+    DOWN = "down"
+
+
+class FeedbackReason(str, Enum):
+    """Fixed, text-free reason codes so no free-form user content is ever stored."""
+
+    CORRECT = "correct"
+    WRONG_VERDICT = "wrong_verdict"
+    WRONG_PAGE = "wrong_page"
+    NUMBERS_MISREAD = "numbers_misread"
+    NOT_OMITTED = "not_omitted"
+    NOT_IMPORTANT = "not_important"
+    OTHER = "other"
+
+
+class FeedbackClient(str, Enum):
+    """Surface that submitted the feedback label."""
+
+    WEB = "web"
+    EXTENSION = "extension"
+
+
+class FeedbackRequest(BaseModel):
+    """Anonymous 👍/👎 label on one audited claim or omission (no free text accepted)."""
+
+    item_id: str = Field(..., min_length=1, max_length=32, pattern=r"^[A-Za-z0-9_\-]+$")
+    item_type: FeedbackItemType
+    vote: FeedbackVote
+    reason: Optional[FeedbackReason] = None
+    expected_verdict: Optional[Verdict] = None
+    client: FeedbackClient = FeedbackClient.WEB
+
+
+class FeedbackResponse(BaseModel):
+    """Acknowledgement for a recorded anonymous feedback label."""
+
+    accepted: bool = True
+    duplicate: bool = False
+    event_id: Optional[str] = None
+
+
 class SamplePackMetadata(BaseModel):
     """Metadata for one-click synthetic demo packs."""
 

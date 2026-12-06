@@ -48,6 +48,11 @@ class Settings(BaseSettings):
     access_codes: str = ""
     upgrade_payment_url: str = ""
 
+    # Anonymous text-free feedback labels (👍/👎 — never stores document or claim text)
+    feedback_log_path: str = ""
+    feedback_emit_stdout: bool = True
+    feedback_webhook_url: str = ""
+
     # Paths
     sample_pdf_dir: Path = Path(__file__).resolve().parent / "sample_pdfs"
 
