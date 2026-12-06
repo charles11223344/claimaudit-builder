@@ -921,3 +921,39 @@ def test_llm_client_fails_over_to_openrouter_fallback_and_isolates_byok(client, 
     assert health_resp.status_code == 200
     assert health_resp.json()["fallback_configured"] is True
     assert "sk-or-v1-secret-fallback" not in health_resp.text
+
+
+def test_llm_client_supports_azure_openai_and_foundry_url_formats():
+    from openai import AsyncAzureOpenAI
+
+    # 1. Classic Azure OpenAI deployment Target URI -> AsyncAzureOpenAI
+    classic = LLMClient._build_async_client(
+        api_key="az-test-key",
+        base_url="https://demo-res.openai.azure.com/openai/deployments/gpt-4o-mini/chat/completions?api-version=2025-01-01-preview",
+    )
+    assert isinstance(classic, AsyncAzureOpenAI)
+
+    # 2. Modern Foundry / Azure OpenAI v1 endpoint -> normalized /openai/v1/ + api-key header
+    v1_client = LLMClient._build_async_client(
+        api_key="az-test-key",
+        base_url="https://demo-res.services.ai.azure.com/openai/v1/chat/completions",
+    )
+    assert not isinstance(v1_client, AsyncAzureOpenAI)
+    assert str(v1_client.base_url) == "https://demo-res.services.ai.azure.com/openai/v1/"
+    assert v1_client.default_headers.get("api-key") == "az-test-key"
+
+    # 3. Bare Azure host -> auto-normalized to /openai/v1/
+    bare = LLMClient._build_async_client(
+        api_key="az-test-key",
+        base_url="https://demo-res.openai.azure.com/",
+    )
+    assert str(bare.base_url) == "https://demo-res.openai.azure.com/openai/v1/"
+
+    # 4. Foundry Model Inference /models Target URI -> strips /chat/completions and keeps api-version
+    models_client = LLMClient._build_async_client(
+        api_key="az-test-key",
+        base_url="https://demo-res.services.ai.azure.com/models/chat/completions?api-version=2024-05-01-preview",
+    )
+    assert str(models_client.base_url).rstrip("/") == "https://demo-res.services.ai.azure.com/models"
+    assert models_client.default_headers.get("api-key") == "az-test-key"
+    assert models_client._custom_query.get("api-version") == "2024-05-01-preview"

@@ -85,6 +85,7 @@ ClaimAudit is **not locked to any single model**. Edit `.env` (never commit `.en
 
 | Provider | `LLM_BASE_URL` | Example `LLM_MODEL` |
 | --- | --- | --- |
+| **Azure AI Foundry / Azure OpenAI** | `https://<resource>.openai.azure.com/openai/v1/` *(or full Target URI)* | `gpt-4o-mini` *(your deployment name)* |
 | **OpenAI** | `https://api.openai.com/v1` | `gpt-4o-mini` |
 | **Groq** (fast inference) | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` |
 | **Google Gemini** | `https://generativelanguage.googleapis.com/v1beta/openai/` | `gemini-2.5-flash` |
@@ -168,7 +169,7 @@ claimaudit-builder/
 │   │   ├── llm_client.py    # AsyncOpenAI structured JSON calls, retry, Semaphore(5) & mock mode
 │   │   ├── verifier.py      # Deterministic quote anchoring, numeric diff & Trust Score
 │   │   └── samples.py       # Deterministic generator for 3 synthetic PDF demo packs
-│   ├── tests/               # 40 pytest unit & end-to-end API tests
+│   ├── tests/               # 41 pytest unit & end-to-end API tests
 │   └── requirements.txt
 ├── frontend/
 │   └── src/
@@ -246,7 +247,7 @@ Measured local median latencies (deterministic engine): **309.8 ms** PDF text/ta
 ## Running Tests
 
 ```bash
-# Backend unit & end-to-end API tests (40 tests)
+# Backend unit & end-to-end API tests (41 tests)
 pytest -v
 
 # Frontend TypeScript check & production build

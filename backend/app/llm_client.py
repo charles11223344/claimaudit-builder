@@ -12,8 +12,15 @@ import asyncio
 import json
 import re
 from typing import Any, Callable, Optional, TypeVar
+from urllib.parse import parse_qs, urlparse
 
-from openai import APIConnectionError, APITimeoutError, AsyncOpenAI, RateLimitError
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    AsyncAzureOpenAI,
+    AsyncOpenAI,
+    RateLimitError,
+)
 
 from .config import settings
 from .retriever import DocumentRetriever
@@ -222,15 +229,67 @@ class LLMClient:
 
     @staticmethod
     def _build_async_client(api_key: str, base_url: str) -> AsyncOpenAI:
+        cleaned_url = (base_url or "").strip()
+        parsed = urlparse(cleaned_url)
+        host = (parsed.hostname or "").lower()
+        path = parsed.path or ""
+        query_params = parse_qs(parsed.query)
+        api_version = (query_params.get("api-version") or [""])[0].strip()
+
+        is_azure_host = host.endswith(
+            (
+                ".openai.azure.com",
+                ".cognitiveservices.azure.com",
+                ".services.ai.azure.com",
+                ".models.ai.azure.com",
+            )
+        )
+        if is_azure_host:
+            origin = f"{parsed.scheme}://{parsed.netloc}"
+            lower_path = path.lower().rstrip("/")
+            # Classic Azure OpenAI deployment Target URI or explicit api-version without /models
+            if "/openai/deployments/" in lower_path or (
+                api_version and "/models" not in lower_path and "/openai/v1" not in lower_path
+            ):
+                return AsyncAzureOpenAI(
+                    api_key=api_key,
+                    azure_endpoint=origin,
+                    api_version=api_version or "2024-10-21",
+                    timeout=45.0,
+                )
+            # Azure AI Foundry Model Inference endpoint (/models or /models/chat/completions)
+            if "/models" in lower_path:
+                base_path = re.sub(r"/chat/completions$", "", path.rstrip("/"), flags=re.I)
+                default_query = {"api-version": api_version} if api_version else None
+                return AsyncOpenAI(
+                    api_key=api_key,
+                    base_url=f"{origin}{base_path}",
+                    timeout=45.0,
+                    default_headers={"api-key": api_key},
+                    default_query=default_query,
+                )
+            # Modern Azure OpenAI / Foundry v1 OpenAI-compatible endpoint (or bare host)
+            if "/openai/v1" in lower_path:
+                v1_path = re.sub(r"/chat/completions$", "", path.rstrip("/"), flags=re.I)
+                normalized_v1 = f"{origin}{v1_path}/"
+            else:
+                normalized_v1 = f"{origin}/openai/v1/"
+            return AsyncOpenAI(
+                api_key=api_key,
+                base_url=normalized_v1,
+                timeout=45.0,
+                default_headers={"api-key": api_key},
+            )
+
         extra_headers: dict[str, str] = {}
-        if "openrouter.ai" in (base_url or "").lower():
+        if "openrouter.ai" in host:
             extra_headers = {
                 "HTTP-Referer": "https://claimaudit-builder.me",
                 "X-Title": "ClaimAudit",
             }
         return AsyncOpenAI(
             api_key=api_key,
-            base_url=base_url,
+            base_url=cleaned_url,
             timeout=45.0,
             default_headers=extra_headers or None,
         )
