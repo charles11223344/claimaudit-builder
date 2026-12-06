@@ -2,17 +2,27 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import os
 import re
 import shutil
 import unicodedata
 from dataclasses import dataclass
-from typing import Iterable, Optional
+from typing import Any, Iterable, Optional
 
 import pymupdf as fitz  # PyMuPDF
+from PIL import Image, ImageOps, UnidentifiedImageError
+from rapidfuzz import fuzz
 
 from .config import settings
 from .schemas import ExtractedDocument, ExtractedPage, ExtractedTable, Verdict
+
+
+SUPPORTED_IMAGE_EXTENSIONS: frozenset[str] = frozenset(
+    {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"}
+)
+MAX_PHOTO_PAGES: int = 12
 
 
 class PDFValidationError(ValueError):
@@ -198,6 +208,143 @@ def validate_pdf_bytes(
     return doc
 
 
+def is_supported_image_filename(filename: str) -> bool:
+    """Return True if filename has a supported camera/photo image extension."""
+    cleaned = (filename or "").strip().lower()
+    return any(cleaned.endswith(ext) for ext in SUPPORTED_IMAGE_EXTENSIONS)
+
+
+def images_to_pdf_bytes(
+    image_payloads: list[bytes],
+    max_pages: int = MAX_PHOTO_PAGES,
+    max_dimension: int = 2000,
+    jpeg_quality: int = 86,
+) -> bytes:
+    """Normalize (EXIF rotate + flatten + resize) 1+ phone photos into a multi-page PDF."""
+    if not image_payloads:
+        raise PDFValidationError("No image files were provided.")
+    if len(image_payloads) > max_pages:
+        raise PDFValidationError(
+            f"Too many photos ({len(image_payloads)}). Maximum allowed is {max_pages} photo pages per audit."
+        )
+
+    out_doc = fitz.open()
+    try:
+        for idx, raw_bytes in enumerate(image_payloads, start=1):
+            if not raw_bytes:
+                raise PDFValidationError(f"Photo page {idx} is empty.")
+            try:
+                with Image.open(io.BytesIO(raw_bytes)) as img:
+                    img = ImageOps.exif_transpose(img)
+                    if img.mode in ("RGBA", "LA") or (
+                        img.mode == "P" and "transparency" in img.info
+                    ):
+                        rgba = img.convert("RGBA")
+                        canvas = Image.new("RGB", rgba.size, (255, 255, 255))
+                        canvas.paste(rgba, mask=rgba.split()[-1])
+                        rgb = canvas
+                    elif img.mode != "RGB":
+                        rgb = img.convert("RGB")
+                    else:
+                        rgb = img.copy()
+            except (UnidentifiedImageError, OSError, ValueError) as exc:
+                raise PDFValidationError(
+                    f"Photo page {idx} is not a valid JPG, PNG, or WebP image."
+                ) from exc
+
+            width, height = rgb.size
+            if width < 16 or height < 16:
+                raise PDFValidationError(
+                    f"Photo page {idx} is too small ({width}x{height}px)."
+                )
+
+            longest = max(width, height)
+            if longest > max_dimension:
+                scale = max_dimension / float(longest)
+                new_size = (max(1, int(round(width * scale))), max(1, int(round(height * scale))))
+                rgb = rgb.resize(new_size, Image.Resampling.LANCZOS)
+                width, height = rgb.size
+
+            buf = io.BytesIO()
+            rgb.save(buf, format="JPEG", quality=jpeg_quality, optimize=True)
+            jpeg_bytes = buf.getvalue()
+
+            # Fit into US-Letter-scaled PDF points while preserving exact aspect ratio
+            page_w = 612.0
+            page_h = round(page_w * (height / float(width)), 2)
+            # Cap extreme panoramic aspect ratios smoothly
+            if page_h > 1400.0:
+                page_h = 1400.0
+                page_w = round(page_h * (width / float(height)), 2)
+
+            page = out_doc.new_page(width=page_w, height=page_h)
+            page.insert_image(page.rect, stream=jpeg_bytes)
+
+        return out_doc.tobytes(deflate=True)
+    finally:
+        out_doc.close()
+
+
+def is_ocr_text_low_quality(text: str) -> bool:
+    """Heuristic detecting sparse, blurry, garbled, or non-Latin Tesseract output."""
+    cleaned = (text or "").strip()
+    non_ws = re.sub(r"\s+", "", cleaned)
+    if len(non_ws) < 60:
+        return True
+
+    # Count normal alphanumeric, CJK characters, and common document punctuation
+    good_chars = sum(
+        1
+        for ch in non_ws
+        if ch.isalnum() or ch in ".,;:$€£¥%()/-+#@&'\"!?|[]"
+    )
+    if (good_chars / len(non_ws)) < 0.72:
+        return True
+
+    # Strong alphanumeric + CJK core ratio catches symbol soup (e.g. `| ~ ^ ; _ !`)
+    alnum_chars = sum(1 for ch in non_ws if ch.isalnum())
+    if (alnum_chars / len(non_ws)) < 0.58:
+        return True
+
+    tokens = [t for t in re.split(r"\s+", cleaned) if t]
+    if len(tokens) >= 12:
+        single_char_ratio = sum(1 for t in tokens if len(t) == 1 and not t.isdigit()) / len(tokens)
+        if single_char_ratio > 0.35:
+            return True
+
+    return False
+
+
+def render_page_jpeg_base64(
+    pdf_bytes: bytes,
+    page_number: int,
+    max_dim: int = 1600,
+    quality: int = 84,
+) -> str:
+    """Render a 1-indexed PDF page to a compact base64 JPEG string for Vision OCR."""
+    doc = validate_pdf_bytes(pdf_bytes)
+    try:
+        if page_number < 1 or page_number > doc.page_count:
+            raise ValueError(f"Page {page_number} out of range.")
+        page = doc.load_page(page_number - 1)
+        rect = page.rect
+        longest_pt = max(rect.width, rect.height, 1.0)
+        zoom = min(2.4, max(1.0, max_dim / longest_pt))
+        pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+        img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        if max(img.size) > max_dim:
+            scale = max_dim / float(max(img.size))
+            img = img.resize(
+                (max(1, int(img.width * scale)), max(1, int(img.height * scale))),
+                Image.Resampling.LANCZOS,
+            )
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=quality, optimize=True)
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+    finally:
+        doc.close()
+
+
 def is_ocr_available() -> bool:
     """Return True if Tesseract OCR binary is installed for PyMuPDF OCR fallback."""
     if not hasattr(fitz.Page, "get_textpage_ocr"):
@@ -344,8 +491,24 @@ def _dedupe_rects(rects: Iterable[fitz.Rect]) -> list[fitz.Rect]:
     return unique
 
 
-def _search_by_word_alignment(page: fitz.Page, quote: str) -> list[fitz.Rect]:
-    """Fallback alignment against page word boxes when quotes wrap lines or tables."""
+def _tokens_match(wt: str, qt: str, allow_fuzzy: bool = False) -> bool:
+    if wt == qt:
+        return True
+    if not allow_fuzzy or not wt or not qt:
+        return False
+    if len(wt) < 3 or len(qt) < 3:
+        return False
+    return fuzz.ratio(wt, qt) >= 78.0
+
+
+def _search_by_word_alignment(
+    page: fitz.Page,
+    quote: str,
+    textpage: Any = None,
+    min_score: float = 0.75,
+    allow_fuzzy: bool = False,
+) -> list[fitz.Rect]:
+    """Fallback alignment against page word boxes when quotes wrap lines, tables, or OCR."""
     quote_tokens = [
         _normalize_word_token(tok)
         for tok in quote.split()
@@ -354,7 +517,11 @@ def _search_by_word_alignment(page: fitz.Page, quote: str) -> list[fitz.Rect]:
     if len(quote_tokens) < 2:
         return []
 
-    raw_words = page.get_text("words") or []
+    raw_words = (
+        page.get_text("words", textpage=textpage)
+        if textpage is not None
+        else page.get_text("words")
+    ) or []
     if not raw_words:
         return []
 
@@ -375,9 +542,13 @@ def _search_by_word_alignment(page: fitz.Page, quote: str) -> list[fitz.Rect]:
     max_win = min(p_len, max(q_len, int(q_len * 1.25) + 2))
 
     # Fast anchor positions where first or second quote token appears
-    anchor_tokens = set(quote_tokens[: min(3, q_len)])
+    anchor_tokens = quote_tokens[: min(3, q_len)]
+    anchor_set = set(anchor_tokens)
     candidate_starts = [
-        i for i, tok in enumerate(page_tokens) if tok in anchor_tokens
+        i
+        for i, tok in enumerate(page_tokens)
+        if tok in anchor_set
+        or (allow_fuzzy and any(_tokens_match(tok, at, True) for at in anchor_tokens))
     ]
     if not candidate_starts:
         candidate_starts = list(range(0, p_len))
@@ -395,13 +566,13 @@ def _search_by_word_alignment(page: fitz.Page, quote: str) -> list[fitz.Rect]:
             for wt in window_tokens:
                 if not wt:
                     continue
-                if qi < q_len and wt == quote_tokens[qi]:
+                if qi < q_len and _tokens_match(wt, quote_tokens[qi], allow_fuzzy):
                     matched_seq += 1
                     qi += 1
-                elif wt in quote_set:
+                elif wt in quote_set or allow_fuzzy:
                     # Look ahead slightly in quote_tokens
                     for look in range(qi + 1, min(q_len, qi + 4)):
-                        if wt == quote_tokens[look]:
+                        if _tokens_match(wt, quote_tokens[look], allow_fuzzy):
                             matched_seq += 1
                             qi = look + 1
                             break
@@ -410,7 +581,7 @@ def _search_by_word_alignment(page: fitz.Page, quote: str) -> list[fitz.Rect]:
                 best_score = score
                 best_span = (start, end)
 
-    if best_score < 0.75 or best_span is None:
+    if best_score < min_score or best_span is None:
         return []
 
     start, end = best_span
@@ -490,13 +661,36 @@ def _find_highlight_rects(page: fitz.Page, quote: str) -> tuple[list[fitz.Rect],
         if chunk_rects:
             return _dedupe_rects(chunk_rects), "ngram_search"
 
-    # Tier 6: OCR textpage fallback for scanned image-only pages when Tesseract is installed
+    # Tier 6: OCR textpage fallback for scanned / photographed pages when Tesseract is installed
     if len(re.sub(r"\s+", "", page.get_text("text") or "")) < 15 and is_ocr_available():
         try:
             tp = page.get_textpage_ocr(flags=0, language="eng", dpi=200, full=True)
             rects = page.search_for(normalized or raw_clean, flags=search_flags, textpage=tp)
             if rects:
                 return _dedupe_rects(rects), "ocr_search"
+
+            # Fuzzy word alignment bridges minor OCR typos between Vision OCR quotes and Tesseract boxes
+            ocr_aligned = _search_by_word_alignment(
+                page,
+                cleaned_for_align,
+                textpage=tp,
+                min_score=0.60,
+                allow_fuzzy=True,
+            )
+            if ocr_aligned:
+                return ocr_aligned, "ocr_word_alignment"
+
+            # Shorter clause/segment fallback on OCR textpage
+            ocr_seg_rects: list[fitz.Rect] = []
+            for seg in raw_segments:
+                seg = seg.strip(" -–—.,;:")
+                if len(seg) < 6:
+                    continue
+                found = page.search_for(seg, flags=search_flags, textpage=tp)
+                if found:
+                    ocr_seg_rects.extend(found)
+            if ocr_seg_rects:
+                return _dedupe_rects(ocr_seg_rects), "ocr_segment_search"
         except Exception:
             pass
 

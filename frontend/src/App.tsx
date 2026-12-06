@@ -200,7 +200,11 @@ export default function App() {
           }
         );
         setAudit(result);
-        setActiveSampleId(params.file ? null : params.sampleId ?? null);
+        setActiveSampleId(
+          params.file || (params.files && params.files.length > 0)
+            ? null
+            : params.sampleId ?? null
+        );
         setActiveFilter("ALL");
 
         const focusedOmission = focusId
@@ -573,7 +577,7 @@ export default function App() {
                   className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-5 py-3 text-sm font-semibold text-white hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
                 >
                   <FileUp className="h-4 w-4" />
-                  Upload PDF &amp; Summary
+                  Upload PDF or Photo
                 </button>
               </div>
             </section>
@@ -673,7 +677,7 @@ export default function App() {
       <footer className="mt-auto border-t border-slate-200/70 bg-white pwa-safe-bottom">
         <div className="mx-auto flex max-w-[1400px] items-center justify-between gap-2 px-4 sm:px-6 py-3 text-xs text-slate-400">
           <span>
-            {health?.ocr_available ? "Digital & scanned PDFs (OCR enabled)" : "Digital PDFs (install Tesseract for OCR)"}
+            {health?.ocr_available ? "PDFs & camera photos (OCR enabled)" : "PDFs & camera photos (Vision OCR)"}
             {health
               ? ` · ${byok?.apiKey ? `Live BYOK (${byok.model || health.model})` : health.mock_llm ? "Demo mode" : health.model}`
               : ""}

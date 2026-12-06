@@ -93,6 +93,7 @@ class ExtractedDocument(BaseModel):
     total_chars: int = 0
     is_scanned_warning: bool = False
     ocr_used: bool = False
+    vision_ocr_used: bool = False
 
 
 class NumericDiff(BaseModel):
@@ -281,6 +282,7 @@ class AuditResponse(BaseModel):
     model_used: Optional[str] = None
     scanned_pdf_warning: bool = False
     ocr_used: bool = False
+    vision_ocr_used: bool = False
 
 
 class CorrectedSummaryResponse(BaseModel):

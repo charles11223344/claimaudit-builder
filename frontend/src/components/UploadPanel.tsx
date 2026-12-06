@@ -1,6 +1,26 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, CheckCircle2, ChevronDown, ChevronUp, FileUp, KeyRound, Loader2, X } from "lucide-react";
+import {
+  AlertCircle,
+  Camera,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  FileUp,
+  KeyRound,
+  Loader2,
+  Plus,
+  X,
+} from "lucide-react";
 import type { ByokConfig, HealthQuota, RunAuditParams, SamplePackMetadata } from "../types";
+import { compressPhotoFile, isImageFile, isPdfFile } from "../utils/imageCompress";
+
+const MAX_PHOTO_PAGES = 12;
+
+interface SelectedPhotoItem {
+  id: string;
+  file: File;
+  previewUrl: string;
+}
 
 export const BYOK_STORAGE_KEY = "claimaudit_byok_v1";
 
@@ -60,6 +80,8 @@ export function UploadPanel({
   const [mode, setMode] = useState<"paste" | "self_audit">("paste");
   const [sourceMode, setSourceMode] = useState<"upload" | "sample">("upload");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedPhotos, setSelectedPhotos] = useState<SelectedPhotoItem[]>([]);
+  const [isCompressing, setIsCompressing] = useState<boolean>(false);
   const [selectedSampleId, setSelectedSampleId] = useState<string>(
     samples[0]?.sample_id ?? ""
   );
@@ -78,6 +100,17 @@ export function UploadPanel({
   const [localError, setLocalError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const photosRef = useRef<SelectedPhotoItem[]>([]);
+  photosRef.current = selectedPhotos;
+
+  useEffect(() => {
+    return () => {
+      for (const item of photosRef.current) {
+        URL.revokeObjectURL(item.previewUrl);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
@@ -96,21 +129,90 @@ export function UploadPanel({
 
   if (!isOpen) return null;
 
-  const validateAndSetFile = (file: File | null) => {
+  const clearPhotos = () => {
+    setSelectedPhotos((prev) => {
+      for (const item of prev) URL.revokeObjectURL(item.previewUrl);
+      return [];
+    });
+  };
+
+  const removePhoto = (id: string) => {
+    setSelectedPhotos((prev) => {
+      const target = prev.find((p) => p.id === id);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((p) => p.id !== id);
+    });
+  };
+
+  const handleIncomingFiles = async (fileList: FileList | File[] | null, appendPhotos = false) => {
     setLocalError(null);
-    if (!file) {
+    if (!fileList || fileList.length === 0) return;
+
+    const incoming = Array.from(fileList);
+    const pdfs = incoming.filter(isPdfFile);
+    const images = incoming.filter(isImageFile);
+
+    if (pdfs.length === 0 && images.length === 0) {
+      setLocalError("Only PDF (.pdf) and photo images (.jpg, .png, .webp) are supported.");
+      return;
+    }
+    if (pdfs.length > 0 && images.length > 0) {
+      setLocalError("Please choose either a PDF file or photo images, not both together.");
+      return;
+    }
+
+    if (pdfs.length > 0) {
+      if (pdfs.length > 1) {
+        setLocalError("Please choose one PDF file at a time (or multiple photos).");
+        return;
+      }
+      const pdf = pdfs[0];
+      if (pdf.size > maxFileMb * 1024 * 1024) {
+        setLocalError(`File exceeds the ${maxFileMb} MB size limit.`);
+        return;
+      }
+      clearPhotos();
+      setSelectedFile(pdf);
+      return;
+    }
+
+    // Handle 1+ camera/gallery photos with lightweight client-side compression
+    const baseCount = appendPhotos ? selectedPhotos.length : 0;
+    if (baseCount + images.length > MAX_PHOTO_PAGES) {
+      setLocalError(`Maximum ${MAX_PHOTO_PAGES} photo pages per audit.`);
+      return;
+    }
+
+    setIsCompressing(true);
+    try {
+      const compressed = await Promise.all(images.map((img) => compressPhotoFile(img)));
+      const existingBytes = appendPhotos
+        ? selectedPhotos.reduce((acc, p) => acc + p.file.size, 0)
+        : 0;
+      const addedBytes = compressed.reduce((acc, f) => acc + f.size, 0);
+      if (existingBytes + addedBytes > maxFileMb * 1024 * 1024) {
+        setLocalError(`Total photo size exceeds the ${maxFileMb} MB limit. Remove a page or retake.`);
+        return;
+      }
+
+      const newItems: SelectedPhotoItem[] = compressed.map((f, idx) => ({
+        id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 7)}`,
+        file: f,
+        previewUrl: URL.createObjectURL(f),
+      }));
+
       setSelectedFile(null);
-      return;
+      if (appendPhotos) {
+        setSelectedPhotos((prev) => [...prev, ...newItems]);
+      } else {
+        setSelectedPhotos((prev) => {
+          for (const item of prev) URL.revokeObjectURL(item.previewUrl);
+          return newItems;
+        });
+      }
+    } finally {
+      setIsCompressing(false);
     }
-    if (!file.name.toLowerCase().endsWith(".pdf")) {
-      setLocalError("Only PDF files (.pdf) are supported.");
-      return;
-    }
-    if (file.size > maxFileMb * 1024 * 1024) {
-      setLocalError(`File exceeds the ${maxFileMb} MB size limit.`);
-      return;
-    }
-    setSelectedFile(file);
   };
 
   const handleSampleChange = (sampleId: string) => {
@@ -123,8 +225,8 @@ export function UploadPanel({
     e.preventDefault();
     setLocalError(null);
 
-    if (sourceMode === "upload" && !selectedFile) {
-      setLocalError("Please choose a PDF file.");
+    if (sourceMode === "upload" && !selectedFile && selectedPhotos.length === 0) {
+      setLocalError("Please choose a PDF file or take a photo of your document.");
       return;
     }
     if (sourceMode === "sample" && !selectedSampleId) {
@@ -155,7 +257,11 @@ export function UploadPanel({
     }
 
     await onSubmit({
-      file: sourceMode === "upload" ? selectedFile : null,
+      file: sourceMode === "upload" && selectedPhotos.length === 0 ? selectedFile : null,
+      files:
+        sourceMode === "upload" && selectedPhotos.length > 0
+          ? selectedPhotos.map((p) => p.file)
+          : null,
       sampleId: sourceMode === "sample" ? selectedSampleId : null,
       summaryText: mode === "paste" ? summaryText.trim() : undefined,
       autoGenerateSummary: mode === "self_audit",
@@ -182,7 +288,7 @@ export function UploadPanel({
       <div className="relative z-10 flex h-full w-full max-w-lg flex-col bg-white shadow-xl border-l border-slate-200">
         <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
           <h2 id="upload-panel-title" className="text-base font-semibold text-slate-900">
-            Audit a PDF
+            Audit PDF or Photo
           </h2>
           <button
             type="button"
@@ -199,7 +305,7 @@ export function UploadPanel({
           {/* Source PDF */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <label className="text-xs font-medium text-slate-700">Source PDF</label>
+              <label className="text-xs font-medium text-slate-700">Source Document</label>
               <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs">
                 <button
                   type="button"
@@ -227,51 +333,158 @@ export function UploadPanel({
             </div>
 
             {sourceMode === "upload" ? (
-              <div
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setIsDragging(true);
-                }}
-                onDragLeave={() => setIsDragging(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setIsDragging(false);
-                  validateAndSetFile(e.dataTransfer.files?.[0] ?? null);
-                }}
-                onClick={() => fileInputRef.current?.click()}
-                className={`flex flex-col items-center justify-center rounded-xl border border-dashed px-4 py-6 text-center transition-colors cursor-pointer ${
-                  isDragging
-                    ? "border-slate-900 bg-slate-50"
-                    : selectedFile
-                      ? "border-emerald-300 bg-emerald-50/40"
-                      : "border-slate-300 bg-slate-50/50 hover:border-slate-400"
-                }`}
-              >
+              <div className="space-y-2.5">
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".pdf,application/pdf"
+                  accept=".pdf,application/pdf,.jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
+                  multiple
                   className="hidden"
-                  onChange={(e) => validateAndSetFile(e.target.files?.[0] ?? null)}
+                  onChange={(e) => {
+                    void handleIncomingFiles(e.target.files, selectedPhotos.length > 0);
+                    e.target.value = "";
+                  }}
                 />
-                {selectedFile ? (
-                  <>
-                    <CheckCircle2 className="h-6 w-6 text-emerald-600 mb-1.5" />
-                    <p className="text-sm font-medium text-slate-900">{selectedFile.name}</p>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB · Click to change
-                    </p>
-                  </>
+                <input
+                  ref={cameraInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                  onChange={(e) => {
+                    void handleIncomingFiles(e.target.files, true);
+                    e.target.value = "";
+                  }}
+                />
+
+                {selectedPhotos.length > 0 ? (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/35 p-3 space-y-2.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-medium text-slate-800">
+                        {selectedPhotos.length} photo page{selectedPhotos.length > 1 ? "s" : ""} ·{" "}
+                        {(
+                          selectedPhotos.reduce((acc, p) => acc + p.file.size, 0) /
+                          (1024 * 1024)
+                        ).toFixed(2)}{" "}
+                        MB
+                      </span>
+                      <button
+                        type="button"
+                        onClick={clearPhotos}
+                        className="text-slate-500 hover:text-slate-900 underline cursor-pointer"
+                      >
+                        Clear all
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-4 gap-2">
+                      {selectedPhotos.map((item, idx) => (
+                        <div
+                          key={item.id}
+                          className="relative aspect-[3/4] overflow-hidden rounded-lg border border-slate-200 bg-white"
+                        >
+                          <img
+                            src={item.previewUrl}
+                            alt={`Captured page ${idx + 1}`}
+                            className="h-full w-full object-cover"
+                          />
+                          <span className="absolute bottom-1 left-1 rounded bg-slate-900/75 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                            P{idx + 1}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => removePhoto(item.id)}
+                            className="absolute top-1 right-1 flex h-5 w-5 items-center justify-center rounded-full bg-slate-900/75 text-white hover:bg-rose-600 cursor-pointer"
+                            aria-label={`Remove page ${idx + 1}`}
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                      ))}
+
+                      {selectedPhotos.length < MAX_PHOTO_PAGES && (
+                        <button
+                          type="button"
+                          disabled={isCompressing}
+                          onClick={() => cameraInputRef.current?.click()}
+                          className="flex aspect-[3/4] flex-col items-center justify-center gap-1 rounded-lg border border-dashed border-slate-300 bg-white text-[10px] font-medium text-slate-600 hover:border-slate-500 hover:text-slate-900 cursor-pointer"
+                        >
+                          <Plus className="h-4 w-4" />
+                          <span>Add page</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between pt-0.5 text-[11px] text-slate-500">
+                      <span>Auto-compressed · Vision + OCR ready</span>
+                      <button
+                        type="button"
+                        disabled={isCompressing}
+                        onClick={() => fileInputRef.current?.click()}
+                        className="font-medium text-slate-700 hover:text-slate-900 underline cursor-pointer"
+                      >
+                        Add from gallery
+                      </button>
+                    </div>
+                  </div>
                 ) : (
-                  <>
-                    <FileUp className="h-6 w-6 text-slate-400 mb-1.5" />
-                    <p className="text-sm text-slate-700">
-                      Drop PDF here or <span className="font-medium underline">browse</span>
-                    </p>
-                    <p className="text-xs text-slate-400 mt-1">
-                      Max {maxFileMb} MB · Max {maxPages} pages
-                    </p>
-                  </>
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsDragging(true);
+                    }}
+                    onDragLeave={() => setIsDragging(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setIsDragging(false);
+                      void handleIncomingFiles(e.dataTransfer.files, false);
+                    }}
+                    onClick={() => fileInputRef.current?.click()}
+                    className={`flex flex-col items-center justify-center rounded-xl border border-dashed px-4 py-5 text-center transition-colors cursor-pointer ${
+                      isDragging
+                        ? "border-slate-900 bg-slate-50"
+                        : selectedFile
+                          ? "border-emerald-300 bg-emerald-50/40"
+                          : "border-slate-300 bg-slate-50/50 hover:border-slate-400"
+                    }`}
+                  >
+                    {isCompressing ? (
+                      <>
+                        <Loader2 className="h-6 w-6 animate-spin text-slate-500 mb-1.5" />
+                        <p className="text-xs font-medium text-slate-700">Optimizing photo…</p>
+                      </>
+                    ) : selectedFile ? (
+                      <>
+                        <CheckCircle2 className="h-6 w-6 text-emerald-600 mb-1.5" />
+                        <p className="text-sm font-medium text-slate-900">{selectedFile.name}</p>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB · Click to change
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <FileUp className="h-6 w-6 text-slate-400 mb-1.5" />
+                        <p className="text-sm text-slate-700">
+                          Drop PDF or photos here, or <span className="font-medium underline">browse</span>
+                        </p>
+                        <p className="text-xs text-slate-400 mt-1">
+                          PDF, JPG, PNG, WebP · Max {maxFileMb} MB · Up to {maxPages} PDF pages / {MAX_PHOTO_PAGES} photos
+                        </p>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {selectedPhotos.length === 0 && (
+                  <button
+                    type="button"
+                    disabled={isLoading || isCompressing}
+                    onClick={() => cameraInputRef.current?.click()}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:border-slate-300 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <Camera className="h-4 w-4 text-slate-500" />
+                    <span>Take photo of paper document</span>
+                  </button>
                 )}
               </div>
             ) : (
@@ -499,11 +712,13 @@ export function UploadPanel({
             </button>
             <button
               type="submit"
-              disabled={isLoading}
+              disabled={isLoading || isCompressing}
               className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-5 py-2 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer disabled:opacity-50"
             >
-              {isLoading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              <span>{isLoading ? "Auditing…" : "Run Audit"}</span>
+              {(isLoading || isCompressing) && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>
+                {isCompressing ? "Optimizing…" : isLoading ? "Auditing…" : "Run Audit"}
+              </span>
             </button>
           </div>
         </form>
