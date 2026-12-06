@@ -31,7 +31,7 @@ export function buildMarkdownReport(audit: AuditResponse): string {
     `- **Pages:** ${audit.page_count}`,
     `- **Trust Score:** **${audit.trust_score} / 100**`,
     `- **Scoring Formula:** \`${audit.formula_note}\``,
-    `- **Model:** ${audit.model_used ?? "configured LLM"}`,
+    `- **Verification Mode:** ${audit.model_used?.startsWith("mock") ? "Demo Mode" : "Live AI + Deterministic Verifier"}`,
     `- **Summary Mode:** ${audit.generated_summary ? "AI Self-Generated & Audited" : "Audited Pasted Summary"}`,
     ``,
     `## Verdict Breakdown`,
@@ -121,6 +121,7 @@ export function downloadMarkdownReport(audit: AuditResponse): void {
 }
 
 export function downloadJsonReport(audit: AuditResponse): void {
-  const json = JSON.stringify(audit, null, 2);
+  const { model_used: _omitModel, ...sanitized } = audit;
+  const json = JSON.stringify(sanitized, null, 2);
   triggerDownload(json, `${slugify(audit.document_title)}-audit.json`, "application/json;charset=utf-8");
 }
