@@ -783,7 +783,7 @@ export default function App() {
           <span className="truncate">
             {health?.ocr_available ? "PDFs & camera photos · OCR ready" : "PDFs & camera photos · Vision OCR"}
             {health
-              ? ` · ${byok?.apiKey ? `BYOK (${byok.model || health.model})` : health.mock_llm ? "Demo mode" : health.model}`
+              ? ` · ${byok?.apiKey ? "Custom API key" : health.mock_llm ? "Demo mode" : "Live AI"}`
               : ""}
             {health?.quota?.enabled && !byok?.apiKey
               ? health.quota.owner_unlocked
