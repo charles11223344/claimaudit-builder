@@ -247,10 +247,10 @@ export function UploadPanel({
       setLocalError("Please choose a sample PDF.");
       return;
     }
-    if (mode === "paste" && !summaryText.trim()) {
-      setLocalError("Paste a summary to verify, or switch to AI Self-Audit.");
-      return;
-    }
+
+    const trimmedSummary = summaryText.trim();
+    const shouldAutoSummarize =
+      mode === "self_audit" || (sourceMode === "upload" && !trimmedSummary);
 
     const nextByok: ByokConfig | null = apiKey.trim()
       ? {
@@ -277,8 +277,8 @@ export function UploadPanel({
           ? selectedPhotos.map((p) => p.file)
           : null,
       sampleId: sourceMode === "sample" ? selectedSampleId : null,
-      summaryText: mode === "paste" ? summaryText.trim() : undefined,
-      autoGenerateSummary: mode === "self_audit",
+      summaryText: !shouldAutoSummarize && trimmedSummary ? trimmedSummary : undefined,
+      autoGenerateSummary: shouldAutoSummarize,
       byok: nextByok,
     });
   };
@@ -588,21 +588,24 @@ export function UploadPanel({
             </div>
           </div>
 
-          {/* Summary Textarea */}
+          {/* Summary Textarea (Optional — blank automatically runs Auto-Summarize & Audit) */}
           {mode === "paste" ? (
             <div className="flex-1 flex flex-col">
-              <label
-                htmlFor="summary-textarea"
-                className="text-[12px] font-semibold tracking-[-0.01em] text-[#1d1d1f] mb-1.5"
-              >
-                Summary Text
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label
+                  htmlFor="summary-textarea"
+                  className="text-[12px] font-semibold tracking-[-0.01em] text-[#1d1d1f]"
+                >
+                  Summary Text
+                </label>
+                <span className="text-[11px] text-[#86868b]">Optional</span>
+              </div>
               <textarea
                 id="summary-textarea"
                 rows={7}
                 value={summaryText}
                 onChange={(e) => setSummaryText(e.target.value)}
-                placeholder="Paste the AI summary or memo you want checked against the document…"
+                placeholder="Optional — paste an AI summary to verify, or leave blank to auto-summarize and audit the document…"
                 className="w-full flex-1 rounded-[18px] border border-black/[0.09] bg-[#f5f5f7]/55 px-4 py-3 text-[13.5px] leading-relaxed text-[#1d1d1f] placeholder:text-[#86868b] focus:bg-white focus:border-[#0071e3] focus:ring-3 focus:ring-[#0071e3]/15 focus:outline-none transition-all resize-y"
               />
             </div>
