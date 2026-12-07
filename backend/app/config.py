@@ -55,6 +55,13 @@ class Settings(BaseSettings):
     feedback_emit_stdout: bool = True
     feedback_webhook_url: str = ""
 
+    # Anonymous aggregate visitor counter (never stores raw IP or raw cookies)
+    visitor_counter_enabled: bool = True
+    visitor_stats_path: str = ""
+    visitor_hash_salt: str = ""
+    upstash_redis_rest_url: str = ""
+    upstash_redis_rest_token: str = ""
+
     # 100% Air-Gapped / Local Privacy Mode (e.g. Ollama offline compose)
     offline_privacy_mode: bool = False
     disable_url_fetch: bool = False

@@ -215,6 +215,17 @@ export interface HealthResponse {
   quota?: HealthQuota | null;
 }
 
+export interface VisitorStatsResponse {
+  enabled: boolean;
+  unique_visitors: number;
+  total_views: number;
+  today_visitors: number;
+  today_views: number;
+  persistent: boolean;
+  backend: string;
+  counted: boolean;
+}
+
 export interface RunAuditParams {
   file?: File | null;
   files?: File[] | null;
