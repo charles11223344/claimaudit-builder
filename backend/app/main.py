@@ -591,6 +591,68 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+CANONICAL_SITE_URL = "https://claimaudit-builder.me"
+_CANONICAL_HTML_PATHS = {"/", "/privacy"}
+
+
+def _extract_request_hostname(headers: list[tuple[bytes, bytes]]) -> str:
+    """Read lowercased hostname (without port) from X-Forwarded-Host or Host."""
+    xfh = ""
+    host = ""
+    for raw_k, raw_v in headers:
+        key = raw_k.lower()
+        if key == b"x-forwarded-host" and not xfh:
+            xfh = raw_v.decode("latin-1", errors="ignore")
+        elif key == b"host" and not host:
+            host = raw_v.decode("latin-1", errors="ignore")
+    candidate = (xfh.split(",")[0] if xfh else host).strip().lower()
+    if not candidate:
+        return ""
+    if candidate.startswith("["):
+        end = candidate.find("]")
+        return candidate[1:end] if end != -1 else candidate
+    return candidate.split(":", 1)[0].rstrip(".")
+
+
+class _MirrorNoindexMiddleware:
+    """Pure ASGI middleware preventing search engines from indexing *.onrender.com mirrors."""
+
+    def __init__(self, asgi_app) -> None:
+        self.app = asgi_app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        hostname = _extract_request_hostname(scope.get("headers") or [])
+        if not hostname.endswith(".onrender.com"):
+            await self.app(scope, receive, send)
+            return
+
+        method = (scope.get("method") or "").upper()
+        path = scope.get("path") or "/"
+
+        async def send_with_noindex(message) -> None:
+            if message.get("type") == "http.response.start":
+                raw_headers = list(message.get("headers") or [])
+                existing_keys = {k.lower() for k, _ in raw_headers}
+                if b"x-robots-tag" not in existing_keys:
+                    raw_headers.append((b"x-robots-tag", b"noindex, nofollow"))
+                if (
+                    method in {"GET", "HEAD"}
+                    and path in _CANONICAL_HTML_PATHS
+                    and b"link" not in existing_keys
+                ):
+                    canonical_val = f'<{CANONICAL_SITE_URL}{path}>; rel="canonical"'.encode("ascii")
+                    raw_headers.append((b"link", canonical_val))
+                message = {**message, "headers": raw_headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_noindex)
+
+
+app.add_middleware(_MirrorNoindexMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -2475,6 +2537,8 @@ _PRIVACY_HTML = """<!doctype html>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Privacy Policy — ClaimAudit</title>
+  <meta name="description" content="ClaimAudit Privacy Policy: stateless, zero-login PDF and AI summary verification with zero document storage." />
+  <link rel="canonical" href="https://claimaudit-builder.me/privacy" />
   <style>
     :root { color-scheme: light; }
     body {
@@ -2584,7 +2648,72 @@ _PRIVACY_HTML = """<!doctype html>
 """
 
 
-@app.get("/privacy", response_class=HTMLResponse, include_in_schema=False)
+_DEFAULT_ROBOTS_TXT = (
+    "User-agent: *\n"
+    "Allow: /\n"
+    "Disallow: /api/\n\n"
+    f"Sitemap: {CANONICAL_SITE_URL}/sitemap.xml\n"
+)
+
+_DEFAULT_SITEMAP_XML = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n'
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+    "  <url>\n"
+    f"    <loc>{CANONICAL_SITE_URL}/</loc>\n"
+    "    <lastmod>2026-12-07</lastmod>\n"
+    "    <changefreq>weekly</changefreq>\n"
+    "    <priority>1.0</priority>\n"
+    "  </url>\n"
+    "  <url>\n"
+    f"    <loc>{CANONICAL_SITE_URL}/privacy</loc>\n"
+    "    <lastmod>2026-12-07</lastmod>\n"
+    "    <changefreq>monthly</changefreq>\n"
+    "    <priority>0.3</priority>\n"
+    "  </url>\n"
+    "</urlset>\n"
+)
+
+FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
+FRONTEND_DIST_DIR = FRONTEND_DIR / "dist"
+FRONTEND_PUBLIC_DIR = FRONTEND_DIR / "public"
+FRONTEND_INDEX_FILE = FRONTEND_DIST_DIR / "index.html"
+
+
+@app.api_route("/robots.txt", methods=["GET", "HEAD"], include_in_schema=False)
+async def robots_txt() -> Response:
+    """Serve robots.txt with exact text/plain MIME type (never SPA HTML fallback)."""
+    for candidate in (FRONTEND_DIST_DIR / "robots.txt", FRONTEND_PUBLIC_DIR / "robots.txt"):
+        if candidate.is_file():
+            return FileResponse(
+                str(candidate),
+                media_type="text/plain; charset=utf-8",
+                headers={"Cache-Control": "public, max-age=3600"},
+            )
+    return Response(
+        content=_DEFAULT_ROBOTS_TXT,
+        media_type="text/plain; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
+@app.api_route("/sitemap.xml", methods=["GET", "HEAD"], include_in_schema=False)
+async def sitemap_xml() -> Response:
+    """Serve XML sitemap with exact application/xml MIME type for Google Search Console."""
+    for candidate in (FRONTEND_DIST_DIR / "sitemap.xml", FRONTEND_PUBLIC_DIR / "sitemap.xml"):
+        if candidate.is_file():
+            return FileResponse(
+                str(candidate),
+                media_type="application/xml; charset=utf-8",
+                headers={"Cache-Control": "public, max-age=3600"},
+            )
+    return Response(
+        content=_DEFAULT_SITEMAP_XML,
+        media_type="application/xml; charset=utf-8",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
+@app.api_route("/privacy", methods=["GET", "HEAD"], response_class=HTMLResponse, include_in_schema=False)
 async def privacy_policy_page() -> HTMLResponse:
     """Serve the hosted Privacy Policy page required by the web app and Chrome Web Store."""
     return HTMLResponse(content=_PRIVACY_HTML, headers={"Cache-Control": "public, max-age=3600"})
@@ -2594,9 +2723,6 @@ async def privacy_policy_page() -> HTMLResponse:
 # Conditional Static Frontend Mount (Single-Service Production Deployment)
 # ---------------------------------------------------------------------------
 
-
-FRONTEND_DIST_DIR = Path(__file__).resolve().parents[2] / "frontend" / "dist"
-FRONTEND_INDEX_FILE = FRONTEND_DIST_DIR / "index.html"
 
 if FRONTEND_DIST_DIR.is_dir() and FRONTEND_INDEX_FILE.is_file():
     assets_dir = FRONTEND_DIST_DIR / "assets"
