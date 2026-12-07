@@ -101,13 +101,28 @@ class CachedAuditEntry:
 
 
 class AuditCache:
-    """Thread-safe bounded LRU cache with TTL expiration for ephemeral audit sessions."""
+    """Thread-safe bounded LRU cache with TTL & total-byte cap for ephemeral audit sessions."""
 
-    def __init__(self, max_size: int = 20, ttl_seconds: int = 3600) -> None:
+    def __init__(
+        self,
+        max_size: int = 20,
+        ttl_seconds: int = 3600,
+        max_bytes: Optional[int] = None,
+    ) -> None:
         self.max_size = max(1, max_size)
         self.ttl_seconds = max(1, ttl_seconds)
+        self.max_bytes = max(1, max_bytes) if max_bytes is not None else None
         self._store: OrderedDict[str, CachedAuditEntry] = OrderedDict()
         self._lock = threading.Lock()
+
+    @staticmethod
+    def _entry_bytes(entry: CachedAuditEntry) -> int:
+        return len(entry.pdf_bytes) + sum(
+            len(r.png_bytes) for r in entry.rendered_pages.values()
+        )
+
+    def _total_bytes_locked(self) -> int:
+        return sum(self._entry_bytes(e) for e in self._store.values())
 
     def _evict_expired_locked(self, now: float) -> None:
         expired_keys = [
@@ -117,6 +132,13 @@ class AuditCache:
         ]
         for key in expired_keys:
             self._store.pop(key, None)
+
+    def _evict_over_budget_locked(self) -> None:
+        while len(self._store) > self.max_size:
+            self._store.popitem(last=False)
+        if self.max_bytes is not None:
+            while len(self._store) > 1 and self._total_bytes_locked() > self.max_bytes:
+                self._store.popitem(last=False)
 
     def put(
         self,
@@ -147,9 +169,20 @@ class AuditCache:
             self._evict_expired_locked(now)
             self._store[audit_id] = entry
             self._store.move_to_end(audit_id)
-            while len(self._store) > self.max_size:
-                self._store.popitem(last=False)
+            self._evict_over_budget_locked()
         return entry
+
+    def cache_rendered_page(
+        self,
+        entry: CachedAuditEntry,
+        cache_key: tuple[int, Optional[str]],
+        rendered: RenderedPageResult,
+    ) -> None:
+        with self._lock:
+            entry.rendered_pages[cache_key] = rendered
+            if entry.audit_id in self._store:
+                self._store.move_to_end(entry.audit_id)
+            self._evict_over_budget_locked()
 
     def get(self, audit_id: str) -> Optional[CachedAuditEntry]:
         now = time.monotonic()
@@ -160,6 +193,12 @@ class AuditCache:
                 return None
             self._store.move_to_end(audit_id)
             return entry
+
+    @property
+    def total_bytes(self) -> int:
+        with self._lock:
+            self._evict_expired_locked(time.monotonic())
+            return self._total_bytes_locked()
 
     def clear(self) -> None:
         with self._lock:
@@ -185,18 +224,42 @@ class CachedCompareEntry:
 
 
 class CompareCache:
-    """Thread-safe bounded LRU cache with TTL expiration for side-by-side document diff sessions."""
+    """Thread-safe bounded LRU cache with TTL & total-byte cap for document diff sessions."""
 
-    def __init__(self, max_size: int = 10, ttl_seconds: int = 3600) -> None:
+    def __init__(
+        self,
+        max_size: int = 10,
+        ttl_seconds: int = 3600,
+        max_bytes: Optional[int] = None,
+    ) -> None:
         self.max_size = max(1, max_size)
         self.ttl_seconds = max(1, ttl_seconds)
+        self.max_bytes = max(1, max_bytes) if max_bytes is not None else None
         self._store: OrderedDict[str, CachedCompareEntry] = OrderedDict()
         self._lock = threading.Lock()
+
+    @staticmethod
+    def _entry_bytes(entry: CachedCompareEntry) -> int:
+        return (
+            len(entry.v1_pdf_bytes)
+            + len(entry.v2_pdf_bytes)
+            + sum(len(r.png_bytes) for r in entry.rendered_pages.values())
+        )
+
+    def _total_bytes_locked(self) -> int:
+        return sum(self._entry_bytes(e) for e in self._store.values())
 
     def _evict_expired_locked(self, now: float) -> None:
         expired = [k for k, v in self._store.items() if (now - v.created_at) >= self.ttl_seconds]
         for k in expired:
             self._store.pop(k, None)
+
+    def _evict_over_budget_locked(self) -> None:
+        while len(self._store) > self.max_size:
+            self._store.popitem(last=False)
+        if self.max_bytes is not None:
+            while len(self._store) > 1 and self._total_bytes_locked() > self.max_bytes:
+                self._store.popitem(last=False)
 
     def put(
         self,
@@ -218,9 +281,20 @@ class CompareCache:
             self._evict_expired_locked(now)
             self._store[compare_id] = entry
             self._store.move_to_end(compare_id)
-            while len(self._store) > self.max_size:
-                self._store.popitem(last=False)
+            self._evict_over_budget_locked()
         return entry
+
+    def cache_rendered_page(
+        self,
+        entry: CachedCompareEntry,
+        cache_key: tuple[str, int, Optional[str]],
+        rendered: RenderedPageResult,
+    ) -> None:
+        with self._lock:
+            entry.rendered_pages[cache_key] = rendered
+            if entry.compare_id in self._store:
+                self._store.move_to_end(entry.compare_id)
+            self._evict_over_budget_locked()
 
     def get(self, compare_id: str) -> Optional[CachedCompareEntry]:
         now = time.monotonic()
@@ -232,18 +306,31 @@ class CompareCache:
             self._store.move_to_end(compare_id)
             return entry
 
+    @property
+    def total_bytes(self) -> int:
+        with self._lock:
+            self._evict_expired_locked(time.monotonic())
+            return self._total_bytes_locked()
+
     def clear(self) -> None:
         with self._lock:
             self._store.clear()
+
+    def __len__(self) -> int:
+        with self._lock:
+            self._evict_expired_locked(time.monotonic())
+            return len(self._store)
 
 
 audit_cache = AuditCache(
     max_size=settings.audit_cache_max_size,
     ttl_seconds=settings.audit_cache_ttl_seconds,
+    max_bytes=settings.audit_cache_max_bytes,
 )
 compare_cache = CompareCache(
     max_size=10,
     ttl_seconds=settings.audit_cache_ttl_seconds,
+    max_bytes=settings.compare_cache_max_bytes,
 )
 quota_tracker = DailyQuotaTracker()
 feedback_store = FeedbackStore(
@@ -1677,7 +1764,7 @@ async def get_compare_highlighted_page(
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        entry.rendered_pages[cache_key] = rendered
+        compare_cache.cache_rendered_page(entry, cache_key, rendered)
 
     return Response(
         content=rendered.png_bytes,
@@ -1771,7 +1858,7 @@ async def get_highlighted_page(
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        entry.rendered_pages[cache_key] = rendered
+        audit_cache.cache_rendered_page(entry, cache_key, rendered)
 
     return Response(
         content=rendered.png_bytes,

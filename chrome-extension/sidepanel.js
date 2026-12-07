@@ -4,9 +4,10 @@ const API_ORIGINS = [
 ];
 const SETTINGS_KEY = "claimaudit_ext_settings_v1";
 const PENDING_SELECTION_KEY = "claimaudit_pending_selection";
-const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const DEFAULT_MAX_FILE_MB = 30;
 
 let activeOrigin = API_ORIGINS[0];
+let maxFileMb = DEFAULT_MAX_FILE_MB;
 let sourceMode = "file";
 let activeLens = "general";
 let selectedFile = null;
@@ -150,6 +151,11 @@ async function refreshHealth() {
     const res = await apiFetch("/api/health", { headers: buildHeaders() });
     if (!res.ok) return;
     const h = await res.json();
+    if (h.limits && Number(h.limits.max_file_mb) > 0) {
+      maxFileMb = Number(h.limits.max_file_mb);
+      const hint = $("dropzone-limit-hint");
+      if (hint) hint.textContent = `or click to browse · Max ${maxFileMb} MB`;
+    }
     const line = $("quota-line");
     if (savedSettings.byokKey) {
       line.textContent = "Custom API key active (sent via header only)";
@@ -216,8 +222,8 @@ function setSelectedFile(file) {
     showError("Only PDF, Word (.docx), and image files (.jpg, .png, .webp) are supported.");
     return;
   }
-  if (file.size > MAX_FILE_BYTES) {
-    showError("File exceeds the 10 MB size limit.");
+  if (file.size > maxFileMb * 1024 * 1024) {
+    showError(`File exceeds the ${maxFileMb} MB size limit.`);
     return;
   }
   selectedFile = file;

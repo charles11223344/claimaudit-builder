@@ -567,7 +567,7 @@ def html_to_pdf_bytes(html_text: str, source_url: str) -> tuple[bytes, str]:
     return builder.finalize_bytes(), title[:130]
 
 
-async def fetch_url_as_pdf_bytes(url: str, max_pdf_bytes: int = 10 * 1024 * 1024) -> tuple[bytes, str]:
+async def fetch_url_as_pdf_bytes(url: str, max_pdf_bytes: int = 30 * 1024 * 1024) -> tuple[bytes, str]:
     """Fetch a public webpage (or direct remote .pdf URL) safely and return (pdf_bytes, title)."""
     current_url = validate_public_fetch_url(url)
     headers = {

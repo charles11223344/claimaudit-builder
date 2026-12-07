@@ -1142,7 +1142,7 @@ export default function App() {
         onUnlockAccessCode={handleUnlockAccessCode}
         onClearAccessCode={handleClearAccessCode}
         isLoading={isAuditing}
-        maxFileMb={health?.limits.max_file_mb ?? 10}
+        maxFileMb={health?.limits.max_file_mb ?? 30}
         maxPages={health?.limits.max_pages ?? 30}
         errorMessage={auditError}
       />
@@ -1244,7 +1244,7 @@ export default function App() {
               <li>Embedded text and vector tables are parsed natively; scanned PDFs fall back to Tesseract OCR when available (included in Docker).</li>
               <li>Multi-page cross-table arithmetic should still receive human review.</li>
               <li>Quotes, omissions, and Trust Scores are verified deterministically in Python; semantic nuance depends on the configured LLM.</li>
-              <li>Stateless limits: 10 MB, 30 pages, 25 claims, 60-minute in-memory cache; BYOK keys are sent via header only and never stored.</li>
+              <li>Stateless limits: {health?.limits.max_file_mb ?? 30} MB, {health?.limits.max_pages ?? 30} pages, {health?.limits.max_claims ?? 25} claims, 60-minute in-memory cache; BYOK keys are sent via header only and never stored.</li>
             </ul>
           </div>
         </div>
