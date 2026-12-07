@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { AlertTriangle, HelpCircle, Mail, MessageSquareText, Sparkles } from "lucide-react";
+import { AlertTriangle, HelpCircle, ImageDown, Mail, MessageSquareText, Sparkles } from "lucide-react";
 import { useI18n } from "../i18n";
 import type { AuditResponse, VerdictFilter } from "../types";
+import { downloadAuditShareCard } from "../utils/shareCard";
 
 interface ScoreHeaderProps {
   audit: AuditResponse;
@@ -232,6 +233,18 @@ export function ScoreHeader({
                   )}
                 </>
               )}
+              <button
+                type="button"
+                onClick={() => downloadAuditShareCard(audit)}
+                title={t(
+                  "Download 1200×630 shareable verification card PNG (no raw body text)",
+                  "下载 1200×630 高清核验战报图 PNG（不含敏感正文）"
+                )}
+                className="inline-flex items-center gap-1 rounded-full bg-black/[0.055] px-2.5 py-0.5 text-[11.5px] font-medium text-[#1d1d1f] hover:bg-black/[0.1] active:scale-[0.97] transition-all cursor-pointer"
+              >
+                <ImageDown className="h-3 w-3 text-[#6e6e73]" />
+                <span>{t("Share card", "战报图")}</span>
+              </button>
             </div>
           </div>
         </div>

@@ -1,0 +1,12 @@
+# Ollama Modelfile template for your fine-tuned ClaimAudit small model
+# Replace the GGUF path after converting merged_hf with llama.cpp's convert_hf_to_gguf.py:
+#   ollama create claimaudit-verifier -f training/Modelfile.template
+#   ./scripts/start-local-private.sh claimaudit-verifier
+
+FROM ./outputs/claimaudit-qwen2.5-3b-q4_k_m.gguf
+
+PARAMETER temperature 0.0
+PARAMETER top_p 0.9
+PARAMETER num_ctx 8192
+
+SYSTEM """You are ClaimAudit's grounded claim verifier and omission detector. Always cite exact verbatim substrings from the provided source text and output strict valid JSON. Never alter numbers, percentages, currencies, dates, sample sizes, or p-values."""

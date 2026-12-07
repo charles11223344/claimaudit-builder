@@ -1,0 +1,79 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "claimaudit"
+version = "0.6.0"
+description = "Deterministic anti-hallucination claim & numeric verifier, PDF highlighter, and MCP server for AI agents."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+authors = [
+  { name = "Charles Chen", email = "charlesdataaws@gmail.com" },
+]
+keywords = [
+  "mcp",
+  "anti-hallucination",
+  "fact-checking",
+  "pdf",
+  "llm-evaluation",
+  "ai-agents",
+  "citation-verification",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: Apache Software License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: Text Processing :: Indexing",
+]
+dependencies = [
+  "PyMuPDF>=1.24.10",
+  "rapidfuzz>=3.10.0",
+  "rank-bm25>=0.2.2",
+  "pydantic>=2.9.0",
+  "pydantic-settings>=2.6.0",
+  "Pillow>=10.4.0",
+]
+
+[project.optional-dependencies]
+server = [
+  "fastapi>=0.115.0",
+  "uvicorn[standard]>=0.32.0",
+  "python-multipart>=0.0.12",
+  "openai>=1.55.0",
+  "httpx>=0.27.0",
+  "python-dotenv>=1.0.1",
+]
+train = [
+  "torch>=2.2.0",
+  "transformers>=4.44.0",
+  "peft>=0.12.0",
+  "trl>=0.9.6",
+  "datasets>=2.20.0",
+  "accelerate>=0.33.0",
+]
+dev = [
+  "pytest>=8.3.0",
+  "httpx>=0.27.0",
+]
+
+[project.urls]
+Homepage = "https://claimaudit-builder.me"
+Repository = "https://github.com/charles11223344/claimaudit-builder"
+Issues = "https://github.com/charles11223344/claimaudit-builder/issues"
+
+[project.scripts]
+claimaudit = "claimaudit.cli:main"
+claimaudit-mcp = "claimaudit.mcp_server:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["claimaudit*", "backend*"]
+exclude = ["backend.tests*"]

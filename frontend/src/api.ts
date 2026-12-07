@@ -10,8 +10,10 @@ import type {
   FeedbackSubmission,
   HealthResponse,
   RunAuditParams,
+  RunBattleParams,
   RunCompareParams,
   SamplePackMetadata,
+  SummaryBattleResponse,
   VerifiedOmission,
 } from "./types";
 
@@ -370,6 +372,38 @@ export async function submitAuditFeedback(
   );
   if (!res.ok) throw await parseErrorResponse(res);
   return (await res.json()) as FeedbackResponse;
+}
+
+export async function runSummaryBattle(
+  params: RunBattleParams
+): Promise<SummaryBattleResponse> {
+  const form = new FormData();
+  if (params.sampleBattle) {
+    form.append("sample_battle", "true");
+  } else {
+    if (params.file) form.append("file", params.file);
+    if (params.sampleId) form.append("sample_id", params.sampleId);
+    if (params.sourceText && params.sourceText.trim()) {
+      form.append("source_text", params.sourceText.trim());
+    }
+    if (params.pageRange && params.pageRange.trim()) {
+      form.append("page_range", params.pageRange.trim());
+    }
+    if (params.lens && params.lens !== "general") {
+      form.append("lens", params.lens);
+    }
+    if (params.labelA && params.labelA.trim()) form.append("label_a", params.labelA.trim());
+    if (params.summaryA && params.summaryA.trim()) form.append("summary_a", params.summaryA.trim());
+    if (params.labelB && params.labelB.trim()) form.append("label_b", params.labelB.trim());
+    if (params.summaryB && params.summaryB.trim()) form.append("summary_b", params.summaryB.trim());
+  }
+  const res = await fetch(`${API_BASE}/api/battle`, {
+    method: "POST",
+    headers: buildRequestHeaders(params.byok),
+    body: form,
+  });
+  if (!res.ok) throw await parseErrorResponse(res);
+  return (await res.json()) as SummaryBattleResponse;
 }
 
 export async function runDocumentCompare(

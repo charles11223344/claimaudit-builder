@@ -461,6 +461,29 @@ class FeedbackResponse(BaseModel):
     event_id: Optional[str] = None
 
 
+class SummaryBattleEntry(BaseModel):
+    """One AI summary contestant evaluated deterministically against the same source doc."""
+
+    label: str
+    audit: AuditResponse
+
+
+class SummaryBattleResponse(BaseModel):
+    """Head-to-head anti-hallucination comparison of two summaries on the same source document."""
+
+    battle_id: str
+    document_title: str
+    page_count: int
+    source_page_range: Optional[str] = None
+    original_page_count: Optional[int] = None
+    lens: str = "general"
+    winner: str  # "A" | "B" | "TIE"
+    score_gap: int = 0
+    verdict_reason: str
+    entry_a: SummaryBattleEntry
+    entry_b: SummaryBattleEntry
+
+
 class SamplePackMetadata(BaseModel):
     """Metadata for one-click synthetic demo packs."""
 

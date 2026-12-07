@@ -1532,7 +1532,7 @@ def _mock_sample_proposal(
                 evidence_quote="Municipal water, sewer, and weekly trash collection are included in the monthly rent.",
                 explanation="Water and trash inclusion matches Section 2 of the lease.",
             )
-        if "10-day" in c_low or "$25" in c_low:
+        if "10-day" in c_low or bool(re.search(r"\$25(?![0-9])", c_low)):
             # Deliberately pass page_number=1 to exercise re-anchoring to Page 2
             return RawLLMVerification(
                 id=claim.id,
@@ -1544,6 +1544,30 @@ def _mock_sample_proposal(
                 page_number=1,
                 evidence_quote="Tenant incurs an immediate $75 initial late fee plus an additional $15 per day for each subsequent day rent remains unpaid, up to a monthly late-fee cap of $225",
                 explanation="Lease enforces only a 3-day grace period with an immediate $75 fee plus $15/day, not a 10-day grace with a flat $25 fee.",
+            )
+        if "$75" in c_low and "$15" in c_low and "$225" in c_low:
+            return RawLLMVerification(
+                id=claim.id,
+                claim_text=claim.claim_text,
+                claim_type=ClaimType.NUMERIC,
+                verdict=Verdict.SUPPORTED,
+                claimed_value="$75 + $15/day (max $225)",
+                source_value="$75 + $15/day (max $225)",
+                page_number=2,
+                evidence_quote="Starting on the 4th day of the month, Tenant incurs an immediate $75 initial late fee plus an additional $15 per day for each subsequent day rent remains unpaid, up to a monthly late-fee cap of $225.",
+                explanation="Late fee schedule ($75 initial + $15/day, capped at $225/mo) matches Section 5 on Page 2.",
+            )
+        if "$35" in c_low and ("nsf" in c_low or "returned" in c_low):
+            return RawLLMVerification(
+                id=claim.id,
+                claim_text=claim.claim_text,
+                claim_type=ClaimType.NUMERIC,
+                verdict=Verdict.SUPPORTED,
+                claimed_value="$35 NSF fee",
+                source_value="$35 NSF fee",
+                page_number=2,
+                evidence_quote="Returned electronic payments carry an additional $35 NSF fee.",
+                explanation="Returned electronic payment NSF fee matches Section 5 on Page 2.",
             )
         if "14 days" in c_low and "sublet" in c_low:
             return RawLLMVerification(

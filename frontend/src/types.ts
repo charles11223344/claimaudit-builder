@@ -205,6 +205,8 @@ export interface HealthResponse {
   ocr_available?: boolean;
   byok_supported?: boolean;
   fallback_configured?: boolean;
+  offline_privacy_mode?: boolean;
+  url_fetch_enabled?: boolean;
   limits: {
     max_file_mb: number;
     max_pages: number;
@@ -258,6 +260,39 @@ export interface FeedbackResponse {
   accepted: boolean;
   duplicate: boolean;
   event_id: string | null;
+}
+
+export interface SummaryBattleEntry {
+  label: string;
+  audit: AuditResponse;
+}
+
+export interface SummaryBattleResponse {
+  battle_id: string;
+  document_title: string;
+  page_count: number;
+  source_page_range?: string | null;
+  original_page_count?: number | null;
+  lens: string;
+  winner: "A" | "B" | "TIE";
+  score_gap: number;
+  verdict_reason: string;
+  entry_a: SummaryBattleEntry;
+  entry_b: SummaryBattleEntry;
+}
+
+export interface RunBattleParams {
+  file?: File | null;
+  sampleId?: string | null;
+  sourceText?: string | null;
+  pageRange?: string | null;
+  lens?: AuditLens;
+  labelA?: string;
+  summaryA?: string;
+  labelB?: string;
+  summaryB?: string;
+  sampleBattle?: boolean;
+  byok?: ByokConfig | null;
 }
 
 export interface RunCompareParams {

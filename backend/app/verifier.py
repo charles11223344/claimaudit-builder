@@ -771,6 +771,9 @@ def _is_omission_already_covered_in_summary(
         return False
 
     summary_norm = normalize_text(summary_text)
+    quote_norm = normalize_text(proposal.evidence_quote or "")
+    if len(quote_norm) >= 24 and quote_norm in summary_norm:
+        return True
     summary_nums = extract_parsed_numbers(summary_text)
     summary_words = set(re.findall(r"[a-z]{3,}", summary_norm))
 
