@@ -4,10 +4,55 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#f5f5f7" />
+    <title>ClaimAudit — Verifiable Anti-Hallucination PDF &amp; AI Summary Auditor</title>
     <meta
       name="description"
-      content="Verifiable anti-hallucination PDF claim auditor — spot numeric contradictions, verify quotes, and catch omitted contract risks."
+      content="Verify AI summaries against source PDFs, Word docs, photos, and webpages. Spot subtle numeric contradictions, locate exact page highlights, catch omitted contract penalties, and compare two AI summaries deterministically."
     />
+    <meta name="robots" content="index, follow" />
+    <meta name="author" content="ClaimAudit" />
+    <link rel="canonical" href="https://claimaudit-builder.me/" />
+
+    <!-- Open Graph / Social Share Preview -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="ClaimAudit" />
+    <meta property="og:url" content="https://claimaudit-builder.me/" />
+    <meta
+      property="og:title"
+      content="ClaimAudit — Verifiable Anti-Hallucination PDF Auditor"
+    />
+    <meta
+      property="og:description"
+      content="Spot subtle numeric contradictions (28% → 18%), verify exact quotes on highlighted PDF pages, and catch hidden contract omissions before you sign or publish."
+    />
+    <meta property="og:image" content="https://claimaudit-builder.me/og-cover.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta
+      property="og:image:alt"
+      content="ClaimAudit interface highlighting a contradicted 28% vs 18% revenue claim directly on the source PDF page."
+    />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:locale:alternate" content="zh_CN" />
+
+    <!-- Twitter / X Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta
+      name="twitter:title"
+      content="ClaimAudit — Verifiable Anti-Hallucination PDF Auditor"
+    />
+    <meta
+      name="twitter:description"
+      content="Verify AI summaries against source PDFs. Catch subtle numeric tampering, fabricated citations, and omitted contract fees with exact page highlights."
+    />
+    <meta name="twitter:image" content="https://claimaudit-builder.me/og-cover.png" />
+    <meta
+      name="twitter:image:alt"
+      content="ClaimAudit side-by-side claim audit and highlighted PDF evidence viewer."
+    />
+
+    <!-- PWA / Icons -->
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -16,7 +61,39 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
-    <title>ClaimAudit — Verifiable Anti-Hallucination PDF Auditor</title>
+
+    <!-- Structured Data (JSON-LD) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "ClaimAudit",
+        "applicationCategory": "BusinessApplication",
+        "applicationSubCategory": "Document Verification & AI Fact-Checking",
+        "operatingSystem": "Web, Windows, macOS, Linux",
+        "url": "https://claimaudit-builder.me/",
+        "image": "https://claimaudit-builder.me/og-cover.png",
+        "description": "Stateless, deterministic anti-hallucination auditor that verifies AI summaries against source PDFs, Word documents, camera photos, and webpages with exact page-level highlight grounding and omission detection.",
+        "inLanguage": ["en", "zh-CN"],
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "featureList": [
+          "Deterministic numeric and quote verification against source PDFs",
+          "Exact page and bounding-box highlight rendering",
+          "Omitted risk and hidden contract fee detection",
+          "Two-version contract diff with PDF/Markdown/JSON export",
+          "AI Summary Battle side-by-side comparison and shareable score cards",
+          "Bilingual English and Chinese UI with OCR support",
+          "Optional 100% offline local Ollama mode and MCP server"
+        ],
+        "codeRepository": "https://github.com/charles11223344/claimaudit-builder"
+      }
+    </script>
+
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -26,6 +103,21 @@
   </head>
   <body class="bg-[#f5f5f7] text-[#1d1d1f] antialiased selection:bg-[#0071e3]/15 selection:text-[#1d1d1f]">
     <div id="root"></div>
+    <noscript>
+      <main style="max-width:720px;margin:48px auto;padding:24px;font-family:system-ui,sans-serif;line-height:1.6;color:#1d1d1f;">
+        <h1>ClaimAudit — Verifiable Anti-Hallucination PDF &amp; AI Summary Auditor</h1>
+        <p>
+          ClaimAudit checks AI-generated summaries against source PDFs, Word (.docx) files, scanned photos, and webpages.
+          It catches subtle numeric contradictions, verifies exact quotes with highlighted source pages, detects omitted
+          contract penalties and hidden risks, diffs two contract revisions, and compares two AI summaries side by side.
+        </p>
+        <p>Please enable JavaScript to use the interactive ClaimAudit web app.</p>
+        <p>
+          <a href="/privacy">Privacy Policy</a> &middot;
+          <a href="https://github.com/charles11223344/claimaudit-builder">Open-Source Repository on GitHub</a>
+        </p>
+      </main>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
