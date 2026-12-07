@@ -376,3 +376,75 @@ def test_public_dataset_pipeline_and_benchmark_roundtrip(tmp_path: Path):
         fetched_at="2026-12-06T00:00:00+00:00",
     )
     assert generate_cases_for_document(empty_doc) == []
+
+
+def test_audit_and_compare_cache_evict_by_total_byte_budget():
+    from backend.app.pdf_engine import RenderedPageResult
+    from backend.app.schemas import AuditResponse, ClaimCounts, DocumentCompareResponse
+
+    def _dummy_audit(aid: str) -> AuditResponse:
+        return AuditResponse(
+            audit_id=aid,
+            document_title="Doc",
+            page_count=1,
+            trust_score=100,
+            counts=ClaimCounts(),
+            claims=[],
+        )
+
+    def _dummy_compare(cid: str) -> DocumentCompareResponse:
+        return DocumentCompareResponse(
+            compare_id=cid,
+            v1_title="v1",
+            v2_title="v2",
+            v1_page_count=1,
+            v2_page_count=1,
+            summary="ok",
+        )
+
+    # Budget of 100 KB: inserting three 45 KB audits keeps only the 2 newest (90 KB <= 100 KB)
+    ac = main_mod.AuditCache(max_size=20, ttl_seconds=3600, max_bytes=100_000)
+    ac.put("a1", b"x" * 45_000, _dummy_audit("a1"))
+    e2 = ac.put("a2", b"y" * 45_000, _dummy_audit("a2"))
+    assert len(ac) == 2 and ac.total_bytes == 90_000
+
+    # Accessing a1 promotes it to MRU, so inserting a3 evicts a2 instead of a1
+    assert ac.get("a1") is not None
+    e3 = ac.put("a3", b"z" * 45_000, _dummy_audit("a3"))
+    assert ac.get("a2") is None
+    assert ac.get("a1") is not None
+    assert ac.get("a3") is not None
+    assert ac.total_bytes == 90_000
+
+    # Caching a large rendered PNG on a3 pushes total over 100 KB and evicts a1
+    big_png = RenderedPageResult(
+        page_number=1,
+        png_bytes=b"p" * 20_000,
+        highlight_applied=True,
+        highlight_method="exact",
+        highlight_rect_count=1,
+        width=100,
+        height=100,
+        matched_bboxes=(),
+    )
+    ac.cache_rendered_page(e3, (1, None), big_png)
+    assert len(ac) == 1
+    assert ac.get("a1") is None
+    assert ac.get("a3") is not None
+    assert ac.total_bytes == 65_000
+
+    # Single entry larger than budget is still retained (never drops active session)
+    ac.put("huge", b"h" * 150_000, _dummy_audit("huge"))
+    assert len(ac) == 1
+    assert ac.get("huge") is not None
+    assert e2.audit_id == "a2"
+
+    # CompareCache enforces v1 + v2 + PNG byte budget identically
+    cc = main_mod.CompareCache(max_size=10, ttl_seconds=3600, max_bytes=100_000)
+    cc.put("c1", b"1" * 30_000, b"2" * 30_000, _dummy_compare("c1"))
+    cc.put("c2", b"3" * 30_000, b"4" * 30_000, _dummy_compare("c2"))
+    assert len(cc) == 1
+    assert cc.get("c1") is None
+    assert cc.get("c2") is not None
+    assert cc.total_bytes == 60_000
+

@@ -179,7 +179,7 @@ claimaudit-builder/
 ├── backend/
 │   ├── app/
 │   │   ├── main.py          # FastAPI routes, CORS, LRU/TTL caches, /privacy & SPA mount
-│   │   ├── config.py        # Env settings, access codes & upload limits (10 MB, 30p, 25 claims)
+│   │   ├── config.py        # Env settings, access codes & upload limits (30 MB, 30p, 25 claims)
 │   │   ├── schemas.py       # Strict Pydantic v2 contracts (audit, lens, ask, compare, re-audit)
 │   │   ├── pdf_engine.py    # PyMuPDF extraction, eng+chi_sim OCR, PNG & annotated PDF export
 │   │   ├── doc_converters.py # Pure-stdlib .docx -> PDF, SSRF-safe URL -> PDF & v2 lease demo
@@ -189,7 +189,7 @@ claimaudit-builder/
 │   │   ├── feedback.py      # Anonymous text-free 👍/👎 label sink & error-analysis aggregator
 │   │   ├── quota.py         # Thread-safe daily per-visitor and global live-AI quota tracker
 │   │   └── samples.py       # Deterministic generator for 3 synthetic PDF demo packs
-│   ├── tests/               # 57 pytest unit & end-to-end API tests
+│   ├── tests/               # 58 pytest unit & end-to-end API tests
 │   └── requirements.txt
 ├── eval/
 │   ├── build_dataset.py     # Public-source (SEC EDGAR, arXiv, PubMed, HUD lease, ToS) dataset builder
@@ -309,7 +309,7 @@ Per-source accuracy: `arxiv` **89/89 (100%)** · `lease_tos` **80/80 (100%)** ·
 ## Running Tests
 
 ```bash
-# Backend unit & end-to-end API tests (57 tests)
+# Backend unit & end-to-end API tests (58 tests)
 pytest -v
 
 # Frontend TypeScript check & production build
@@ -323,7 +323,7 @@ npm --prefix frontend run build
 - **OCR Speed & Complex Scans**: Scanned image-only PDFs automatically fall back to Tesseract OCR when installed (pre-installed in `Dockerfile`), though degraded photos or skewed multi-column tables can reduce extraction accuracy compared with native digital PDFs.
 - **Complex Cross-Page / Multi-Table Arithmetic**: Single-page factual, tabular, and numeric discrepancies are caught reliably, but derived multi-step calculations combining footnotes and distant appendices may still require human review.
 - **Citation Grounding vs. Semantic Judgment**: The Python verifier guarantees that every verified quote appears on the displayed page (>= 85% normalized match + numeric integrity). Subtle semantic entailment and causal nuance still depend on the configured LLM.
-- **Ephemeral In-Memory Cache**: Audits are stored in an in-memory LRU cache (`max 20` sessions, `60 min` TTL) with upload limits (`10 MB`, `30 pages`, `25 claims`) and no persistent database. BYOK keys passed in request headers are never stored or logged.
+- **Ephemeral In-Memory Cache**: Audits are stored in an in-memory LRU cache (`max 20` sessions, `120 MB` RAM cap, `60 min` TTL; compare cache `60 MB` cap) with upload limits (`30 MB`, `30 pages`, `25 claims`) and no persistent database. BYOK keys passed in request headers are never stored or logged.
 
 ---
 

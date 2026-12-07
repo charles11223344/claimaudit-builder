@@ -91,7 +91,7 @@ def test_health_endpoint_hides_api_key_and_exposes_model(client, monkeypatch):
     data = resp.json()
     assert data["status"] == "ok"
     assert data["model"] == settings.llm_model
-    assert data["limits"]["max_file_mb"] == 10
+    assert data["limits"]["max_file_mb"] == 30
     assert data["limits"]["max_pages"] == 30
     assert data["limits"]["max_claims"] == 25
     assert "sk-super-secret" not in resp.text
@@ -311,15 +311,15 @@ def test_audit_error_handling_for_invalid_oversized_and_too_many_pages(client):
     )
     assert r_nosum.status_code == 400
 
-    # Oversized payload (> 10 MB) -> 413
-    oversized = b"%PDF-1.4\n" + (b"0" * (10 * 1024 * 1024 + 512))
+    # Oversized payload (> 30 MB) -> 413
+    oversized = b"%PDF-1.4\n" + (b"0" * (30 * 1024 * 1024 + 512))
     r_big = client.post(
         "/api/audit",
         files={"file": ("huge.pdf", oversized, "application/pdf")},
         data={"summary_text": "Check limit."},
     )
     assert r_big.status_code == 413
-    assert "10 MB" in r_big.json()["detail"]
+    assert "30 MB" in r_big.json()["detail"]
 
     # Too many pages (31 > MAX_PAGES=30) -> 400
     many_pages_pdf = _make_custom_pdf([(f"Synthetic page {i + 1}", None) for i in range(31)])

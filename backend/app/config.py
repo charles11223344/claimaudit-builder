@@ -26,8 +26,8 @@ class Settings(BaseSettings):
     llm_fallback_api_key: str = ""
     llm_fallback_model: str = "openai/gpt-4o-mini"
 
-    # Hard guardrails (stateless MVP limits)
-    max_file_mb: int = 10
+    # Hard guardrails (stateless MVP limits — tuned for 512 MB RAM hosts like Render Free Tier)
+    max_file_mb: int = 30
     max_pages: int = 30
     max_claims: int = 25
 
@@ -36,8 +36,10 @@ class Settings(BaseSettings):
     render_dpi: int = 150
     max_concurrent_verifications: int = 5
 
-    # Ephemeral in-memory LRU cache limits
+    # Ephemeral in-memory LRU cache limits (count + total-byte cap to prevent OOM)
     audit_cache_max_size: int = 20
+    audit_cache_max_mb: int = 120
+    compare_cache_max_mb: int = 60
     audit_cache_ttl_seconds: int = 3600
 
     # Public live-AI quota guardrails (prevent API bill spikes on public deployments)
@@ -59,6 +61,14 @@ class Settings(BaseSettings):
     @property
     def max_file_bytes(self) -> int:
         return self.max_file_mb * 1024 * 1024
+
+    @property
+    def audit_cache_max_bytes(self) -> int:
+        return max(1, self.audit_cache_max_mb) * 1024 * 1024
+
+    @property
+    def compare_cache_max_bytes(self) -> int:
+        return max(1, self.compare_cache_max_mb) * 1024 * 1024
 
 
 settings = Settings()
