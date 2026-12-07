@@ -665,3 +665,168 @@ def build_sample_lease_v2_pdf() -> bytes:
         "waiving jury trial and class-action rights."
     )
     return builder.finalize_bytes()
+
+
+MAX_PASTED_SOURCE_CHARS = 200_000
+
+
+def plain_text_to_pdf_bytes(
+    raw_text: str,
+    title: Optional[str] = None,
+    max_pages: int = _MAX_CONVERTED_PAGES,
+) -> tuple[bytes, str]:
+    """Convert pasted plain text (email, policy, clause excerpt) into a clean searchable PDF."""
+    cleaned = (raw_text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(cleaned) < 20:
+        raise PDFValidationError(
+            "Pasted source text is too short. Please paste at least 20 characters."
+        )
+    if len(cleaned) > MAX_PASTED_SOURCE_CHARS:
+        raise PDFValidationError(
+            f"Pasted source text exceeds the {MAX_PASTED_SOURCE_CHARS:,}-character limit."
+        )
+
+    lines = cleaned.splitlines()
+    derived_title = (title or "").strip()
+    if not derived_title:
+        first_non_empty = next((ln.strip().lstrip("# ").strip() for ln in lines if ln.strip()), "")
+        if 4 <= len(first_non_empty) <= 90:
+            derived_title = first_non_empty
+        else:
+            derived_title = "Pasted Source Text"
+
+    builder = _ConvertedPDFBuilder(
+        title=derived_title[:120],
+        subtitle=f"Pasted plain-text source  |  {len(cleaned):,} characters",
+        max_pages=max_pages,
+    )
+
+    para_buf: list[str] = []
+
+    def _flush_para() -> None:
+        if not para_buf:
+            return
+        text_block = " ".join(para_buf).strip()
+        para_buf.clear()
+        if text_block:
+            builder.add_paragraph(text_block)
+
+    for raw_line in lines:
+        ln = raw_line.strip()
+        if not ln:
+            _flush_para()
+            continue
+        if ln.startswith("### "):
+            _flush_para()
+            builder.add_heading(ln[4:].strip(), level=3)
+        elif ln.startswith("## "):
+            _flush_para()
+            builder.add_heading(ln[3:].strip(), level=2)
+        elif ln.startswith("# "):
+            _flush_para()
+            builder.add_heading(ln[2:].strip(), level=2)
+        elif re.match(r"^([-*•]|\d+[.)])\s+", ln):
+            _flush_para()
+            builder.add_paragraph(ln, spacing=4.2)
+        else:
+            para_buf.append(ln)
+    _flush_para()
+
+    return builder.finalize_bytes(), derived_title[:120]
+
+
+def export_compare_pdf(compare: object) -> bytes:
+    """Render a CJK-safe executive PDF diff report for a DocumentCompareResponse."""
+    v1_title = str(getattr(compare, "v1_title", "Version 1"))
+    v2_title = str(getattr(compare, "v2_title", "Version 2"))
+    v1_pages = int(getattr(compare, "v1_page_count", 0))
+    v2_pages = int(getattr(compare, "v2_page_count", 0))
+    summary = str(getattr(compare, "summary", ""))
+    changes = list(getattr(compare, "changes", []) or [])
+
+    builder = _ConvertedPDFBuilder(
+        title="ClaimAudit — Version Diff Report",
+        subtitle=f"{v1_title} ({v1_pages}p)  ->  {v2_title} ({v2_pages}p)",
+        max_pages=30,
+    )
+    if summary:
+        builder.add_heading("Executive Summary", level=2)
+        builder.add_paragraph(summary, fontsize=9.8, spacing=8.0)
+
+    builder.add_table(
+        [
+            ["Total Changes", "High Risk", "Numeric", "Added", "Removed", "Modified"],
+            [
+                str(len(changes)),
+                str(getattr(compare, "high_risk_count", 0)),
+                str(getattr(compare, "numeric_change_count", 0)),
+                str(getattr(compare, "added_count", 0)),
+                str(getattr(compare, "removed_count", 0)),
+                str(getattr(compare, "modified_count", 0)),
+            ],
+        ]
+    )
+
+    builder.add_heading(f"Verified Material Changes ({len(changes)})", level=2)
+    if not changes:
+        builder.add_paragraph("No material differences were detected between v1 and v2.")
+        return builder.finalize_bytes()
+
+    type_labels = {
+        "numeric_change": "NUMERIC",
+        "added": "ADDED",
+        "removed": "REMOVED",
+        "modified": "MODIFIED",
+    }
+    for idx, ch in enumerate(changes, start=1):
+        ch_type = type_labels.get(str(getattr(ch, "change_type", "modified")), "MODIFIED")
+        sev_raw = getattr(ch, "severity", "MEDIUM")
+        sev = sev_raw.value if hasattr(sev_raw, "value") else str(sev_raw)
+        ch_title = str(getattr(ch, "title", f"Change {idx}"))
+        builder.add_heading(f"{idx}. [{ch_type} · {sev}] {ch_title}", level=3)
+
+        v1_val = getattr(ch, "v1_value", None)
+        v2_val = getattr(ch, "v2_value", None)
+        if v1_val or v2_val:
+            builder.add_paragraph(
+                f"Value change: {v1_val or 'None'}  ->  {v2_val or 'Removed'}",
+                fontsize=9.2,
+                color=(0.55, 0.12, 0.12) if sev == "HIGH" else (0.12, 0.32, 0.55),
+                spacing=3.5,
+            )
+
+        impact = str(getattr(ch, "impact", "") or "").strip()
+        if impact:
+            builder.add_paragraph(f"Impact: {impact}", fontsize=9.3, spacing=3.5)
+
+        v1_q = getattr(ch, "v1_quote", None)
+        v1_p = getattr(ch, "v1_page", None)
+        if v1_q:
+            tag = f"v1 (p.{v1_p})" if v1_p else "v1"
+            v_mark = " [verified]" if getattr(ch, "v1_verified", False) else ""
+            builder.add_paragraph(
+                f'{tag}{v_mark}: "{v1_q}"',
+                fontsize=8.6,
+                color=(0.35, 0.35, 0.38),
+                spacing=2.8,
+            )
+
+        v2_q = getattr(ch, "v2_quote", None)
+        v2_p = getattr(ch, "v2_page", None)
+        if v2_q:
+            tag = f"v2 (p.{v2_p})" if v2_p else "v2"
+            v_mark = " [verified]" if getattr(ch, "v2_verified", False) else ""
+            builder.add_paragraph(
+                f'{tag}{v_mark}: "{v2_q}"',
+                fontsize=8.6,
+                color=(0.2, 0.38, 0.25),
+                spacing=6.5,
+            )
+
+    builder.add_paragraph(
+        "Generated by ClaimAudit. Cited excerpts are checked deterministically against v1 and v2 source pages.",
+        fontsize=8.0,
+        color=(0.5, 0.5, 0.54),
+        spacing=4.0,
+    )
+    return builder.finalize_bytes()

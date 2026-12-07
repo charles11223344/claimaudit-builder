@@ -33,11 +33,17 @@ import { AskDocumentPanel } from "./components/AskDocumentPanel";
 import { ClaimCard } from "./components/ClaimCard";
 import { CompareView } from "./components/CompareView";
 import { CorrectedSummaryModal } from "./components/CorrectedSummaryModal";
+import { EmailDraftModal } from "./components/EmailDraftModal";
 import { EvidenceViewer } from "./components/EvidenceViewer";
 import { OmissionCard } from "./components/OmissionCard";
 import { SampleSelector } from "./components/SampleSelector";
 import { ScoreHeader } from "./components/ScoreHeader";
-import { UploadPanel, loadSavedByok } from "./components/UploadPanel";
+import {
+  UploadPanel,
+  loadSavedByok,
+  type UploadSourceMode,
+} from "./components/UploadPanel";
+import { useI18n } from "./i18n";
 import type {
   AskCitation,
   AskDocumentResponse,
@@ -116,12 +122,14 @@ export default function App() {
   const [streamedClaims, setStreamedClaims] = useState<AuditedClaim[]>([]);
   const [auditError, setAuditError] = useState<string | null>(null);
 
+  const { locale, toggleLocale, t } = useI18n();
   const [byok, setByok] = useState<ByokConfig | null>(() => loadSavedByok());
   const [byokPromptExpand, setByokPromptExpand] = useState<boolean>(false);
   const [rewriteOpen, setRewriteOpen] = useState<boolean>(false);
   const [rewriteLoading, setRewriteLoading] = useState<boolean>(false);
   const [rewriteError, setRewriteError] = useState<string | null>(null);
   const [rewriteData, setRewriteData] = useState<CorrectedSummaryResponse | null>(null);
+  const [emailOpen, setEmailOpen] = useState<boolean>(false);
 
   const [activeFilter, setActiveFilter] = useState<VerdictFilter>("ALL");
   const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<"audit" | "ask">("audit");
@@ -137,9 +145,7 @@ export default function App() {
   const [recentHistory, setRecentHistory] = useState<SavedAuditRecord[]>(() => loadAuditHistory());
 
   const [uploadOpen, setUploadOpen] = useState<boolean>(false);
-  const [uploadInitialTab, setUploadInitialTab] = useState<
-    "upload" | "url" | "compare" | "sample"
-  >("upload");
+  const [uploadInitialTab, setUploadInitialTab] = useState<UploadSourceMode>("upload");
   const [limitationsOpen, setLimitationsOpen] = useState<boolean>(false);
   const [deferredInstallPrompt, setDeferredInstallPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
@@ -695,6 +701,16 @@ export default function App() {
 
             <button
               type="button"
+              onClick={toggleLocale}
+              title={t("Switch interface to Chinese", "切换界面为英文")}
+              aria-label={t("Switch interface language", "切换界面语言")}
+              className="inline-flex items-center rounded-full border border-black/[0.08] bg-white/80 px-2.5 py-1.5 text-[11.5px] font-medium text-[#424245] hover:bg-white hover:text-[#1d1d1f] active:scale-[0.97] transition-all cursor-pointer"
+            >
+              {locale === "en" ? "中文" : "EN"}
+            </button>
+
+            <button
+              type="button"
               disabled={isAuditing}
               onClick={() => {
                 setAuditError(null);
@@ -704,7 +720,7 @@ export default function App() {
               className="inline-flex items-center gap-1.5 rounded-full bg-[#1d1d1f] px-4 py-1.5 text-[12.5px] font-medium tracking-[-0.01em] text-white shadow-[0_1px_2px_rgba(0,0,0,0.14)] hover:bg-[#2c2c2e] active:scale-[0.97] transition-all cursor-pointer disabled:opacity-45"
             >
               <FileUp className="h-3.5 w-3.5" />
-              <span>Upload</span>
+              <span>{t("Upload", "上传")}</span>
             </button>
           </div>
         </div>
@@ -842,20 +858,27 @@ export default function App() {
             <section className="text-center space-y-5">
               <div className="inline-flex items-center gap-2 rounded-full border border-black/[0.06] bg-white/80 px-3.5 py-1 text-[12px] font-medium text-[#6e6e73] shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#34c759]" />
-                <span>PDF · Word · Photo · Web URL verification</span>
+                <span>
+                  {t(
+                    "PDF · Word · Photo · Web URL · Paste text",
+                    "PDF · Word · 拍照 OCR · 网页链接 · 纯文本粘贴"
+                  )}
+                </span>
               </div>
 
               <h1 className="mx-auto max-w-3xl text-[38px] sm:text-[58px] font-semibold tracking-[-0.04em] leading-[1.06] text-[#1d1d1f]">
-                Verify AI summaries
+                {t("Verify AI summaries", "对照原文逐条核验")}
                 <br />
                 <span className="bg-gradient-to-b from-[#1d1d1f] to-[#6e6e73] bg-clip-text text-transparent">
-                  against source PDFs.
+                  {t("against source PDFs.", "不再轻信 AI 总结。")}
                 </span>
               </h1>
 
               <p className="mx-auto max-w-[560px] text-[15.5px] sm:text-[18px] leading-[1.52] tracking-[-0.012em] text-[#6e6e73]">
-                Check every claim, spot altered numbers, catch hidden contract penalties,
-                and export an annotated PDF.
+                {t(
+                  "Check every claim, spot altered numbers, catch hidden contract penalties, and export an annotated PDF.",
+                  "精准揪出被篡改的数字与隐藏违约条款，一键生成协商邮件，并导出带原生荧光笔批注的 PDF。"
+                )}
               </p>
 
               <div className="pt-3 flex flex-wrap items-center justify-center gap-2.5">
@@ -870,7 +893,20 @@ export default function App() {
                   className="inline-flex items-center gap-2 rounded-full bg-[#1d1d1f] px-7 py-3.5 text-[14.5px] font-medium tracking-[-0.01em] text-white shadow-[0_2px_6px_rgba(0,0,0,0.14),0_10px_24px_-10px_rgba(0,0,0,0.3)] hover:bg-[#2c2c2e] hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-45"
                 >
                   <FileUp className="h-4 w-4" />
-                  <span>Upload Document</span>
+                  <span>{t("Upload Document", "上传文档")}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isAuditing}
+                  onClick={() => {
+                    setAuditError(null);
+                    setUploadInitialTab("text");
+                    setUploadOpen(true);
+                  }}
+                  className="inline-flex items-center gap-2 rounded-full border border-black/[0.08] bg-white/90 px-5 py-3.5 text-[14px] font-medium tracking-[-0.01em] text-[#1d1d1f] shadow-[0_1px_3px_rgba(0,0,0,0.04)] hover:bg-white hover:-translate-y-[1px] active:scale-[0.98] transition-all cursor-pointer disabled:opacity-45"
+                >
+                  <FileText className="h-4 w-4 text-[#6e6e73]" />
+                  <span>{t("Paste Text", "粘贴原文")}</span>
                 </button>
                 <button
                   type="button"
@@ -883,7 +919,7 @@ export default function App() {
                   className="inline-flex items-center gap-2 rounded-full border border-black/[0.08] bg-white/90 px-5 py-3.5 text-[14px] font-medium tracking-[-0.01em] text-[#1d1d1f] shadow-[0_1px_3px_rgba(0,0,0,0.04)] hover:bg-white hover:-translate-y-[1px] active:scale-[0.98] transition-all cursor-pointer disabled:opacity-45"
                 >
                   <GitCompareArrows className="h-4 w-4 text-[#0071e3]" />
-                  <span>Compare v1 vs v2</span>
+                  <span>{t("Compare v1 vs v2", "对比两版合同")}</span>
                 </button>
               </div>
             </section>
@@ -891,10 +927,10 @@ export default function App() {
             <section className="space-y-4">
               <div className="flex items-center justify-between px-1">
                 <span className="text-[12px] font-semibold tracking-[-0.005em] text-[#86868b]">
-                  Try a sample document
+                  {t("Try a sample document", "一键体验内置示例")}
                 </span>
                 <span className="text-[12px] text-[#86868b] hidden sm:inline">
-                  Instant · Zero sign-in
+                  {t("Instant · Zero sign-in", "秒开 · 免登录")}
                 </span>
               </div>
               <SampleSelector
@@ -913,7 +949,7 @@ export default function App() {
                 <div className="flex items-center justify-between px-1">
                   <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold tracking-[-0.005em] text-[#86868b]">
                     <Clock className="h-3.5 w-3.5" />
-                    <span>Recent on this device</span>
+                    <span>{t("Recent on this device", "本机最近记录")}</span>
                   </span>
                   <button
                     type="button"
@@ -923,7 +959,7 @@ export default function App() {
                     }}
                     className="text-[11.5px] text-[#86868b] hover:text-[#1d1d1f] transition-colors cursor-pointer"
                   >
-                    Clear
+                    {t("Clear", "清空")}
                   </button>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
@@ -993,6 +1029,7 @@ export default function App() {
               activeFilter={activeFilter}
               onFilterChange={handleFilterChange}
               onOpenRewrite={() => void handleOpenRewrite()}
+              onOpenEmail={() => setEmailOpen(true)}
             />
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -1013,13 +1050,13 @@ export default function App() {
                       <div className="space-y-2.5">
                         {filteredClaims.length === 0 ? (
                           <div className="apple-surface rounded-[20px] p-7 text-center text-[13px] text-[#6e6e73]">
-                            No matching claims.{" "}
+                            {t("No matching claims.", "没有匹配的陈述。")}{" "}
                             <button
                               type="button"
                               onClick={() => handleFilterChange("ALL")}
                               className="font-medium text-[#0071e3] hover:underline cursor-pointer"
                             >
-                              Show all
+                              {t("Show all", "查看全部")}
                             </button>
                           </div>
                         ) : (
@@ -1045,7 +1082,10 @@ export default function App() {
                       <div className="space-y-2.5">
                         <div className="flex items-center justify-between px-1.5">
                           <span className="text-[12px] font-semibold tracking-[-0.01em] text-[#7e22ce]">
-                            Omitted from summary ({visibleOmissions.length})
+                            {t(
+                              `Omitted from summary (${visibleOmissions.length})`,
+                              `摘要遗漏的重要条款（${visibleOmissions.length}）`
+                            )}
                           </span>
                         </div>
                         {visibleOmissions.map((omission) => (
@@ -1088,14 +1128,25 @@ export default function App() {
       <footer className="mt-auto border-t border-black/[0.06] bg-white/55 backdrop-blur-md pwa-safe-bottom">
         <div className="mx-auto flex max-w-[1360px] items-center justify-between gap-3 px-4 sm:px-8 py-3.5 text-[12px] text-[#86868b]">
           <span className="truncate">
-            {health?.ocr_available ? "PDFs & camera photos · OCR ready" : "PDFs & camera photos · Vision OCR"}
+            {health?.ocr_available
+              ? t("PDFs & camera photos · OCR ready", "支持 PDF 与拍照 · OCR 已就绪")
+              : t("PDFs & camera photos · Vision OCR", "支持 PDF 与拍照 · Vision OCR")}
             {health
-              ? ` · ${byok?.apiKey ? "Custom API key" : health.mock_llm ? "Demo mode" : "Live AI"}`
+              ? ` · ${
+                  byok?.apiKey
+                    ? t("Custom API key", "自定义 API Key")
+                    : health.mock_llm
+                      ? t("Demo mode", "演示模式")
+                      : t("Live AI", "实时 AI")
+                }`
               : ""}
             {health?.quota?.enabled && !byok?.apiKey
               ? health.quota.owner_unlocked
-                ? " · Unlimited pass"
-                : ` · ${health.quota.remaining_today}/${health.quota.per_visitor_limit} free left today`
+                ? t(" · Unlimited pass", " · 无限通行口令")
+                : t(
+                    ` · ${health.quota.remaining_today}/${health.quota.per_visitor_limit} free left today`,
+                    ` · 今日剩余 ${health.quota.remaining_today}/${health.quota.per_visitor_limit} 次免费`
+                  )
               : ""}
           </span>
           <div className="flex items-center gap-4 shrink-0">
@@ -1106,21 +1157,21 @@ export default function App() {
                 className="inline-flex items-center gap-1 font-medium text-[#0071e3] hover:underline underline-offset-2 cursor-pointer"
               >
                 <Smartphone className="h-3.5 w-3.5" />
-                <span>Install app</span>
+                <span>{t("Install app", "安装到桌面")}</span>
               </button>
             )}
             <a
               href="/privacy"
               className="text-[#6e6e73] hover:text-[#1d1d1f] transition-colors"
             >
-              Privacy
+              {t("Privacy", "隐私政策")}
             </a>
             <button
               type="button"
               onClick={() => setLimitationsOpen(true)}
               className="text-[#6e6e73] hover:text-[#1d1d1f] transition-colors cursor-pointer"
             >
-              Limitations
+              {t("Limitations", "使用限制")}
             </button>
           </div>
         </div>
@@ -1161,6 +1212,12 @@ export default function App() {
         }}
         onReaudit={handleReauditSummary}
         onApplyReaudit={handleApplyReaudit}
+      />
+
+      <EmailDraftModal
+        isOpen={emailOpen}
+        onClose={() => setEmailOpen(false)}
+        audit={audit}
       />
 
       {installGuideOpen && (
@@ -1229,22 +1286,42 @@ export default function App() {
                 id="limitations-modal-title"
                 className="text-[16px] font-semibold tracking-[-0.02em] text-[#1d1d1f]"
               >
-                Limitations
+                {t("Limitations", "使用说明与限制")}
               </h2>
               <button
                 type="button"
                 onClick={() => setLimitationsOpen(false)}
                 className="flex h-7 w-7 items-center justify-center rounded-full bg-black/[0.05] text-[#6e6e73] hover:bg-black/[0.09] hover:text-[#1d1d1f] cursor-pointer"
-                aria-label="Close"
+                aria-label={t("Close", "关闭")}
               >
                 <X className="h-3.5 w-3.5" />
               </button>
             </div>
             <ul className="space-y-2.5 text-[13px] leading-relaxed text-[#424245] list-disc pl-4">
-              <li>Embedded text and vector tables are parsed natively; scanned PDFs fall back to Tesseract OCR when available (included in Docker).</li>
-              <li>Multi-page cross-table arithmetic should still receive human review.</li>
-              <li>Quotes, omissions, and Trust Scores are verified deterministically in Python; semantic nuance depends on the configured LLM.</li>
-              <li>Stateless limits: {health?.limits.max_file_mb ?? 30} MB, {health?.limits.max_pages ?? 30} pages, {health?.limits.max_claims ?? 25} claims, 60-minute in-memory cache; BYOK keys are sent via header only and never stored.</li>
+              <li>
+                {t(
+                  "Embedded text and vector tables are parsed natively; scanned PDFs fall back to Tesseract OCR when available (included in Docker).",
+                  "原生文本与矢量表格直接解析；扫描件和拍照自动启用中英文 Tesseract OCR / Vision OCR。"
+                )}
+              </li>
+              <li>
+                {t(
+                  "Multi-page cross-table arithmetic should still receive human review.",
+                  "跨页、跨表格的复杂派生计算仍建议人工复核。"
+                )}
+              </li>
+              <li>
+                {t(
+                  "Quotes, omissions, and Trust Scores are verified deterministically in Python; semantic nuance depends on the configured LLM.",
+                  "引用定位、漏项校验与可信度评分均由 Python 确定性代码计算；细微语义推断取决于所配置的模型。"
+                )}
+              </li>
+              <li>
+                {t(
+                  `Stateless limits: ${health?.limits.max_file_mb ?? 30} MB, ${health?.limits.max_pages ?? 30} pages per run (page ranges supported), ${health?.limits.max_claims ?? 25} claims, 60-minute in-memory cache; BYOK keys are sent via header only and never stored.`,
+                  `无状态限制：单文件最大 ${health?.limits.max_file_mb ?? 30} MB、单次最多 ${health?.limits.max_pages ?? 30} 页（超长 PDF 支持选页码范围）、${health?.limits.max_claims ?? 25} 条陈述、内存缓存 60 分钟；BYOK 密钥仅通过请求头透传且绝不存储。`
+                )}
+              </li>
             </ul>
           </div>
         </div>

@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { AlertTriangle, HelpCircle, MessageSquareText, Sparkles } from "lucide-react";
+import { AlertTriangle, HelpCircle, Mail, MessageSquareText, Sparkles } from "lucide-react";
+import { useI18n } from "../i18n";
 import type { AuditResponse, VerdictFilter } from "../types";
 
 interface ScoreHeaderProps {
@@ -10,12 +11,13 @@ interface ScoreHeaderProps {
   activeFilter: VerdictFilter;
   onFilterChange: (filter: VerdictFilter) => void;
   onOpenRewrite: () => void;
+  onOpenEmail?: () => void;
 }
 
-const LENS_LABELS: Record<string, string> = {
-  legal: "Legal & Lease",
-  financial: "Financial",
-  research: "Research",
+const LENS_LABELS: Record<string, [string, string]> = {
+  legal: ["Legal & Lease", "合同 / 租约"],
+  financial: ["Financial", "财报 / 金融"],
+  research: ["Research", "学术 / 论文"],
 };
 
 function getScorePalette(score: number): { stroke: string; track: string } {
@@ -32,7 +34,9 @@ export function ScoreHeader({
   activeFilter,
   onFilterChange,
   onOpenRewrite,
+  onOpenEmail,
 }: ScoreHeaderProps) {
+  const { t } = useI18n();
   const [showFormula, setShowFormula] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
 
@@ -56,21 +60,21 @@ export function ScoreHeader({
     count: number;
     dot?: string;
   }[] = [
-    { key: "ALL", label: "All", count: audit.claims.length + omissionCount },
+    { key: "ALL", label: t("All", "全部"), count: audit.claims.length + omissionCount },
     ...(counts.contradicted > 0
-      ? [{ key: "CONTRADICTED" as const, label: "Contradicted", count: counts.contradicted, dot: "bg-[#ff3b30]" }]
+      ? [{ key: "CONTRADICTED" as const, label: t("Contradicted", "矛盾"), count: counts.contradicted, dot: "bg-[#ff3b30]" }]
       : []),
     ...(omissionCount > 0
-      ? [{ key: "OMISSIONS" as const, label: "Omitted", count: omissionCount, dot: "bg-[#af52de]" }]
+      ? [{ key: "OMISSIONS" as const, label: t("Omitted", "漏项"), count: omissionCount, dot: "bg-[#af52de]" }]
       : []),
     ...(counts.unsupported > 0
-      ? [{ key: "UNSUPPORTED" as const, label: "Unsupported", count: counts.unsupported, dot: "bg-[#8e8e93]" }]
+      ? [{ key: "UNSUPPORTED" as const, label: t("Unsupported", "无依据"), count: counts.unsupported, dot: "bg-[#8e8e93]" }]
       : []),
     ...(counts.partial > 0
-      ? [{ key: "PARTIAL" as const, label: "Partial", count: counts.partial, dot: "bg-[#ff9500]" }]
+      ? [{ key: "PARTIAL" as const, label: t("Partial", "部分一致"), count: counts.partial, dot: "bg-[#ff9500]" }]
       : []),
     ...(counts.supported > 0
-      ? [{ key: "SUPPORTED" as const, label: "Supported", count: counts.supported, dot: "bg-[#34c759]" }]
+      ? [{ key: "SUPPORTED" as const, label: t("Supported", "已证实"), count: counts.supported, dot: "bg-[#34c759]" }]
       : []),
   ];
 
@@ -80,7 +84,10 @@ export function ScoreHeader({
         <div className="flex items-center gap-2 rounded-t-[22px] border-b border-[#ff9500]/20 bg-[#ff9500]/[0.08] px-5 py-2.5 text-[12px] text-[#92400e]">
           <AlertTriangle className="h-4 w-4 text-[#d97706] shrink-0" />
           <span>
-            Low extractable text detected — try a sharper, well-lit photo or a higher-resolution scan.
+            {t(
+              "Low extractable text detected — try a sharper, well-lit photo or a higher-resolution scan.",
+              "检测到的可提取文字较少——建议重拍更清晰、光线充足的照片或上传更高分辨率的扫描件。"
+            )}
           </span>
         </div>
       )}
@@ -136,7 +143,9 @@ export function ScoreHeader({
                 </button>
                 {showFormula && (
                   <div className="absolute left-0 top-full z-30 mt-2 w-72 rounded-2xl bg-[#1d1d1f]/95 backdrop-blur-xl p-4 text-[12px] text-white/85 shadow-[0_18px_40px_-12px_rgba(0,0,0,0.35)] border border-white/10 animate-apple-scale-in">
-                    <div className="font-semibold text-white mb-1.5">Trust Score Formula</div>
+                    <div className="font-semibold text-white mb-1.5">
+                      {t("Trust Score Formula", "可信度评分公式")}
+                    </div>
                     <code className="block rounded-xl bg-white/10 px-2.5 py-2 font-mono text-[11px] text-[#ffd60a]">
                       ({audit.formula_note}) × 100
                     </code>
@@ -145,8 +154,10 @@ export function ScoreHeader({
                       {counts.total_verifiable} = {audit.trust_score}/100
                     </p>
                     <p className="mt-1.5 text-[11px] text-white/55">
-                      Opinions ({counts.opinion}) are excluded. Omitted risks ({omissionCount}) are
-                      listed separately.
+                      {t(
+                        `Opinions (${counts.opinion}) are excluded. Omitted risks (${omissionCount}) are listed separately.`,
+                        `主观观点（${counts.opinion}）不计入分母，遗漏风险（${omissionCount}）单独列出。`
+                      )}
                     </p>
                   </div>
                 )}
@@ -154,10 +165,20 @@ export function ScoreHeader({
             </div>
 
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[12.5px] text-[#6e6e73] mt-1">
-              <span className="tabular-nums">Trust Score {audit.trust_score}/100</span>
+              <span className="tabular-nums">
+                {t(`Trust Score ${audit.trust_score}/100`, `可信度 ${audit.trust_score}/100`)}
+              </span>
               <span className="text-black/15">·</span>
               <span className="tabular-nums">
-                {audit.page_count} {audit.page_count === 1 ? "page" : "pages"}
+                {audit.source_page_range && audit.original_page_count
+                  ? t(
+                      `${audit.page_count}p (selected ${audit.source_page_range} of ${audit.original_page_count})`,
+                      `${audit.page_count} 页（已选第 ${audit.source_page_range} / ${audit.original_page_count} 页）`
+                    )
+                  : t(
+                      `${audit.page_count} ${audit.page_count === 1 ? "page" : "pages"}`,
+                      `${audit.page_count} 页`
+                    )}
               </span>
               {(audit.vision_ocr_used || audit.ocr_used) && (
                 <>
@@ -171,7 +192,7 @@ export function ScoreHeader({
                 <>
                   <span className="text-black/15">·</span>
                   <span className="rounded-full bg-black/[0.055] px-2 py-0.5 text-[11px] font-medium text-[#424245]">
-                    {LENS_LABELS[audit.lens]}
+                    {t(LENS_LABELS[audit.lens][0], LENS_LABELS[audit.lens][1])}
                   </span>
                 </>
               )}
@@ -183,19 +204,33 @@ export function ScoreHeader({
                     onClick={() => setShowSummary((v) => !v)}
                     className="text-[#0071e3] hover:underline underline-offset-2 cursor-pointer"
                   >
-                    {showSummary ? "Hide summary" : "View summary"}
+                    {showSummary
+                      ? t("Hide summary", "收起摘要")
+                      : t("View summary", "查看摘要")}
                   </button>
                 </>
               )}
               {hasFixableIssues && (
-                <button
-                  type="button"
-                  onClick={onOpenRewrite}
-                  className="ml-0.5 inline-flex items-center gap-1 rounded-full bg-[#0071e3]/10 px-2.5 py-0.5 text-[11.5px] font-medium text-[#0071e3] hover:bg-[#0071e3]/16 active:scale-[0.97] transition-all cursor-pointer"
-                >
-                  <Sparkles className="h-3 w-3" />
-                  <span>Fix summary</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={onOpenRewrite}
+                    className="ml-0.5 inline-flex items-center gap-1 rounded-full bg-[#0071e3]/10 px-2.5 py-0.5 text-[11.5px] font-medium text-[#0071e3] hover:bg-[#0071e3]/16 active:scale-[0.97] transition-all cursor-pointer"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    <span>{t("Fix summary", "修正摘要")}</span>
+                  </button>
+                  {onOpenEmail && (
+                    <button
+                      type="button"
+                      onClick={onOpenEmail}
+                      className="inline-flex items-center gap-1 rounded-full bg-black/[0.055] px-2.5 py-0.5 text-[11.5px] font-medium text-[#1d1d1f] hover:bg-black/[0.1] active:scale-[0.97] transition-all cursor-pointer"
+                    >
+                      <Mail className="h-3 w-3 text-[#6e6e73]" />
+                      <span>{t("Draft email", "生成邮件")}</span>
+                    </button>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -244,7 +279,11 @@ export function ScoreHeader({
             }`}
           >
             <MessageSquareText className="h-3.5 w-3.5" />
-            <span>{activeTab === "ask" ? "Back to Audit" : "Ask PDF"}</span>
+            <span>
+              {activeTab === "ask"
+                ? t("Back to Audit", "返回核对")
+                : t("Ask PDF", "追问原文")}
+            </span>
             {activeTab !== "ask" && askCount > 0 && (
               <span className="font-mono text-[11px] opacity-80 tabular-nums">{askCount}</span>
             )}

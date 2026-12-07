@@ -189,7 +189,7 @@ claimaudit-builder/
 │   │   ├── feedback.py      # Anonymous text-free 👍/👎 label sink & error-analysis aggregator
 │   │   ├── quota.py         # Thread-safe daily per-visitor and global live-AI quota tracker
 │   │   └── samples.py       # Deterministic generator for 3 synthetic PDF demo packs
-│   ├── tests/               # 58 pytest unit & end-to-end API tests
+│   ├── tests/               # 60 pytest unit & end-to-end API tests
 │   └── requirements.txt
 ├── eval/
 │   ├── build_dataset.py     # Public-source (SEC EDGAR, arXiv, PubMed, HUD lease, ToS) dataset builder
@@ -201,9 +201,11 @@ claimaudit-builder/
 │       ├── App.tsx          # Split-screen workspace, CompareView & local history
 │       ├── api.ts           # Typed API client, SSE parser & annotated PDF downloader
 │       ├── types.ts         # Strict TypeScript data models
-│       ├── utils/           # wordDiff, auditHistory (localStorage), imageCompress, exportReport
+│       ├── utils/           # wordDiff, emailDraft, auditHistory, imageCompress, exportReport
+│       ├── i18n.tsx         # Lightweight EN / 中文 bilingual UI context
 │       └── components/      # UploadPanel, ScoreHeader, ClaimCard, OmissionCard, FeedbackBar,
-│                            # EvidenceViewer, CorrectedSummaryModal, AskDocumentPanel, CompareView
+│                            # EmailDraftModal, EvidenceViewer, CorrectedSummaryModal,
+│                            # AskDocumentPanel, CompareView
 ├── chrome-extension/        # Manifest V3 Side Panel extension + STORE_LISTING.md
 ├── docs/                    # Screenshots, 3:2 Devpost cover, Web Store screenshot & extension .zip
 ├── Dockerfile               # Multi-stage build (Node 20 -> Python 3.12 + eng/chi_sim Tesseract)
@@ -248,7 +250,7 @@ npm --prefix frontend run dev
 | --- | --- |
 | `GET /api/health` | Returns service status, OCR availability, BYOK support, daily quota state, and upload limits |
 | `GET /api/samples` | Lists the 3 prebuilt synthetic demo packs with metadata and pre-filled summaries |
-| `POST /api/audit` | Multipart form (`file`, `files`, `source_url`, or `sample_id`, optional `summary_text`, `auto_generate_summary`, `lens` = `general` \| `legal` \| `financial` \| `research`, optional `X-Access-Code` / BYOK headers). Returns `AuditResponse` |
+| `POST /api/audit` | Multipart form (`file`, `files`, `source_text` + optional `source_title`, `source_url`, or `sample_id`; optional `page_range` e.g. `1-30, 45`, `summary_text`, `auto_generate_summary`, `lens` = `general` \| `legal` \| `financial` \| `research`, optional `X-Access-Code` / BYOK headers). Returns `AuditResponse` |
 | `POST /api/audit/stream` | Real-time Server-Sent Events (`text/event-stream`) version of `/api/audit`, streaming `stage`, `claim`, `omissions`, and `complete` events live |
 | `POST /api/audit/{audit_id}/rewrite` | Generates a verified corrected summary fixing contradictions, removing unsupported claims, and disclosing omitted material risks |
 | `POST /api/audit/{audit_id}/reaudit` | Re-verifies an edited or rewritten summary against the cached source document and caches the new `audit_id` |
@@ -258,7 +260,8 @@ npm --prefix frontend run dev
 | `GET /api/feedback/export` | Owner-only (`X-Access-Code`) NDJSON export of recorded anonymous feedback labels |
 | `GET /api/audit/{audit_id}/export/pdf` | Downloads the original PDF with a Trust Score cover page plus native highlight and hover comment annotations |
 | `GET /api/audit/{audit_id}/page/{page_num}` | Supports `?claim_id=`, `?omission_id=`, or `?citation_id=`. Returns a 150 DPI highlighted `image/png` with `X-Highlight-Applied` / `X-Highlight-Method` headers |
-| `POST /api/compare` | Compares two uploaded documents (`file_v1`, `file_v2` in PDF/`.docx`/image) or `sample_compare=true` (Lease 2026 v1 vs. 2027 Renewal v2) with verified quotes in both versions |
+| `POST /api/compare` | Compares two uploaded documents (`file_v1`, `file_v2` in PDF/`.docx`/image, optional `v1_page_range` / `v2_page_range`) or `sample_compare=true` (Lease 2026 v1 vs. 2027 Renewal v2) with verified quotes in both versions |
+| `GET /api/compare/{compare_id}/export/pdf` | Downloads a CJK-safe executive PDF Version Diff report summarizing all verified v1 vs. v2 changes |
 | `GET /api/compare/{compare_id}/{side}/page/{page_num}?change_id={id}` | Renders highlighted 150 DPI `image/png` for `v1` (crimson) or `v2` (emerald) |
 | `GET /privacy` | Hosted privacy policy covering the web app and Chrome extension |
 
@@ -309,7 +312,7 @@ Per-source accuracy: `arxiv` **89/89 (100%)** · `lease_tos` **80/80 (100%)** ·
 ## Running Tests
 
 ```bash
-# Backend unit & end-to-end API tests (58 tests)
+# Backend unit & end-to-end API tests (60 tests)
 pytest -v
 
 # Frontend TypeScript check & production build

@@ -1,4 +1,5 @@
 import { ArrowRight, Check } from "lucide-react";
+import { useI18n } from "../i18n";
 import type {
   AuditedClaim,
   FeedbackRecordState,
@@ -19,6 +20,7 @@ const VERDICT_META: Record<
   Verdict,
   {
     label: string;
+    labelZh: string;
     dot: string;
     pillBg: string;
     pillText: string;
@@ -28,6 +30,7 @@ const VERDICT_META: Record<
 > = {
   CONTRADICTED: {
     label: "Contradicted",
+    labelZh: "与原文矛盾",
     dot: "bg-[#ff3b30]",
     pillBg: "bg-[#ff3b30]/10",
     pillText: "text-[#c81e1e]",
@@ -37,6 +40,7 @@ const VERDICT_META: Record<
   },
   SUPPORTED: {
     label: "Supported",
+    labelZh: "原文已证实",
     dot: "bg-[#34c759]",
     pillBg: "bg-[#34c759]/12",
     pillText: "text-[#15803d]",
@@ -46,6 +50,7 @@ const VERDICT_META: Record<
   },
   PARTIAL: {
     label: "Partial",
+    labelZh: "部分一致",
     dot: "bg-[#ff9500]",
     pillBg: "bg-[#ff9500]/12",
     pillText: "text-[#b45309]",
@@ -55,6 +60,7 @@ const VERDICT_META: Record<
   },
   UNSUPPORTED: {
     label: "Unsupported",
+    labelZh: "无原文依据",
     dot: "bg-[#8e8e93]",
     pillBg: "bg-black/[0.055]",
     pillText: "text-[#424245]",
@@ -64,6 +70,7 @@ const VERDICT_META: Record<
   },
   OPINION: {
     label: "Opinion",
+    labelZh: "主观观点",
     dot: "bg-[#c7c7cc]",
     pillBg: "bg-black/[0.04]",
     pillText: "text-[#6e6e73]",
@@ -80,6 +87,7 @@ export function ClaimCard({
   feedback,
   onFeedback,
 }: ClaimCardProps) {
+  const { t } = useI18n();
   const meta = VERDICT_META[claim.verdict];
 
   const valuesDiffer =
@@ -125,7 +133,7 @@ export function ClaimCard({
             className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-medium ${meta.pillBg} ${meta.pillText}`}
           >
             <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
-            {meta.label}
+            {t(meta.label, meta.labelZh)}
           </span>
 
           {claim.citation_verified && claim.page_number !== null ? (
@@ -133,22 +141,27 @@ export function ClaimCard({
               className="inline-flex items-center gap-1 font-mono text-[11px] text-[#6e6e73] tabular-nums"
               title={
                 claim.reanchored_from_page !== null
-                  ? `Quote verified on Page ${claim.page_number} (re-anchored from Page ${claim.reanchored_from_page})`
-                  : `Quote verified on Page ${claim.page_number}`
+                  ? t(
+                      `Quote verified on Page ${claim.page_number} (re-anchored from Page ${claim.reanchored_from_page})`,
+                      `引文已在第 ${claim.page_number} 页核实（已从第 ${claim.reanchored_from_page} 页自动重锚）`
+                    )
+                  : t(`Quote verified on Page ${claim.page_number}`, `引文已在第 ${claim.page_number} 页核实`)
               }
             >
               <Check className="h-3 w-3 text-[#34c759]" strokeWidth={2.5} />
               {claim.reanchored_from_page !== null
                 ? `p.${claim.reanchored_from_page} → p.${claim.page_number}`
-                : `Page ${claim.page_number}`}
+                : t(`Page ${claim.page_number}`, `第 ${claim.page_number} 页`)}
             </span>
           ) : claim.unverified_citation ? (
             <span className="text-[11px] font-medium text-[#b45309]">
-              Unverified citation
+              {t("Unverified citation", "引文未核实")}
             </span>
           ) : (
             <span className="text-[11px] text-[#86868b]">
-              {claim.verdict === "OPINION" ? "Not scored" : "No source match"}
+              {claim.verdict === "OPINION"
+                ? t("Not scored", "不计分")
+                : t("No source match", "原文无匹配")}
             </span>
           )}
         </div>

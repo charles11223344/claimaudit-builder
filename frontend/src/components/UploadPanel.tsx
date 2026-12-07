@@ -15,6 +15,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { useI18n } from "../i18n";
 import type {
   AuditLens,
   ByokConfig,
@@ -32,7 +33,7 @@ import {
 
 const MAX_PHOTO_PAGES = 12;
 
-export type UploadSourceMode = "upload" | "url" | "compare" | "sample";
+export type UploadSourceMode = "upload" | "text" | "url" | "compare" | "sample";
 
 interface SelectedPhotoItem {
   id: string;
@@ -68,11 +69,41 @@ const PROVIDER_PRESETS = [
   { label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" },
 ] as const;
 
-const LENS_OPTIONS: { value: AuditLens; label: string; hint: string }[] = [
-  { value: "general", label: "General", hint: "Balanced claim & risk verification" },
-  { value: "legal", label: "Legal & Lease", hint: "Deposits, fee hikes, buyouts, arbitration" },
-  { value: "financial", label: "Financial", hint: "GAAP vs Non-GAAP, debt, margins, FX" },
-  { value: "research", label: "Research", hint: "Sample size, p-values, PPV, limitations" },
+const LENS_OPTIONS: {
+  value: AuditLens;
+  label: string;
+  labelZh: string;
+  hint: string;
+  hintZh: string;
+}[] = [
+  {
+    value: "general",
+    label: "General",
+    labelZh: "通用",
+    hint: "Balanced claim & risk verification",
+    hintZh: "均衡核查事实与潜在漏项",
+  },
+  {
+    value: "legal",
+    label: "Legal & Lease",
+    labelZh: "合同 / 租约",
+    hint: "Deposits, fee hikes, buyouts, arbitration",
+    hintZh: "重点查押金、涨租、违约金、仲裁条款",
+  },
+  {
+    value: "financial",
+    label: "Financial",
+    labelZh: "财报 / 金融",
+    hint: "GAAP vs Non-GAAP, debt, margins, FX",
+    hintZh: "重点查非 GAAP 口径、负债、毛利率",
+  },
+  {
+    value: "research",
+    label: "Research",
+    labelZh: "学术 / 论文",
+    hint: "Sample size, p-values, PPV, limitations",
+    hintZh: "重点查样本量、p 值、研究局限性",
+  },
 ];
 
 interface UploadPanelProps {
@@ -106,18 +137,25 @@ export function UploadPanel({
   onUnlockAccessCode,
   onClearAccessCode,
   isLoading,
-  maxFileMb = 10,
+  maxFileMb = 30,
   maxPages = 30,
   errorMessage = null,
 }: UploadPanelProps) {
+  const { t } = useI18n();
   const [mode, setMode] = useState<"paste" | "self_audit">("paste");
   const [sourceMode, setSourceMode] = useState<UploadSourceMode>(initialSourceMode);
   const [lens, setLens] = useState<AuditLens>("general");
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [pageRange, setPageRange] = useState<string>("");
   const [selectedPhotos, setSelectedPhotos] = useState<SelectedPhotoItem[]>([]);
+  const [sourceText, setSourceText] = useState<string>("");
+  const [sourceTitle, setSourceTitle] = useState<string>("");
   const [sourceUrl, setSourceUrl] = useState<string>("");
   const [compareFileV1, setCompareFileV1] = useState<File | null>(null);
   const [compareFileV2, setCompareFileV2] = useState<File | null>(null);
+  const [v1PageRange, setV1PageRange] = useState<string>("");
+  const [v2PageRange, setV2PageRange] = useState<string>("");
+  const pageRangeInputRef = useRef<HTMLInputElement | null>(null);
   const [isCompressing, setIsCompressing] = useState<boolean>(false);
   const [selectedSampleId, setSelectedSampleId] = useState<string>(
     samples[0]?.sample_id ?? ""
@@ -244,6 +282,7 @@ export function UploadPanel({
       }
       clearPhotos();
       setSelectedFile(doc);
+      setPageRange("");
       return;
     }
 
@@ -300,8 +339,10 @@ export function UploadPanel({
     const finalFile = isImageFile(file) ? await compressPhotoFile(file) : file;
     if (side === "v1") {
       setCompareFileV1(finalFile);
+      setV1PageRange("");
     } else {
       setCompareFileV2(finalFile);
+      setV2PageRange("");
     }
   };
 
@@ -326,6 +367,8 @@ export function UploadPanel({
       await onCompare({
         fileV1: compareFileV1,
         fileV2: compareFileV2,
+        v1PageRange: isPdfFile(compareFileV1) && v1PageRange.trim() ? v1PageRange.trim() : null,
+        v2PageRange: isPdfFile(compareFileV2) && v2PageRange.trim() ? v2PageRange.trim() : null,
         sampleCompare: false,
         byok: nextByok,
       });
@@ -333,25 +376,47 @@ export function UploadPanel({
     }
 
     if (sourceMode === "upload" && !selectedFile && selectedPhotos.length === 0) {
-      setLocalError("Please choose a PDF/Word file or take a photo of your document.");
+      setLocalError(
+        t(
+          "Please choose a PDF/Word file or take a photo of your document.",
+          "请选择 PDF / Word 文件，或拍摄纸质文档照片。"
+        )
+      );
       return;
+    }
+    if (sourceMode === "text") {
+      const trimmedSource = sourceText.trim();
+      if (trimmedSource.length < 20) {
+        setLocalError(
+          t(
+            "Please paste at least 20 characters of source text.",
+            "请至少粘贴 20 个字符的原文内容。"
+          )
+        );
+        return;
+      }
     }
     if (sourceMode === "url") {
       const trimmedUrl = sourceUrl.trim();
       if (!trimmedUrl || !/^https?:\/\//i.test(trimmedUrl)) {
-        setLocalError("Enter a valid public webpage or PDF link starting with https://.");
+        setLocalError(
+          t(
+            "Enter a valid public webpage or PDF link starting with https://.",
+            "请输入以 https:// 开头的公开网页或 PDF 链接。"
+          )
+        );
         return;
       }
     }
     if (sourceMode === "sample" && !selectedSampleId) {
-      setLocalError("Please choose a sample PDF.");
+      setLocalError(t("Please choose a sample PDF.", "请选择一个内置示例文档。"));
       return;
     }
 
     const trimmedSummary = summaryText.trim();
     const shouldAutoSummarize =
       mode === "self_audit" ||
-      ((sourceMode === "upload" || sourceMode === "url") && !trimmedSummary);
+      ((sourceMode === "upload" || sourceMode === "url" || sourceMode === "text") && !trimmedSummary);
 
     await onSubmit({
       file: sourceMode === "upload" && selectedPhotos.length === 0 ? selectedFile : null,
@@ -360,6 +425,14 @@ export function UploadPanel({
           ? selectedPhotos.map((p) => p.file)
           : null,
       sourceUrl: sourceMode === "url" ? sourceUrl.trim() : null,
+      sourceText: sourceMode === "text" ? sourceText.trim() : null,
+      sourceTitle: sourceMode === "text" && sourceTitle.trim() ? sourceTitle.trim() : null,
+      pageRange:
+        sourceMode === "upload" && selectedFile && isPdfFile(selectedFile) && pageRange.trim()
+          ? pageRange.trim()
+          : sourceMode === "url" && pageRange.trim()
+            ? pageRange.trim()
+            : null,
       sampleId: sourceMode === "sample" ? selectedSampleId : null,
       summaryText: !shouldAutoSummarize && trimmedSummary ? trimmedSummary : undefined,
       autoGenerateSummary: shouldAutoSummarize,
@@ -401,14 +474,32 @@ export function UploadPanel({
     byokParamUnlocked;
 
   const displayedError = localError || errorMessage;
-  const activeLensHint = LENS_OPTIONS.find((item) => item.value === lens)?.hint ?? "";
+  const pageCountMatch = displayedError?.match(/PDF has (\d+) pages/i);
+  const detectedTotalPages = pageCountMatch ? Number(pageCountMatch[1]) : null;
+  const pageRangePresets: string[] = [];
+  if (detectedTotalPages && detectedTotalPages > maxPages) {
+    pageRangePresets.push(`1-${maxPages}`);
+    if (detectedTotalPages > maxPages * 2) {
+      pageRangePresets.push(`${maxPages + 1}-${maxPages * 2}`);
+    }
+    const tailStart = Math.max(1, detectedTotalPages - maxPages + 1);
+    const tailLabel = `${tailStart}-${detectedTotalPages}`;
+    if (!pageRangePresets.includes(tailLabel)) {
+      pageRangePresets.push(tailLabel);
+    }
+  }
+
+  const activeLensObj = LENS_OPTIONS.find((item) => item.value === lens);
+  const activeLensHint = activeLensObj ? t(activeLensObj.hint, activeLensObj.hintZh) : "";
 
   const drawerTitle =
     sourceMode === "compare"
-      ? "Compare Versions"
+      ? t("Compare Versions", "对比两个版本")
       : sourceMode === "url"
-        ? "Audit Web Page"
-        : "Audit Document";
+        ? t("Audit Web Page", "核对网页链接")
+        : sourceMode === "text"
+          ? t("Audit Pasted Text", "核对粘贴原文")
+          : t("Audit Document", "核对文档");
 
   return (
     <div
@@ -446,13 +537,14 @@ export function UploadPanel({
         <form onSubmit={handleSubmit} className="flex flex-1 flex-col overflow-y-auto px-6 py-5 space-y-5">
           {/* Source Mode Switcher */}
           <div className="space-y-3">
-            <div className="grid grid-cols-4 rounded-full bg-black/[0.05] p-1 text-[11.5px] font-medium">
+            <div className="grid grid-cols-5 rounded-full bg-black/[0.05] p-1 text-[11px] font-medium">
               {(
                 [
-                  { id: "upload", label: "File" },
-                  { id: "url", label: "URL" },
-                  { id: "compare", label: "Compare" },
-                  { id: "sample", label: "Sample" },
+                  { id: "upload", label: t("File", "文件") },
+                  { id: "text", label: t("Text", "纯文本") },
+                  { id: "url", label: t("URL", "链接") },
+                  { id: "compare", label: t("Compare", "对比") },
+                  { id: "sample", label: t("Sample", "示例") },
                 ] as const
               ).map((tab) => (
                 <button
@@ -606,23 +698,53 @@ export function UploadPanel({
                           {selectedFile.name}
                         </p>
                         <p className="text-[11.5px] text-[#6e6e73] mt-0.5">
-                          {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB · Click to change
+                          {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB ·{" "}
+                          {t("Click to change", "点击更换")}
                         </p>
                       </>
                     ) : (
                       <>
                         <FileUp className="h-6 w-6 text-[#86868b] mb-1.5" />
                         <p className="text-[13.5px] text-[#1d1d1f]">
-                          Drop PDF, Word, or photos, or{" "}
+                          {t("Drop PDF, Word, or photos, or ", "拖入 PDF、Word 或照片，或")}
                           <span className="font-medium text-[#0071e3] underline underline-offset-2">
-                            browse
+                            {t("browse", "点击选择")}
                           </span>
                         </p>
                         <p className="text-[11.5px] text-[#86868b] mt-1">
-                          .pdf, .docx, .jpg, .png, .webp · Max {maxFileMb} MB · Up to {maxPages} pages
+                          {t(
+                            `.pdf, .docx, .jpg, .png, .webp · Max ${maxFileMb} MB · Up to ${maxPages} pages (range supported)`,
+                            `.pdf / .docx / .jpg / .png / .webp · 最大 ${maxFileMb} MB · 单次最多 ${maxPages} 页（支持选页码）`
+                          )}
                         </p>
                       </>
                     )}
+                  </div>
+                )}
+
+                {selectedFile && isPdfFile(selectedFile) && selectedPhotos.length === 0 && (
+                  <div
+                    className={`rounded-[14px] border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px] ${
+                      detectedTotalPages
+                        ? "border-[#0071e3]/50 bg-[#0071e3]/[0.05]"
+                        : "border-black/[0.07] bg-[#f5f5f7]/65"
+                    }`}
+                  >
+                    <label
+                      htmlFor="pdf-page-range"
+                      className="text-[11.5px] font-medium text-[#424245] shrink-0"
+                    >
+                      {t("Pages (optional)", "页码范围（可选）")}
+                    </label>
+                    <input
+                      ref={pageRangeInputRef}
+                      id="pdf-page-range"
+                      type="text"
+                      value={pageRange}
+                      onChange={(e) => setPageRange(e.target.value)}
+                      placeholder={t(`e.g. 1-${maxPages} or 5-12, 18`, `如 1-${maxPages} 或 5-12, 18`)}
+                      className="min-w-0 flex-1 rounded-lg border border-black/10 bg-white px-2.5 py-1 font-mono text-[11.5px] text-[#1d1d1f] placeholder:text-[#86868b] focus:border-[#0071e3] focus:outline-none"
+                    />
                   </div>
                 )}
 
@@ -634,9 +756,44 @@ export function UploadPanel({
                     className="flex w-full items-center justify-center gap-2 rounded-full bg-[#f5f5f7] border border-black/[0.06] px-4 py-2.5 text-[12.5px] font-medium text-[#1d1d1f] hover:bg-black/[0.07] active:scale-[0.985] transition-all cursor-pointer disabled:opacity-50"
                   >
                     <Camera className="h-4 w-4 text-[#0071e3]" />
-                    <span>Take photo of paper document</span>
+                    <span>{t("Take photo of paper document", "拍照上传纸质文档")}</span>
                   </button>
                 )}
+              </div>
+            )}
+
+            {sourceMode === "text" && (
+              <div className="space-y-2.5">
+                <input
+                  type="text"
+                  value={sourceTitle}
+                  onChange={(e) => setSourceTitle(e.target.value)}
+                  maxLength={120}
+                  placeholder={t("Document title (optional)", "文档标题（可选，默认取首行）")}
+                  className="w-full rounded-[14px] border border-black/[0.1] bg-[#f5f5f7]/60 px-3.5 py-2 text-[13px] text-[#1d1d1f] placeholder:text-[#86868b] focus:bg-white focus:border-[#0071e3] focus:outline-none transition-all"
+                />
+                <textarea
+                  rows={6}
+                  value={sourceText}
+                  onChange={(e) => setSourceText(e.target.value)}
+                  maxLength={200000}
+                  placeholder={t(
+                    "Paste the original email, contract clause, policy, or article text here…",
+                    "把邮件正文、合同条款、隐私政策或文章原文直接粘贴到这里…"
+                  )}
+                  className="w-full rounded-[16px] border border-black/[0.1] bg-[#f5f5f7]/60 px-3.5 py-2.5 text-[13px] leading-relaxed text-[#1d1d1f] placeholder:text-[#86868b] focus:bg-white focus:border-[#0071e3] focus:ring-3 focus:ring-[#0071e3]/15 focus:outline-none transition-all resize-y"
+                />
+                <div className="flex items-center justify-between text-[11px] text-[#86868b] px-1">
+                  <span>
+                    {t(
+                      "Rendered into a searchable PDF with highlights & annotations.",
+                      "自动排版为可高亮、可导出批注的 PDF。"
+                    )}
+                  </span>
+                  <span className="font-mono tabular-nums">
+                    {sourceText.length.toLocaleString()} / 200,000
+                  </span>
+                </div>
               </div>
             )}
 
@@ -653,9 +810,24 @@ export function UploadPanel({
                   />
                 </div>
                 <p className="text-[11.5px] text-[#86868b] px-1">
-                  Converts public Terms of Service, Privacy Policies, articles, or direct .pdf links
-                  into a highlightable PDF.
+                  {t(
+                    "Converts public Terms of Service, Privacy Policies, articles, or direct .pdf links into a highlightable PDF.",
+                    "自动抓取公开的服务条款、隐私政策、文章或 .pdf 链接并转为可高亮 PDF。"
+                  )}
                 </p>
+                <div className="rounded-[14px] border border-black/[0.07] bg-[#f5f5f7]/65 px-3.5 py-2 flex items-center gap-2 text-[12px]">
+                  <label htmlFor="url-page-range" className="text-[11.5px] text-[#6e6e73] shrink-0">
+                    {t("Pages (optional)", "页码（可选）")}
+                  </label>
+                  <input
+                    id="url-page-range"
+                    type="text"
+                    value={pageRange}
+                    onChange={(e) => setPageRange(e.target.value)}
+                    placeholder={t(`e.g. 1-${maxPages}`, `如 1-${maxPages}`)}
+                    className="min-w-0 flex-1 rounded-lg border border-black/10 bg-white px-2.5 py-1 font-mono text-[11.5px] text-[#1d1d1f] placeholder:text-[#86868b] focus:border-[#0071e3] focus:outline-none"
+                  />
+                </div>
               </div>
             )}
 
@@ -694,14 +866,25 @@ export function UploadPanel({
                   >
                     <div className="min-w-0">
                       <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[#b91c1c]">
-                        Original · v1
+                        {t("Original · v1", "原版本 · v1")}
                       </div>
                       <div className="text-[13px] font-medium text-[#1d1d1f] truncate mt-0.5">
-                        {compareFileV1 ? compareFileV1.name : "Choose PDF, .docx, or photo…"}
+                        {compareFileV1
+                          ? compareFileV1.name
+                          : t("Choose PDF, .docx, or photo…", "选择 PDF、.docx 或照片…")}
                       </div>
                     </div>
                     <FileUp className="h-4 w-4 text-[#86868b] shrink-0" />
                   </button>
+                  {compareFileV1 && isPdfFile(compareFileV1) && (
+                    <input
+                      type="text"
+                      value={v1PageRange}
+                      onChange={(e) => setV1PageRange(e.target.value)}
+                      placeholder={t(`v1 pages (optional, e.g. 1-${maxPages})`, `v1 页码范围（可选，如 1-${maxPages}）`)}
+                      className="w-full rounded-xl border border-black/10 bg-[#f5f5f7]/60 px-3 py-1.5 font-mono text-[11.5px] text-[#1d1d1f] placeholder:text-[#86868b] focus:bg-white focus:border-[#0071e3] focus:outline-none"
+                    />
+                  )}
 
                   <button
                     type="button"
@@ -714,14 +897,25 @@ export function UploadPanel({
                   >
                     <div className="min-w-0">
                       <div className="text-[11px] font-semibold uppercase tracking-[0.04em] text-[#15803d]">
-                        Revised · v2
+                        {t("Revised · v2", "新版本 · v2")}
                       </div>
                       <div className="text-[13px] font-medium text-[#1d1d1f] truncate mt-0.5">
-                        {compareFileV2 ? compareFileV2.name : "Choose PDF, .docx, or photo…"}
+                        {compareFileV2
+                          ? compareFileV2.name
+                          : t("Choose PDF, .docx, or photo…", "选择 PDF、.docx 或照片…")}
                       </div>
                     </div>
                     <FileUp className="h-4 w-4 text-[#86868b] shrink-0" />
                   </button>
+                  {compareFileV2 && isPdfFile(compareFileV2) && (
+                    <input
+                      type="text"
+                      value={v2PageRange}
+                      onChange={(e) => setV2PageRange(e.target.value)}
+                      placeholder={t(`v2 pages (optional, e.g. 1-${maxPages})`, `v2 页码范围（可选，如 1-${maxPages}）`)}
+                      className="w-full rounded-xl border border-black/10 bg-[#f5f5f7]/60 px-3 py-1.5 font-mono text-[11.5px] text-[#1d1d1f] placeholder:text-[#86868b] focus:bg-white focus:border-[#0071e3] focus:outline-none"
+                    />
+                  )}
                 </div>
 
                 {onCompare && (
@@ -734,13 +928,15 @@ export function UploadPanel({
                     className="flex w-full items-center justify-center gap-2 rounded-full bg-[#0071e3]/[0.09] px-4 py-2.5 text-[12.5px] font-medium text-[#0071e3] hover:bg-[#0071e3]/[0.15] active:scale-[0.985] transition-all cursor-pointer disabled:opacity-50"
                   >
                     <Sparkles className="h-3.5 w-3.5" />
-                    <span>Try Lease 2026 → 2027 Renewal demo</span>
+                    <span>{t("Try Lease 2026 → 2027 Renewal demo", "一键试用：租约 2026 → 2027 续签对比")}</span>
                   </button>
                 )}
 
                 <p className="rounded-[16px] bg-[#f5f5f7] border border-black/[0.04] px-4 py-3 text-[12px] leading-relaxed text-[#6e6e73]">
-                  Spot fee hikes, shortened grace periods, removed protections, and newly added
-                  clauses—with verified page highlights on both versions.
+                  {t(
+                    "Spot fee hikes, shortened grace periods, removed protections, and newly added clauses—with verified page highlights on both versions.",
+                    "快速揪出涨价数字、缩短的宽限期、被删权益与新增条款，并在新旧两版原文上高亮定位。"
+                  )}
                 </p>
               </div>
             )}
@@ -766,7 +962,7 @@ export function UploadPanel({
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <label className="text-[12px] font-semibold tracking-[-0.01em] text-[#1d1d1f]">
-                    Audit Lens
+                    {t("Audit Lens", "审查视角")}
                   </label>
                   <span className="text-[11px] text-[#86868b] truncate">{activeLensHint}</span>
                 </div>
@@ -784,7 +980,7 @@ export function UploadPanel({
                             : "bg-[#f5f5f7] text-[#424245] hover:bg-black/[0.075] hover:text-[#1d1d1f]"
                         }`}
                       >
-                        {opt.label}
+                        {t(opt.label, opt.labelZh)}
                       </button>
                     );
                   })}
@@ -793,7 +989,7 @@ export function UploadPanel({
 
               <div className="space-y-2">
                 <label className="block text-[12px] font-semibold tracking-[-0.01em] text-[#1d1d1f]">
-                  Summary Source
+                  {t("Summary Source", "摘要来源")}
                 </label>
                 <div className="grid grid-cols-2 rounded-full bg-black/[0.05] p-1 text-[12px] font-medium">
                   <button
@@ -805,7 +1001,7 @@ export function UploadPanel({
                         : "text-[#6e6e73] hover:text-[#1d1d1f]"
                     }`}
                   >
-                    Audit Pasted Summary
+                    {t("Audit Pasted Summary", "核对粘贴的摘要")}
                   </button>
                   <button
                     type="button"
@@ -816,7 +1012,7 @@ export function UploadPanel({
                         : "text-[#6e6e73] hover:text-[#1d1d1f]"
                     }`}
                   >
-                    Auto-Summarize &amp; Audit
+                    {t("Auto-Summarize & Audit", "自动生成摘要并自审")}
                   </button>
                 </div>
               </div>
@@ -828,23 +1024,28 @@ export function UploadPanel({
                       htmlFor="summary-textarea"
                       className="text-[12px] font-semibold tracking-[-0.01em] text-[#1d1d1f]"
                     >
-                      Summary Text
+                      {t("Summary Text", "待核对摘要")}
                     </label>
-                    <span className="text-[11px] text-[#86868b]">Optional</span>
+                    <span className="text-[11px] text-[#86868b]">{t("Optional", "可选")}</span>
                   </div>
                   <textarea
                     id="summary-textarea"
                     rows={5}
                     value={summaryText}
                     onChange={(e) => setSummaryText(e.target.value)}
-                    placeholder="Optional — paste an AI summary to verify, or leave blank to auto-summarize and audit the document…"
+                    placeholder={t(
+                      "Optional — paste an AI summary to verify, or leave blank to auto-summarize and audit the document…",
+                      "可选——粘贴 AI 总结进行逐条核对；留空则自动生成摘要并扫描漏项…"
+                    )}
                     className="w-full flex-1 rounded-[18px] border border-black/[0.09] bg-[#f5f5f7]/55 px-4 py-3 text-[13.5px] leading-relaxed text-[#1d1d1f] placeholder:text-[#86868b] focus:bg-white focus:border-[#0071e3] focus:ring-3 focus:ring-[#0071e3]/15 focus:outline-none transition-all resize-y"
                   />
                 </div>
               ) : (
                 <p className="rounded-[18px] bg-[#f5f5f7] border border-black/[0.04] px-4 py-3.5 text-[12.5px] leading-relaxed text-[#424245]">
-                  ClaimAudit will generate a concise summary from your document first, then verify
-                  each claim and scan for omitted clauses.
+                  {t(
+                    "ClaimAudit will generate a concise summary from your document first, then verify each claim and scan for omitted clauses.",
+                    "ClaimAudit 会先为你的文档生成一份精简摘要，再逐条核验每条陈述并反向扫描遗漏条款。"
+                  )}
                 </p>
               )}
             </>
@@ -1080,10 +1281,33 @@ export function UploadPanel({
           {displayedError && (
             <div
               role="alert"
-              className="flex items-start gap-2 rounded-2xl border border-[#ff3b30]/20 bg-[#ff3b30]/[0.07] px-3.5 py-2.5 text-xs text-[#b91c1c]"
+              className="rounded-2xl border border-[#ff3b30]/20 bg-[#ff3b30]/[0.07] px-3.5 py-2.5 text-xs text-[#b91c1c] space-y-2"
             >
-              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-              <span>{displayedError}</span>
+              <div className="flex items-start gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>{displayedError}</span>
+              </div>
+              {pageRangePresets.length > 0 && (sourceMode === "upload" || sourceMode === "url") && (
+                <div className="flex flex-wrap items-center gap-1.5 pl-6">
+                  <span className="text-[11px] text-[#7f1d1d]">
+                    {t("Quick pick:", "快速选页：")}
+                  </span>
+                  {pageRangePresets.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => {
+                        setPageRange(preset);
+                        setLocalError(null);
+                        pageRangeInputRef.current?.focus();
+                      }}
+                      className="rounded-full bg-white border border-[#ff3b30]/25 px-2.5 py-0.5 font-mono text-[11px] font-medium text-[#1d1d1f] hover:border-[#0071e3] hover:text-[#0071e3] cursor-pointer"
+                    >
+                      {t(`Pages ${preset}`, `第 ${preset} 页`)}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -1094,7 +1318,7 @@ export function UploadPanel({
               onClick={onClose}
               className="rounded-full px-4 py-2 text-[12.5px] font-medium text-[#6e6e73] hover:bg-black/[0.05] hover:text-[#1d1d1f] transition-colors cursor-pointer"
             >
-              Cancel
+              {t("Cancel", "取消")}
             </button>
             <button
               type="submit"
@@ -1108,14 +1332,14 @@ export function UploadPanel({
               ) : null}
               <span>
                 {isCompressing
-                  ? "Optimizing…"
+                  ? t("Optimizing…", "优化照片中…")
                   : isLoading
                     ? sourceMode === "compare"
-                      ? "Comparing…"
-                      : "Auditing…"
+                      ? t("Comparing…", "对比中…")
+                      : t("Auditing…", "核对中…")
                     : sourceMode === "compare"
-                      ? "Compare Versions"
-                      : "Run Audit"}
+                      ? t("Compare Versions", "开始对比")
+                      : t("Run Audit", "开始核对")}
               </span>
             </button>
           </div>

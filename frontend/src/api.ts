@@ -99,6 +99,15 @@ function buildAuditFormData(params: RunAuditParams): FormData {
   if (params.sourceUrl && params.sourceUrl.trim()) {
     form.append("source_url", params.sourceUrl.trim());
   }
+  if (params.sourceText && params.sourceText.trim()) {
+    form.append("source_text", params.sourceText.trim());
+  }
+  if (params.sourceTitle && params.sourceTitle.trim()) {
+    form.append("source_title", params.sourceTitle.trim());
+  }
+  if (params.pageRange && params.pageRange.trim()) {
+    form.append("page_range", params.pageRange.trim());
+  }
   if (params.summaryText && params.summaryText.trim()) {
     form.append("summary_text", params.summaryText.trim());
   }
@@ -372,6 +381,12 @@ export async function runDocumentCompare(
   } else {
     if (params.fileV1) form.append("file_v1", params.fileV1);
     if (params.fileV2) form.append("file_v2", params.fileV2);
+    if (params.v1PageRange && params.v1PageRange.trim()) {
+      form.append("v1_page_range", params.v1PageRange.trim());
+    }
+    if (params.v2PageRange && params.v2PageRange.trim()) {
+      form.append("v2_page_range", params.v2PageRange.trim());
+    }
   }
   const res = await fetch(`${API_BASE}/api/compare`, {
     method: "POST",
@@ -380,6 +395,32 @@ export async function runDocumentCompare(
   });
   if (!res.ok) throw await parseErrorResponse(res);
   return (await res.json()) as DocumentCompareResponse;
+}
+
+export async function downloadComparePdf(
+  compareId: string,
+  v1Title: string,
+  v2Title: string
+): Promise<void> {
+  const res = await fetch(
+    `${API_BASE}/api/compare/${encodeURIComponent(compareId)}/export/pdf`
+  );
+  if (!res.ok) throw await parseErrorResponse(res);
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const slug =
+    `${v1Title}-vs-${v2Title}`
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 60) || "claimaudit-diff";
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${slug}-diff.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export async function fetchComparePageImage(

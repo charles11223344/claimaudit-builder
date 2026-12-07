@@ -10,6 +10,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
+import { useI18n } from "../i18n";
 import type { AuditResponse, CorrectedSummaryResponse } from "../types";
 import { computeWordDiff } from "../utils/wordDiff";
 
@@ -38,6 +39,7 @@ export function CorrectedSummaryModal({
   onReaudit,
   onApplyReaudit,
 }: CorrectedSummaryModalProps) {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const [viewMode, setViewMode] = useState<"clean" | "diff">("diff");
   const [reauditing, setReauditing] = useState(false);
@@ -113,7 +115,7 @@ export function CorrectedSummaryModal({
               id="corrected-summary-title"
               className="text-[16px] font-semibold tracking-[-0.02em] text-[#1d1d1f] truncate"
             >
-              Verified Summary
+              {t("Verified Summary", "已核验修正摘要")}
             </h2>
           </div>
 
@@ -133,7 +135,7 @@ export function CorrectedSummaryModal({
                       : "text-[#6e6e73] hover:text-[#1d1d1f]"
                   }`}
                 >
-                  Clean
+                  {t("Clean", "纯净版")}
                 </button>
                 <button
                   type="button"
@@ -144,7 +146,7 @@ export function CorrectedSummaryModal({
                       : "text-[#6e6e73] hover:text-[#1d1d1f]"
                   }`}
                 >
-                  Diff
+                  {t("Diff", "逐词对比")}
                 </button>
               </div>
             )}
@@ -164,7 +166,12 @@ export function CorrectedSummaryModal({
           {isLoading && (
             <div className="flex items-center justify-center gap-2.5 py-12 text-[13px] text-[#6e6e73]">
               <Loader2 className="h-4 w-4 animate-spin text-[#1d1d1f]" />
-              <span>Rewriting strictly from verified source evidence…</span>
+              <span>
+                {t(
+                  "Rewriting strictly from verified source evidence…",
+                  "正在严格基于已核实原文改写摘要…"
+                )}
+              </span>
             </div>
           )}
 
@@ -322,10 +329,10 @@ export function CorrectedSummaryModal({
                       )}
                       <span>
                         {reauditing
-                          ? "Re-auditing…"
+                          ? t("Re-auditing…", "复审中…")
                           : reauditResult
-                            ? "Re-audit again"
-                            : "Re-audit brief"}
+                            ? t("Re-audit again", "再次复审")
+                            : t("Re-audit brief", "一键复审")}
                       </span>
                     </button>
                   )}
@@ -338,12 +345,12 @@ export function CorrectedSummaryModal({
                     {copied ? (
                       <>
                         <Check className="h-3.5 w-3.5 text-[#34c759]" />
-                        <span>Copied</span>
+                        <span>{t("Copied", "已复制")}</span>
                       </>
                     ) : (
                       <>
                         <Copy className="h-3.5 w-3.5" />
-                        <span>Copy verified brief</span>
+                        <span>{t("Copy verified brief", "复制修正摘要")}</span>
                       </>
                     )}
                   </button>
@@ -354,7 +361,7 @@ export function CorrectedSummaryModal({
               {data.changes_applied.length > 0 && (
                 <div className="space-y-2.5">
                   <div className="text-[12px] font-semibold tracking-[-0.01em] text-[#6e6e73]">
-                    Changes applied
+                    {t("Changes applied", "已应用的修改")}
                   </div>
                   <ul className="space-y-1.5 text-[12.5px] leading-relaxed text-[#424245] list-disc pl-4">
                     {data.changes_applied.map((item, idx) => (
