@@ -78,6 +78,7 @@ from .verifier import (
     verify_omission_proposals,
     verify_quote_against_document,
 )
+from .visitor_stats import VisitorStatsSnapshot, VisitorStatsStore
 
 
 # ---------------------------------------------------------------------------
@@ -345,6 +346,14 @@ feedback_store = FeedbackStore(
     emit_stdout=(False if settings.offline_privacy_mode else settings.feedback_emit_stdout),
     webhook_url=("" if settings.offline_privacy_mode else settings.feedback_webhook_url),
 )
+visitor_stats = VisitorStatsStore(
+    file_path=Path(settings.visitor_stats_path).expanduser()
+    if settings.visitor_stats_path.strip()
+    else None,
+    hash_salt=settings.visitor_hash_salt,
+    upstash_url=("" if settings.offline_privacy_mode else settings.upstash_redis_rest_url),
+    upstash_token=("" if settings.offline_privacy_mode else settings.upstash_redis_rest_token),
+)
 
 
 # ---------------------------------------------------------------------------
@@ -384,6 +393,34 @@ class HealthResponse(BaseModel):
 
 class SampleListResponse(BaseModel):
     samples: list[SamplePackMetadata]
+
+
+class VisitorStatsResponse(BaseModel):
+    enabled: bool
+    unique_visitors: int
+    total_views: int
+    today_visitors: int
+    today_views: int
+    persistent: bool
+    backend: str
+    counted: bool = False
+
+
+def _to_visitor_stats_response(snap: VisitorStatsSnapshot) -> VisitorStatsResponse:
+    return VisitorStatsResponse(
+        enabled=snap.enabled,
+        unique_visitors=snap.unique_visitors,
+        total_views=snap.total_views,
+        today_visitors=snap.today_visitors,
+        today_views=snap.today_views,
+        persistent=snap.persistent,
+        backend=snap.backend,
+        counted=snap.counted,
+    )
+
+
+def _visitor_counter_enabled() -> bool:
+    return bool(settings.visitor_counter_enabled and not settings.offline_privacy_mode)
 
 
 def _effective_concurrency(base_url: str) -> int:
@@ -886,6 +923,40 @@ async def health_check(
 async def get_samples() -> SampleListResponse:
     """List the 3 prebuilt synthetic demo packs with metadata and pre-filled summaries."""
     return SampleListResponse(samples=list_sample_metadata())
+
+
+@app.get("/api/visits", response_model=VisitorStatsResponse)
+async def get_visit_stats(response: Response) -> VisitorStatsResponse:
+    """Return aggregate anonymous visitor & page-view counts without incrementing."""
+    response.headers["Cache-Control"] = "no-store"
+    snap = await visitor_stats.get_snapshot(enabled=_visitor_counter_enabled())
+    return _to_visitor_stats_response(snap)
+
+
+@app.post("/api/visits", response_model=VisitorStatsResponse)
+async def record_visit_stat(
+    request: Request,
+    response: Response,
+) -> VisitorStatsResponse:
+    """Record one anonymous browser session visit (bot-filtered, no raw IP/cookie stored)."""
+    response.headers["Cache-Control"] = "no-store"
+    enabled = _visitor_counter_enabled()
+    if not enabled:
+        snap = await visitor_stats.get_snapshot(enabled=False)
+        return _to_visitor_stats_response(snap)
+
+    visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
+    if is_new_cookie:
+        _attach_visitor_cookie(response, visitor_id, request)
+
+    snap = await visitor_stats.record_visit(
+        visitor_id=visitor_id,
+        client_ip=extract_client_ip(request),
+        user_agent=request.headers.get("user-agent"),
+        is_new_cookie=is_new_cookie,
+        enabled=True,
+    )
+    return _to_visitor_stats_response(snap)
 
 
 @app.post("/api/audit", response_model=AuditResponse)
@@ -2469,7 +2540,7 @@ _PRIVACY_HTML = """<!doctype html>
       <h2>2. Local Browser Storage</h2>
       <ul>
         <li>Your recent audit summary history (web app) and optional personal settings in the Chrome extension (such as an access code or optional BYOK API key) are stored strictly in your own browser (<code>localStorage</code> or <code>chrome.storage.local</code>). You can clear them at any time.</li>
-        <li>A random anonymous <code>HttpOnly</code> cookie (<code>claimaudit_vid</code>) is used exclusively alongside request IP to enforce fair daily free-tier audit quotas. It is not used for advertising or cross-site tracking.</li>
+        <li>A random anonymous <code>HttpOnly</code> cookie (<code>claimaudit_vid</code>) is used exclusively alongside request IP to enforce fair daily free-tier audit quotas and compute aggregate, de-duplicated footer visitor counts (using truncated one-way keyed hashes / HyperLogLog sketches; raw IPs and raw cookies are never persisted). It is disabled in offline privacy mode and is never used for advertising or cross-site tracking.</li>
       </ul>
 
       <h2>3. Optional Bring-Your-Own-Key (BYOK) Headers</h2>

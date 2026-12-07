@@ -14,6 +14,7 @@ import {
   Smartphone,
   Swords,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
 import {
@@ -30,6 +31,7 @@ import {
   runSummaryBattle,
   setStoredAccessCode,
   submitAuditFeedback,
+  trackVisitOnce,
 } from "./api";
 import { AskDocumentPanel } from "./components/AskDocumentPanel";
 import { BattleView } from "./components/BattleView";
@@ -58,6 +60,7 @@ import type {
   FeedbackRecordState,
   FeedbackSubmission,
   HealthResponse,
+  VisitorStatsResponse,
   RunAuditParams,
   RunBattleParams,
   RunCompareParams,
@@ -148,6 +151,7 @@ export default function App() {
 
   const [compareResult, setCompareResult] = useState<DocumentCompareResponse | null>(null);
   const [battleResult, setBattleResult] = useState<SummaryBattleResponse | null>(null);
+  const [visitStats, setVisitStats] = useState<VisitorStatsResponse | null>(null);
   const [recentHistory, setRecentHistory] = useState<SavedAuditRecord[]>(() => loadAuditHistory());
 
   const [uploadOpen, setUploadOpen] = useState<boolean>(false);
@@ -243,6 +247,16 @@ export default function App() {
       const [h, s] = await Promise.all([fetchHealth(), fetchSamples()]);
       setHealth(h);
       setSamples(s);
+
+      if (h.offline_privacy_mode) {
+        setVisitStats(null);
+      } else {
+        void trackVisitOnce()
+          .then(setVisitStats)
+          .catch(() => {
+            // Non-critical footer metric; ignore transient network errors
+          });
+      }
 
       if (urlCode) {
         if (h.quota?.owner_unlocked) {
@@ -1215,8 +1229,8 @@ export default function App() {
 
       {/* Whisper-Quiet Apple Footer */}
       <footer className="mt-auto border-t border-black/[0.06] bg-white/55 backdrop-blur-md pwa-safe-bottom">
-        <div className="mx-auto flex max-w-[1360px] items-center justify-between gap-3 px-4 sm:px-8 py-3.5 text-[12px] text-[#86868b]">
-          <span className="truncate inline-flex items-center gap-2">
+        <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 sm:px-8 py-3.5 text-[12px] text-[#86868b]">
+          <span className="min-w-0 truncate inline-flex items-center gap-2">
             {health?.offline_privacy_mode && (
               <span className="inline-flex items-center gap-1 rounded-full bg-[#34c759]/14 px-2 py-0.5 text-[10.5px] font-semibold text-[#15803d] shrink-0">
                 <span className="h-1.5 w-1.5 rounded-full bg-[#34c759]" />
@@ -1246,7 +1260,44 @@ export default function App() {
               : ""}
             </span>
           </span>
-          <div className="flex items-center gap-4 shrink-0">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 shrink-0">
+            {visitStats?.enabled && !health?.offline_privacy_mode && (
+              <span
+                className="inline-flex items-center gap-1.5 rounded-full bg-black/[0.04] px-2.5 py-0.5 text-[11.5px] text-[#6e6e73] tabular-nums"
+                title={
+                  visitStats.persistent
+                    ? t(
+                        `All-time anonymous visits · Today: ${visitStats.today_visitors.toLocaleString()} visitors, ${visitStats.today_views.toLocaleString()} views (no ads or third-party trackers)`,
+                        `累计匿名访客统计 · 今日 ${visitStats.today_visitors.toLocaleString()} 位访客，${visitStats.today_views.toLocaleString()} 次访问（无广告与第三方追踪）`
+                      )
+                    : t(
+                        `Anonymous visits since last server restart · Today: ${visitStats.today_visitors.toLocaleString()} visitors, ${visitStats.today_views.toLocaleString()} views`,
+                        `自上次服务重启以来的匿名访客统计 · 今日 ${visitStats.today_visitors.toLocaleString()} 位访客，${visitStats.today_views.toLocaleString()} 次访问`
+                      )
+                }
+                aria-label={t(
+                  `${visitStats.unique_visitors} unique visitors, ${visitStats.total_views} total views`,
+                  `独立访客 ${visitStats.unique_visitors} 位，总访问 ${visitStats.total_views} 次`
+                )}
+              >
+                <Users className="h-3 w-3 text-[#86868b] shrink-0" aria-hidden="true" />
+                <span>
+                  {t(
+                    `${visitStats.unique_visitors.toLocaleString()} ${visitStats.unique_visitors === 1 ? "visitor" : "visitors"}`,
+                    `${visitStats.unique_visitors.toLocaleString()} 位访客`
+                  )}
+                </span>
+                <span className="hidden sm:inline text-[#aeaeb2]" aria-hidden="true">
+                  ·
+                </span>
+                <span className="hidden sm:inline text-[#86868b]">
+                  {t(
+                    `${visitStats.total_views.toLocaleString()} ${visitStats.total_views === 1 ? "view" : "views"}`,
+                    `${visitStats.total_views.toLocaleString()} 次访问`
+                  )}
+                </span>
+              </span>
+            )}
             {showInstallTrigger && (
               <button
                 type="button"

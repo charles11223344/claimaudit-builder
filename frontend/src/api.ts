@@ -15,12 +15,15 @@ import type {
   SamplePackMetadata,
   SummaryBattleResponse,
   VerifiedOmission,
+  VisitorStatsResponse,
 } from "./types";
 
 const API_BASE =
   (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, "") ?? "";
 
 const ACCESS_CODE_STORAGE_KEY = "claimaudit_access_code_v1";
+const VISIT_SESSION_STORAGE_KEY = "claimaudit_visit_counted_v1";
+let visitStatsInFlight: Promise<VisitorStatsResponse> | null = null;
 
 export function getStoredAccessCode(): string | null {
   try {
@@ -158,6 +161,40 @@ export async function fetchSamples(): Promise<SamplePackMetadata[]> {
   if (!res.ok) throw await parseErrorResponse(res);
   const data = (await res.json()) as { samples: SamplePackMetadata[] };
   return data.samples;
+}
+
+export async function trackVisitOnce(): Promise<VisitorStatsResponse> {
+  if (visitStatsInFlight) return visitStatsInFlight;
+
+  let alreadyCounted = false;
+  try {
+    alreadyCounted =
+      window.sessionStorage.getItem(VISIT_SESSION_STORAGE_KEY) === "1";
+  } catch {
+    alreadyCounted = false;
+  }
+
+  visitStatsInFlight = (async () => {
+    const res = await fetch(`${API_BASE}/api/visits`, {
+      method: alreadyCounted ? "GET" : "POST",
+    });
+    if (!res.ok) throw await parseErrorResponse(res);
+    const data = (await res.json()) as VisitorStatsResponse;
+    if (!alreadyCounted && data.enabled) {
+      try {
+        window.sessionStorage.setItem(VISIT_SESSION_STORAGE_KEY, "1");
+      } catch {
+        // ignore private-mode sessionStorage restrictions
+      }
+    }
+    return data;
+  })();
+
+  try {
+    return await visitStatsInFlight;
+  } finally {
+    visitStatsInFlight = null;
+  }
 }
 
 export async function runAudit(params: RunAuditParams): Promise<AuditResponse> {

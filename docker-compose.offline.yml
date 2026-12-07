@@ -48,6 +48,7 @@ services:
       - DISABLE_URL_FETCH=true
       - FEEDBACK_EMIT_STDOUT=false
       - FEEDBACK_WEBHOOK_URL=
+      - VISITOR_COUNTER_ENABLED=false
       # Generous local limits (no shared free-tier quotas)
       - DAILY_LIVE_LIMIT_PER_VISITOR=0
       - DAILY_GLOBAL_LIVE_LIMIT=0
