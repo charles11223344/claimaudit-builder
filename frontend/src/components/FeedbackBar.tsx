@@ -1,5 +1,6 @@
 import { useState, type MouseEvent } from "react";
 import { Check, ThumbsDown, ThumbsUp, X } from "lucide-react";
+import { useI18n } from "../i18n";
 import type {
   FeedbackItemType,
   FeedbackReason,
@@ -16,26 +17,26 @@ interface FeedbackBarProps {
   onSubmit: (submission: FeedbackSubmission) => Promise<void>;
 }
 
-const CLAIM_REASONS: { key: FeedbackReason; label: string }[] = [
-  { key: "wrong_verdict", label: "Wrong verdict" },
-  { key: "numbers_misread", label: "Numbers misread" },
-  { key: "wrong_page", label: "Wrong page" },
-  { key: "other", label: "Other" },
+const CLAIM_REASONS: { key: FeedbackReason; label: string; labelZh: string }[] = [
+  { key: "wrong_verdict", label: "Wrong verdict", labelZh: "判决有误" },
+  { key: "numbers_misread", label: "Numbers misread", labelZh: "数字识别错" },
+  { key: "wrong_page", label: "Wrong page", labelZh: "页码不对" },
+  { key: "other", label: "Other", labelZh: "其他" },
 ];
 
-const OMISSION_REASONS: { key: FeedbackReason; label: string }[] = [
-  { key: "not_omitted", label: "Already in summary" },
-  { key: "not_important", label: "Not important" },
-  { key: "wrong_page", label: "Wrong page" },
-  { key: "other", label: "Other" },
+const OMISSION_REASONS: { key: FeedbackReason; label: string; labelZh: string }[] = [
+  { key: "not_omitted", label: "Already in summary", labelZh: "摘要里已有" },
+  { key: "not_important", label: "Not important", labelZh: "不重要" },
+  { key: "wrong_page", label: "Wrong page", labelZh: "页码不对" },
+  { key: "other", label: "Other", labelZh: "其他" },
 ];
 
-const VERDICT_OPTIONS: { key: Verdict; label: string }[] = [
-  { key: "SUPPORTED", label: "Supported" },
-  { key: "PARTIAL", label: "Partial" },
-  { key: "CONTRADICTED", label: "Contradicted" },
-  { key: "UNSUPPORTED", label: "Unsupported" },
-  { key: "OPINION", label: "Opinion" },
+const VERDICT_OPTIONS: { key: Verdict; label: string; labelZh: string }[] = [
+  { key: "SUPPORTED", label: "Supported", labelZh: "已证实" },
+  { key: "PARTIAL", label: "Partial", labelZh: "部分一致" },
+  { key: "CONTRADICTED", label: "Contradicted", labelZh: "矛盾" },
+  { key: "UNSUPPORTED", label: "Unsupported", labelZh: "无依据" },
+  { key: "OPINION", label: "Opinion", labelZh: "观点" },
 ];
 
 export function FeedbackBar({
@@ -45,6 +46,7 @@ export function FeedbackBar({
   value,
   onSubmit,
 }: FeedbackBarProps) {
+  const { t } = useI18n();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [errorNote, setErrorNote] = useState<string | null>(null);
@@ -71,8 +73,8 @@ export function FeedbackBar({
     } catch (err: unknown) {
       const msg =
         err && typeof err === "object" && "status" in err && (err as { status?: number }).status === 404
-          ? "Session expired"
-          : "Couldn't save";
+          ? t("Session expired", "会话已过期")
+          : t("Couldn't save", "保存失败");
       setErrorNote(msg);
     } finally {
       setBusy(false);
@@ -126,20 +128,27 @@ export function FeedbackBar({
           ) : activeUp ? (
             <span className="inline-flex items-center gap-1 text-[#15803d]">
               <Check className="h-3 w-3" strokeWidth={2.5} />
-              Label saved · no text stored
+              {t("Label saved · no text stored", "已记录匿名标签 · 不存正文")}
             </span>
           ) : activeDown ? (
             <span className="inline-flex items-center gap-1 text-[#c81e1e]">
               <Check className="h-3 w-3" strokeWidth={2.5} />
-              Flagged ({reasons.find((r) => r.key === value?.reason)?.label ?? "Issue"}
+              {t("Flagged", "已反馈")} (
+              {(() => {
+                const match = reasons.find((r) => r.key === value?.reason);
+                return match ? t(match.label, match.labelZh) : t("Issue", "有误");
+              })()}
               {value?.expectedVerdict
-                ? ` → ${VERDICT_OPTIONS.find((v) => v.key === value.expectedVerdict)?.label ?? value.expectedVerdict}`
+                ? ` → ${(() => {
+                    const vm = VERDICT_OPTIONS.find((v) => v.key === value.expectedVerdict);
+                    return vm ? t(vm.label, vm.labelZh) : value.expectedVerdict;
+                  })()}`
                 : ""}
               )
             </span>
           ) : (
             <span className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-              Accurate?
+              {t("Accurate?", "准确吗？")}
             </span>
           )}
         </span>
@@ -182,7 +191,7 @@ export function FeedbackBar({
             }`}
           >
             <ThumbsDown className="h-3 w-3" strokeWidth={2} />
-            <span className="hidden sm:inline">Flag</span>
+            <span className="hidden sm:inline">{t("Flag", "判错了")}</span>
           </button>
         </div>
       </div>
@@ -190,7 +199,12 @@ export function FeedbackBar({
       {pickerOpen && (
         <div className="mt-2 rounded-[12px] bg-[#f5f5f7] border border-black/[0.05] p-2.5 space-y-2">
           <div className="flex items-center justify-between gap-2 text-[10.5px] text-[#6e6e73]">
-            <span>What was wrong? (Anonymous label · no text saved)</span>
+            <span>
+              {t(
+                "What was wrong? (Anonymous label · no text saved)",
+                "哪里有问题？（仅匿名标签 · 不存任何文本）"
+              )}
+            </span>
             <button
               type="button"
               onClick={(e) => {
@@ -218,7 +232,7 @@ export function FeedbackBar({
                       : "bg-white text-[#1d1d1f] border border-black/[0.08] hover:border-black/25"
                   }`}
                 >
-                  {r.label}
+                  {t(r.label, r.labelZh)}
                 </button>
               );
             })}
@@ -226,7 +240,9 @@ export function FeedbackBar({
 
           {itemType === "claim" && activeDown && value?.reason === "wrong_verdict" && (
             <div className="pt-1 border-t border-black/[0.05] flex flex-wrap items-center gap-1.5">
-              <span className="text-[10.5px] text-[#6e6e73] mr-0.5">Should be:</span>
+              <span className="text-[10.5px] text-[#6e6e73] mr-0.5">
+                {t("Should be:", "应判为：")}
+              </span>
               {VERDICT_OPTIONS.filter((v) => v.key !== currentVerdict).map((v) => {
                 const selected = value?.expectedVerdict === v.key;
                 return (
@@ -241,7 +257,7 @@ export function FeedbackBar({
                         : "bg-white text-[#424245] border border-black/[0.08] hover:border-[#0071e3]/50"
                     }`}
                   >
-                    {v.label}
+                    {t(v.label, v.labelZh)}
                   </button>
                 );
               })}

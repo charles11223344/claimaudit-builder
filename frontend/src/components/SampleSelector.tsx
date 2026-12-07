@@ -1,4 +1,5 @@
 import { Activity, ChevronRight, FileText, Loader2, TrendingUp } from "lucide-react";
+import { useI18n } from "../i18n";
 import type { SamplePackMetadata } from "../types";
 
 interface SampleSelectorProps {
@@ -10,10 +11,25 @@ interface SampleSelectorProps {
   onSelectSample: (sample: SamplePackMetadata) => void;
 }
 
-const SHORT_SUBTITLES: Record<string, string> = {
-  earnings_q3: "Q3 report with subtle growth and gross margin swaps.",
-  clinical_ml: "Cardiology study with overstated sample size and p-value.",
-  student_lease: "Apartment lease hiding a $2,700 buyout and late-fee trap.",
+const SHORT_SUBTITLES: Record<string, [string, string]> = {
+  earnings_q3: [
+    "Q3 report with subtle growth and gross margin swaps.",
+    "Q3 财报，隐藏增速与毛利率数字偷换。",
+  ],
+  clinical_ml: [
+    "Cardiology study with overstated sample size and p-value.",
+    "临床论文，隐藏样本量夸大与 p 值错误。",
+  ],
+  student_lease: [
+    "Apartment lease hiding a $2,700 buyout and late-fee trap.",
+    "学生租约，隐藏 $2,700 违约金与滞纳金陷阱。",
+  ],
+};
+
+const SAMPLE_ZH_META: Record<string, { title: string; category: string }> = {
+  earnings_q3: { title: "科技公司 Q3 财报", category: "财报 / 金融" },
+  clinical_ml: { title: "临床 / AI 论文", category: "学术研究" },
+  student_lease: { title: "学生公寓租房合同", category: "日常 / 法律" },
 };
 
 const SAMPLE_ICON_STYLES: Record<
@@ -67,6 +83,7 @@ export function SampleSelector({
   variant,
   onSelectSample,
 }: SampleSelectorProps) {
+  const { isZh, t } = useI18n();
   if (variant === "bar") {
     return (
       <div
@@ -90,7 +107,7 @@ export function SampleSelector({
               }`}
             >
               {isLoading && <Loader2 className="h-3 w-3 animate-spin" />}
-              <span>{sample.title}</span>
+              <span>{isZh ? SAMPLE_ZH_META[sample.sample_id]?.title ?? sample.title : sample.title}</span>
             </button>
           );
         })}
@@ -102,7 +119,9 @@ export function SampleSelector({
     <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
       {samples.map((sample) => {
         const isLoading = loadingSampleId === sample.sample_id;
-        const subtitle = SHORT_SUBTITLES[sample.sample_id] ?? sample.description;
+        const subPair = SHORT_SUBTITLES[sample.sample_id];
+        const subtitle = subPair ? t(subPair[0], subPair[1]) : sample.description;
+        const zhMeta = SAMPLE_ZH_META[sample.sample_id];
 
         return (
           <button
@@ -116,15 +135,15 @@ export function SampleSelector({
               <div className="flex items-center justify-between gap-2 mb-4">
                 {renderSampleIcon(sample.sample_id)}
                 <span className="rounded-full bg-black/[0.04] px-2.5 py-0.5 text-[11px] font-medium text-[#6e6e73] tabular-nums">
-                  {sample.page_count} pages
+                  {t(`${sample.page_count} pages`, `${sample.page_count} 页`)}
                 </span>
               </div>
 
               <div className="text-[11px] font-medium tracking-[0.01em] text-[#86868b]">
-                {sample.category}
+                {isZh ? zhMeta?.category ?? sample.category : sample.category}
               </div>
               <h3 className="mt-1 text-[17px] font-semibold tracking-[-0.022em] text-[#1d1d1f]">
-                {sample.title}
+                {isZh ? zhMeta?.title ?? sample.title : sample.title}
               </h3>
               <p className="mt-1.5 text-[13.5px] leading-[1.48] text-[#6e6e73]">
                 {subtitle}
@@ -135,11 +154,11 @@ export function SampleSelector({
               {isLoading ? (
                 <>
                   <Loader2 className="h-3.5 w-3.5 animate-spin mr-1" />
-                  <span>Auditing…</span>
+                  <span>{t("Auditing…", "核对中…")}</span>
                 </>
               ) : (
                 <>
-                  <span>Try demo</span>
+                  <span>{t("Try demo", "立即体验")}</span>
                   <ChevronRight className="h-3.5 w-3.5 transition-transform duration-200 group-hover:translate-x-0.5" />
                 </>
               )}

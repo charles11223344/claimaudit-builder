@@ -45,7 +45,7 @@ LOG_PREFIX = "CLAIMAUDIT_FEEDBACK "
 
 # Built-in synthetic demo packs are not user content, so their IDs may be recorded.
 BUILTIN_SAMPLE_IDS = frozenset({"earnings_q3", "clinical_ml", "student_lease"})
-SOURCE_KINDS = frozenset({"pdf", "docx", "photo", "url", "sample", "unknown"})
+SOURCE_KINDS = frozenset({"pdf", "docx", "photo", "url", "text", "sample", "unknown"})
 
 
 def _confidence_bucket(value: float) -> str:

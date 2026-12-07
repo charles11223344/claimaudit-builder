@@ -10,6 +10,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { ApiError, fetchPageImage, type PageHighlightTarget } from "../api";
+import { useI18n } from "../i18n";
 import type { AskCitation, AuditedClaim, Verdict, VerifiedOmission } from "../types";
 
 interface EvidenceViewerProps {
@@ -86,6 +87,7 @@ export function EvidenceViewer({
   currentPage,
   onPageChange,
 }: EvidenceViewerProps) {
+  const { t } = useI18n();
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
@@ -312,8 +314,8 @@ export function EvidenceViewer({
             className="flex w-full items-center justify-between px-5 py-3 text-[12px] font-medium text-[#6e6e73] hover:bg-[#f5f5f7]/60 hover:text-[#1d1d1f] transition-colors cursor-pointer"
           >
             <span>
-              Source text (Page {activePageNumber})
-              {!highlightApplied && !loading && (targetId ? " · text match" : "")}
+              {t(`Source text (Page ${activePageNumber})`, `原文摘录（第 ${activePageNumber} 页）`)}
+              {!highlightApplied && !loading && (targetId ? t(" · text match", " · 文本匹配") : "")}
             </span>
             {excerptOpen ? (
               <ChevronUp className="h-4 w-4 text-[#86868b]" />

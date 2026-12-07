@@ -1,4 +1,5 @@
 import { Check } from "lucide-react";
+import { useI18n } from "../i18n";
 import type {
   FeedbackRecordState,
   FeedbackSubmission,
@@ -21,6 +22,7 @@ export function OmissionCard({
   feedback,
   onFeedback,
 }: OmissionCardProps) {
+  const { t } = useI18n();
   return (
     <div
       role="button"
@@ -52,11 +54,11 @@ export function OmissionCard({
           <div className="inline-flex items-center gap-1.5">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-[#af52de]/12 px-2.5 py-0.5 font-medium text-[#7e22ce]">
               <span className="h-1.5 w-1.5 rounded-full bg-[#af52de]" />
-              Omitted
+              {t("Omitted", "遗漏风险")}
             </span>
             {omission.severity === "HIGH" && (
               <span className="text-[11px] font-medium text-[#c81e1e]">
-                High risk
+                {t("High risk", "高风险")}
               </span>
             )}
           </div>
@@ -65,14 +67,17 @@ export function OmissionCard({
             className="inline-flex items-center gap-1 font-mono text-[11px] text-[#6e6e73] tabular-nums"
             title={
               omission.reanchored_from_page !== null
-                ? `Verified on Page ${omission.page_number} (re-anchored from Page ${omission.reanchored_from_page})`
-                : `Verified on Page ${omission.page_number}`
+                ? t(
+                    `Verified on Page ${omission.page_number} (re-anchored from Page ${omission.reanchored_from_page})`,
+                    `已在第 ${omission.page_number} 页核实（从第 ${omission.reanchored_from_page} 页重锚）`
+                  )
+                : t(`Verified on Page ${omission.page_number}`, `已在第 ${omission.page_number} 页核实`)
             }
           >
             <Check className="h-3 w-3 text-[#34c759]" strokeWidth={2.5} />
             {omission.reanchored_from_page !== null
               ? `p.${omission.reanchored_from_page} → p.${omission.page_number}`
-              : `Page ${omission.page_number}`}
+              : t(`Page ${omission.page_number}`, `第 ${omission.page_number} 页`)}
           </span>
         </div>
 

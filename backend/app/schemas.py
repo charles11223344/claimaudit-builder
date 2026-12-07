@@ -315,6 +315,8 @@ class AuditResponse(BaseModel):
     ocr_used: bool = False
     vision_ocr_used: bool = False
     lens: str = "general"
+    source_page_range: Optional[str] = None
+    original_page_count: Optional[int] = None
 
 
 class AskCitation(BaseModel):

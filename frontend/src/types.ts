@@ -98,6 +98,8 @@ export interface AuditResponse {
   ocr_used?: boolean;
   vision_ocr_used?: boolean;
   lens?: AuditLens | string;
+  source_page_range?: string | null;
+  original_page_count?: number | null;
 }
 
 export interface AskCitation {
@@ -216,6 +218,9 @@ export interface RunAuditParams {
   files?: File[] | null;
   sampleId?: string | null;
   sourceUrl?: string | null;
+  sourceText?: string | null;
+  sourceTitle?: string | null;
+  pageRange?: string | null;
   summaryText?: string;
   autoGenerateSummary?: boolean;
   lens?: AuditLens;
@@ -258,6 +263,8 @@ export interface FeedbackResponse {
 export interface RunCompareParams {
   fileV1?: File | null;
   fileV2?: File | null;
+  v1PageRange?: string | null;
+  v2PageRange?: string | null;
   sampleCompare?: boolean;
   byok?: ByokConfig | null;
 }

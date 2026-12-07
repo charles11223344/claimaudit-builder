@@ -211,9 +211,156 @@ def validate_pdf_bytes(
         count = doc.page_count
         doc.close()
         raise PDFValidationError(
-            f"PDF has {count} pages, exceeding the MVP limit of {limit_pages} pages."
+            f"PDF has {count} pages, exceeding the MVP limit of {limit_pages} pages. "
+            f"Select a page range (e.g. 1-{limit_pages}) to audit a section."
         )
     return doc
+
+
+def _format_compact_page_range(pages_1based: list[int]) -> str:
+    """Format sorted unique 1-based page numbers like [1,2,3,7,9,10] -> '1-3, 7, 9-10'."""
+    if not pages_1based:
+        return ""
+    ranges: list[str] = []
+    start = prev = pages_1based[0]
+    for p in pages_1based[1:]:
+        if p == prev + 1:
+            prev = p
+        else:
+            ranges.append(f"{start}-{prev}" if start != prev else str(start))
+            start = prev = p
+    ranges.append(f"{start}-{prev}" if start != prev else str(start))
+    return ", ".join(ranges)
+
+
+def parse_page_range(spec: str, total_pages: int, max_pages: int) -> tuple[list[int], str]:
+    """Parse a 1-based inclusive page range string (e.g. '1-20', '5-10, 15, 22-25').
+
+    Returns (sorted_unique_1based_pages, normalized_label).
+    """
+    cleaned = re.sub(r"\s+", "", (spec or "").replace("–", "-").replace("—", "-").replace("，", ","))
+    if not cleaned:
+        raise PDFValidationError("Page range cannot be empty.")
+
+    selected: set[int] = set()
+    for part in cleaned.split(","):
+        if not part:
+            raise PDFValidationError(
+                f"Invalid page range '{spec}'. Use formats like '1-30' or '1-5, 10-15'."
+            )
+        if "-" in part:
+            pieces = part.split("-")
+            if len(pieces) != 2 or (not pieces[0] and not pieces[1]):
+                raise PDFValidationError(
+                    f"Invalid page range segment '{part}'. Use formats like '1-30' or '10-25'."
+                )
+            try:
+                start = int(pieces[0]) if pieces[0] else 1
+                end = int(pieces[1]) if pieces[1] else total_pages
+            except ValueError as exc:
+                raise PDFValidationError(
+                    f"Invalid page number in '{part}'. Only positive integers are allowed."
+                ) from exc
+            if start < 1 or end < 1 or start > end:
+                raise PDFValidationError(
+                    f"Invalid page range '{part}': start page must be >= 1 and <= end page."
+                )
+            if start > total_pages:
+                raise PDFValidationError(
+                    f"Page {start} is out of bounds (PDF has {total_pages} pages)."
+                )
+            clamped_end = min(end, total_pages)
+            if end > total_pages and clamped_end < start:
+                raise PDFValidationError(
+                    f"Page range '{part}' exceeds PDF length ({total_pages} pages)."
+                )
+            if (clamped_end - start + 1) > max_pages:
+                raise PDFValidationError(
+                    f"Selected page range exceeds the maximum of {max_pages} pages per audit."
+                )
+            selected.update(range(start, clamped_end + 1))
+        else:
+            try:
+                page_num = int(part)
+            except ValueError as exc:
+                raise PDFValidationError(
+                    f"Invalid page number '{part}'. Use formats like '1-30' or '1, 4, 8-12'."
+                ) from exc
+            if page_num < 1 or page_num > total_pages:
+                raise PDFValidationError(
+                    f"Page {page_num} is out of bounds (PDF has {total_pages} pages)."
+                )
+            selected.add(page_num)
+
+        if len(selected) > max_pages:
+            raise PDFValidationError(
+                f"Selected more than {max_pages} pages. Choose up to {max_pages} pages per audit."
+            )
+
+    if not selected:
+        raise PDFValidationError("No pages matched the requested range.")
+    ordered = sorted(selected)
+    return ordered, _format_compact_page_range(ordered)
+
+
+def slice_pdf_pages(
+    pdf_bytes: bytes,
+    page_range: Optional[str],
+    max_pages: Optional[int] = None,
+    max_file_bytes: Optional[int] = None,
+) -> tuple[bytes, Optional[int], Optional[str]]:
+    """Optionally slice a PDF to the requested 1-based page_range.
+
+    Returns (resulting_pdf_bytes, original_page_count_if_sliced, normalized_range_label).
+    """
+    spec = (page_range or "").strip()
+    if not spec:
+        return pdf_bytes, None, None
+
+    limit_bytes = max_file_bytes if max_file_bytes is not None else settings.max_file_bytes
+    limit_pages = max_pages if max_pages is not None else settings.max_pages
+
+    if not pdf_bytes:
+        raise PDFValidationError("Uploaded PDF file is empty.")
+    if len(pdf_bytes) > limit_bytes:
+        limit_mb = limit_bytes / (1024 * 1024)
+        raise PDFValidationError(
+            f"PDF exceeds maximum allowed size of {limit_mb:.0f} MB."
+        )
+
+    try:
+        src = fitz.open(stream=pdf_bytes, filetype="pdf")
+    except Exception as exc:
+        raise PDFValidationError(f"Could not parse PDF file: {exc}") from exc
+
+    try:
+        total_pages = src.page_count
+        if total_pages < 1:
+            raise PDFValidationError("PDF contains zero pages.")
+        ordered, label = parse_page_range(spec, total_pages=total_pages, max_pages=limit_pages)
+        if len(ordered) == total_pages and ordered == list(range(1, total_pages + 1)):
+            return pdf_bytes, None, None
+
+        out = fitz.open()
+        try:
+            meta = src.metadata or {}
+            if meta:
+                out.set_metadata(meta)
+            # Group contiguous pages for efficient lossless insertion
+            run_start = run_prev = ordered[0]
+            for p in ordered[1:]:
+                if p == run_prev + 1:
+                    run_prev = p
+                else:
+                    out.insert_pdf(src, from_page=run_start - 1, to_page=run_prev - 1)
+                    run_start = run_prev = p
+            out.insert_pdf(src, from_page=run_start - 1, to_page=run_prev - 1)
+            sliced_bytes = out.tobytes(deflate=True)
+        finally:
+            out.close()
+        return sliced_bytes, total_pages, label
+    finally:
+        src.close()
 
 
 def is_supported_image_filename(filename: str) -> bool:

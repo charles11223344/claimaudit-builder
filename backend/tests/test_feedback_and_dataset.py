@@ -448,3 +448,151 @@ def test_audit_and_compare_cache_evict_by_total_byte_budget():
     assert cc.get("c2") is not None
     assert cc.total_bytes == 60_000
 
+
+def _make_multipage_pdf(num_pages: int, prefix: str = "Section") -> bytes:
+    doc = fitz.open()
+    for i in range(1, num_pages + 1):
+        pg = doc.new_page()
+        pg.insert_text(
+            (72, 72),
+            f"{prefix} Page {i}\nMonthly fee on page {i} is ${1000 + i * 10}. Notice is 30 days.",
+            fontsize=11,
+        )
+    buf = io.BytesIO()
+    doc.save(buf)
+    doc.close()
+    return buf.getvalue()
+
+
+def test_page_range_slicing_and_oversized_page_audit(isolated_client):
+    from backend.app.pdf_engine import PDFValidationError, parse_page_range, slice_pdf_pages
+
+    client, _, _ = isolated_client
+
+    pages, label = parse_page_range("1-3, 7, 9–10", total_pages=20, max_pages=10)
+    assert pages == [1, 2, 3, 7, 9, 10]
+    assert label == "1-3, 7, 9-10"
+
+    # Clamps end beyond total_pages while respecting max_pages
+    pages2, label2 = parse_page_range("18-50", total_pages=20, max_pages=5)
+    assert pages2 == [18, 19, 20]
+    assert label2 == "18-20"
+
+    with pytest.raises(PDFValidationError):
+        parse_page_range("1-35", total_pages=50, max_pages=30)
+    with pytest.raises(PDFValidationError):
+        parse_page_range("10-5", total_pages=20, max_pages=10)
+    with pytest.raises(PDFValidationError):
+        parse_page_range("abc", total_pages=20, max_pages=10)
+    with pytest.raises(PDFValidationError):
+        parse_page_range("99", total_pages=20, max_pages=10)
+
+    big_pdf = _make_multipage_pdf(45, prefix="Annual Report")
+
+    # Without page_range, 45-page PDF is rejected with helpful page-range hint
+    r_fail = client.post(
+        "/api/audit",
+        files={"file": ("report_45p.pdf", big_pdf, "application/pdf")},
+        data={"summary_text": "Monthly fee is $1,310 with 30 days notice."},
+    )
+    assert r_fail.status_code == 400
+    assert "45 pages" in r_fail.json()["detail"]
+    assert "page range" in r_fail.json()["detail"].lower()
+
+    # With page_range="31-40", succeeds cleanly and records metadata
+    r_ok = client.post(
+        "/api/audit",
+        files={"file": ("report_45p.pdf", big_pdf, "application/pdf")},
+        data={
+            "page_range": "31-40",
+            "summary_text": "Monthly fee is $1,310 with 30 days notice.",
+        },
+    )
+    assert r_ok.status_code == 200
+    body = r_ok.json()
+    assert body["page_count"] == 10
+    assert body["original_page_count"] == 45
+    assert body["source_page_range"] == "31-40"
+
+    # Direct slice helper preserves exact extracted page count
+    sliced, orig_count, range_label = slice_pdf_pages(big_pdf, "1-2, 45", max_pages=30)
+    assert orig_count == 45 and range_label == "1-2, 45"
+    with fitz.open(stream=sliced, filetype="pdf") as d:
+        assert d.page_count == 3
+        assert "Page 45" in d[2].get_text("text")
+
+
+def test_paste_plain_text_source_and_compare_pdf_export(isolated_client):
+    client, store, _ = isolated_client
+
+    pasted = (
+        "# 房屋租赁补充协议\n\n"
+        "Monthly rent is $1,800 due on the 1st of each month. "
+        "提前退租违约金为两个月租金（$3,600），需提前 60 天书面通知。"
+    )
+    res = client.post(
+        "/api/audit",
+        data={
+            "source_text": pasted,
+            "source_title": "Lease Addendum",
+            "summary_text": "Monthly rent is $1,800 due on the 1st.",
+            "lens": "legal",
+        },
+    )
+    assert res.status_code == 200
+    audit = res.json()
+    assert audit["document_title"] == "Lease Addendum"
+    assert audit["page_count"] >= 1
+
+    # Verify page preview PNG renders cleanly for pasted text PDF
+    pg_res = client.get(f"/api/audit/{audit['audit_id']}/page/1")
+    assert pg_res.status_code == 200
+    assert pg_res.headers["content-type"] == "image/png"
+
+    # Feedback records source_kind="text" without storing pasted content
+    fb = client.post(
+        f"/api/audit/{audit['audit_id']}/feedback",
+        json={"item_id": audit["claims"][0]["id"], "item_type": "claim", "vote": "up"},
+    )
+    assert fb.status_code == 200
+    assert store.events()[-1]["doc"]["source_kind"] == "text"
+
+    # Too-short pasted text returns 400
+    short_res = client.post(
+        "/api/audit",
+        data={"source_text": "too short", "summary_text": "Summary text here."},
+    )
+    assert short_res.status_code == 400
+
+    # Sample comparison + PDF diff report export
+    cmp_res = client.post("/api/compare", data={"sample_compare": "true"})
+    assert cmp_res.status_code == 200
+    cmp_data = cmp_res.json()
+    assert cmp_data["changes"]
+
+    pdf_res = client.get(f"/api/compare/{cmp_data['compare_id']}/export/pdf")
+    assert pdf_res.status_code == 200
+    assert pdf_res.headers["content-type"] == "application/pdf"
+    assert pdf_res.content[:5] == b"%PDF-"
+    with fitz.open(stream=pdf_res.content, filetype="pdf") as pdf_doc:
+        assert pdf_doc.page_count >= 1
+        assert "Version Diff Report" in pdf_doc[0].get_text("text")
+
+    assert client.get("/api/compare/nonexistent/export/pdf").status_code == 404
+
+    # Compare also supports v1_page_range / v2_page_range on >30-page PDFs
+    v1_big = _make_multipage_pdf(35, prefix="Policy v1")
+    v2_big = _make_multipage_pdf(35, prefix="Policy v2")
+    cmp_range = client.post(
+        "/api/compare",
+        files={
+            "file_v1": ("v1.pdf", v1_big, "application/pdf"),
+            "file_v2": ("v2.pdf", v2_big, "application/pdf"),
+        },
+        data={"v1_page_range": "1-3", "v2_page_range": "1-3"},
+    )
+    assert cmp_range.status_code == 200
+    assert cmp_range.json()["v1_page_count"] == 3
+    assert cmp_range.json()["v2_page_count"] == 3
+
+

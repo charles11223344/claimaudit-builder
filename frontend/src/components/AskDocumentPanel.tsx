@@ -8,6 +8,7 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import { ApiError, askDocument } from "../api";
+import { useI18n } from "../i18n";
 import type { AskCitation, AskDocumentResponse, AuditResponse, ByokConfig } from "../types";
 
 interface AskDocumentPanelProps {
@@ -58,11 +59,27 @@ export function AskDocumentPanel({
   history,
   onAddAnswer,
 }: AskDocumentPanelProps) {
+  const { isZh, t } = useI18n();
   const [question, setQuestion] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const suggestions = useMemo(() => getSuggestedQuestions(audit), [audit]);
+  const suggestions = useMemo(() => {
+    const base = getSuggestedQuestions(audit);
+    if (!isZh) return base;
+    const titleL = audit.document_title.toLowerCase();
+    const lens = (audit.lens || "general").toLowerCase();
+    if (titleL.includes("lease") || titleL.includes("cedar grove") || lens === "legal") {
+      return ["养宠物要交多少钱？", "提前退租违约金怎么算？", "滞纳金从第几天开始收？"];
+    }
+    if (titleL.includes("earnings") || titleL.includes("meridian") || lens === "financial") {
+      return ["长期负债是多少？", "GAAP 和 Non-GAAP 毛利率分别是多少？", "提到了哪些汇率风险？"];
+    }
+    if (titleL.includes("cardiopulse") || lens === "research") {
+      return ["阳性预测值 (PPV) 是多少？", "一共纳入了多少名患者？", "研究有哪些局限性？"];
+    }
+    return ["有没有违约金、额外费用或截止期限？", "主要风险或限制条款有哪些？", "总结关键数字并附上页码引用。"];
+  }, [audit, isZh]);
 
   const submitQuestion = async (rawQ: string) => {
     const cleaned = rawQ.trim();
@@ -95,10 +112,10 @@ export function AskDocumentPanel({
         <div className="flex items-center justify-between gap-2">
           <div className="inline-flex items-center gap-2 text-[12.5px] font-semibold tracking-[-0.01em] text-[#1d1d1f]">
             <MessageSquareText className="h-4 w-4 text-[#0071e3]" />
-            <span>Ask &amp; Verify</span>
+            <span>{t("Ask & Verify", "追问原文并校验")}</span>
           </div>
           <span className="text-[11px] text-[#86868b]">
-            Every quote checked in Python
+            {t("Every quote checked in Python", "每条引用均经 Python 核验")}
           </span>
         </div>
 
@@ -114,7 +131,7 @@ export function AskDocumentPanel({
             value={question}
             disabled={loading}
             onChange={(e) => setQuestion(e.target.value)}
-            placeholder="Ask a question about this document…"
+            placeholder={t("Ask a question about this document…", "针对这份文档提问…")}
             className="min-w-0 flex-1 bg-transparent text-[13px] text-[#1d1d1f] placeholder:text-[#86868b] focus:outline-none"
           />
           <button

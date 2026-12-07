@@ -26,8 +26,10 @@ from .config import settings
 from .doc_converters import (
     build_sample_lease_v2_pdf,
     docx_to_pdf_bytes,
+    export_compare_pdf,
     fetch_url_as_pdf_bytes,
     is_docx_filename,
+    plain_text_to_pdf_bytes,
 )
 from .feedback import FeedbackStore, build_feedback_record, summarize_feedback
 from .llm_client import LLMClient, LLMClientError, LLMConfigurationError
@@ -41,6 +43,7 @@ from .pdf_engine import (
     is_ocr_available,
     is_supported_image_filename,
     render_highlighted_page,
+    slice_pdf_pages,
 )
 from .quota import DailyQuotaTracker, VISITOR_COOKIE_NAME, extract_client_ip
 from .retriever import DocumentRetriever
@@ -444,6 +447,7 @@ def _should_use_zero_cost_demo(
     auto_generate_summary: bool,
     has_byok: bool,
     source_url: Optional[str] = None,
+    source_text: Optional[str] = None,
 ) -> bool:
     """Keep unmodified 1-click sample packs zero-cost so they don't burn server LLM quota."""
     return (
@@ -453,6 +457,7 @@ def _should_use_zero_cost_demo(
         and not has_byok
         and file is None
         and not (source_url or "").strip()
+        and not (source_text or "").strip()
         and bool((sample_id or "").strip())
         and not auto_generate_summary
         and not (summary_text or "").strip()
@@ -670,6 +675,7 @@ def _infer_source_kind(
     source_url: Optional[str],
     sample_id: Optional[str],
     source_is_photo: bool,
+    source_text: Optional[str] = None,
 ) -> tuple[str, Optional[str]]:
     """Return coarse input type and (if built-in sample) sample_id without recording filenames/URLs."""
     if source_is_photo:
@@ -683,6 +689,8 @@ def _infer_source_kind(
         return ("docx" if _is_docx_upload(uploads[0]) else "pdf"), None
     if (source_url or "").strip():
         return "url", None
+    if (source_text or "").strip():
+        return "text", None
     cleaned_sample = (sample_id or "").strip() or None
     if cleaned_sample:
         return "sample", cleaned_sample
@@ -696,10 +704,14 @@ async def _resolve_audit_inputs(
     summary_text: Optional[str],
     auto_generate_summary: bool,
     source_url: Optional[str] = None,
+    source_text: Optional[str] = None,
+    source_title: Optional[str] = None,
 ) -> tuple[bytes, Optional[str], Optional[str], bool]:
     """Validate and resolve (pdf_bytes, fallback_title, summary_text, source_is_photo)."""
     sample_id_clean = (sample_id or "").strip() or None
     source_url_clean = (source_url or "").strip() or None
+    source_text_clean = (source_text or "").strip() or None
+    source_title_clean = (source_title or "").strip() or None
     summary_clean = (summary_text or "").strip() or None
 
     uploads: list[UploadFile] = []
@@ -708,10 +720,15 @@ async def _resolve_audit_inputs(
     if files:
         uploads.extend(f for f in files if f is not None)
 
-    if not uploads and sample_id_clean is None and source_url_clean is None:
+    if (
+        not uploads
+        and sample_id_clean is None
+        and source_url_clean is None
+        and source_text_clean is None
+    ):
         raise HTTPException(
             status_code=400,
-            detail="Provide a PDF/.docx/photo upload, a public 'source_url', or a 'sample_id'.",
+            detail="Provide a PDF/.docx/photo upload, pasted 'source_text', a public 'source_url', or a 'sample_id'.",
         )
 
     fallback_title: Optional[str] = None
@@ -765,6 +782,16 @@ async def _resolve_audit_inputs(
         try:
             pdf_bytes, fallback_title = await fetch_url_as_pdf_bytes(
                 source_url_clean, max_pdf_bytes=settings.max_file_bytes
+            )
+        except PDFValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    elif source_text_clean is not None:
+        try:
+            pdf_bytes, fallback_title = await asyncio.to_thread(
+                plain_text_to_pdf_bytes,
+                source_text_clean,
+                source_title_clean,
+                settings.max_pages,
             )
         except PDFValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -858,6 +885,9 @@ async def run_audit(
     files: Optional[list[UploadFile]] = File(default=None),
     sample_id: Optional[str] = Form(default=None),
     source_url: Optional[str] = Form(default=None),
+    source_text: Optional[str] = Form(default=None),
+    source_title: Optional[str] = Form(default=None),
+    page_range: Optional[str] = Form(default=None),
     summary_text: Optional[str] = Form(default=None),
     auto_generate_summary: bool = Form(default=False),
     lens: str = Form(default="general"),
@@ -882,6 +912,7 @@ async def run_audit(
         auto_generate_summary=auto_generate_summary,
         has_byok=has_byok,
         source_url=source_url,
+        source_text=source_text,
     )
     active_llm = (
         LLMClient(
@@ -902,10 +933,19 @@ async def run_audit(
         summary_text=summary_text,
         auto_generate_summary=auto_generate_summary,
         source_url=source_url,
+        source_text=source_text,
+        source_title=source_title,
     )
 
-    # PDF text/table extraction (validate BEFORE consuming any free-tier quota)
+    # Optional page range slicing + PDF validation (BEFORE consuming any free-tier quota)
     try:
+        pdf_bytes, original_page_count, applied_page_range = await asyncio.to_thread(
+            slice_pdf_pages,
+            pdf_bytes,
+            page_range,
+            settings.max_pages,
+            settings.max_file_bytes,
+        )
         document = extract_pdf(
             pdf_bytes=pdf_bytes,
             fallback_title=fallback_title,
@@ -984,6 +1024,8 @@ async def run_audit(
         model_used=active_llm.active_model_label,
         lens=active_lens,
     )
+    response.source_page_range = applied_page_range
+    response.original_page_count = original_page_count
 
     source_kind, resolved_sample_id = _infer_source_kind(
         file=file,
@@ -991,6 +1033,7 @@ async def run_audit(
         source_url=source_url,
         sample_id=sample_id,
         source_is_photo=source_is_photo,
+        source_text=source_text,
     )
     audit_cache.put(
         audit_id=audit_id,
@@ -1011,6 +1054,9 @@ async def run_audit_stream(
     files: Optional[list[UploadFile]] = File(default=None),
     sample_id: Optional[str] = Form(default=None),
     source_url: Optional[str] = Form(default=None),
+    source_text: Optional[str] = Form(default=None),
+    source_title: Optional[str] = Form(default=None),
+    page_range: Optional[str] = Form(default=None),
     summary_text: Optional[str] = Form(default=None),
     auto_generate_summary: bool = Form(default=False),
     lens: str = Form(default="general"),
@@ -1032,6 +1078,7 @@ async def run_audit_stream(
         auto_generate_summary=auto_generate_summary,
         has_byok=has_byok,
         source_url=source_url,
+        source_text=source_text,
     )
     active_llm = (
         LLMClient(
@@ -1052,7 +1099,22 @@ async def run_audit_stream(
         summary_text=summary_text,
         auto_generate_summary=auto_generate_summary,
         source_url=source_url,
+        source_text=source_text,
+        source_title=source_title,
     )
+
+    try:
+        pdf_bytes, original_page_count, applied_page_range = await asyncio.to_thread(
+            slice_pdf_pages,
+            pdf_bytes,
+            page_range,
+            settings.max_pages,
+            settings.max_file_bytes,
+        )
+    except PDFValidationError as exc:
+        msg = str(exc)
+        status_code = 413 if "maximum allowed size" in msg.lower() else 400
+        raise HTTPException(status_code=status_code, detail=msg) from exc
 
     client_ip = extract_client_ip(request)
     charge_quota = (
@@ -1248,6 +1310,8 @@ async def run_audit_stream(
                 ocr_used=document.ocr_used,
                 vision_ocr_used=document.vision_ocr_used,
                 lens=active_lens,
+                source_page_range=applied_page_range,
+                original_page_count=original_page_count,
             )
             stream_source_kind, stream_sample_id = _infer_source_kind(
                 file=file,
@@ -1255,6 +1319,7 @@ async def run_audit_stream(
                 source_url=source_url,
                 sample_id=sample_id,
                 source_is_photo=source_is_photo,
+                source_text=source_text,
             )
             audit_cache.put(
                 audit_id=audit_id,
@@ -1445,6 +1510,8 @@ async def reaudit_cached_document(
         model_used=active_llm.active_model_label,
         lens=active_lens,
     )
+    response.source_page_range = entry.response.source_page_range
+    response.original_page_count = entry.response.original_page_count
     audit_cache.put(
         audit_id=new_audit_id,
         pdf_bytes=entry.pdf_bytes,
@@ -1554,6 +1621,8 @@ async def compare_two_documents(
     http_response: Response,
     file_v1: Optional[UploadFile] = File(default=None),
     file_v2: Optional[UploadFile] = File(default=None),
+    v1_page_range: Optional[str] = Form(default=None),
+    v2_page_range: Optional[str] = Form(default=None),
     sample_compare: bool = Form(default=False),
     x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
     x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
@@ -1586,6 +1655,13 @@ async def compare_two_documents(
         v2_bytes, v2_title, v2_is_photo = await _single_upload_to_pdf(file_v2, label="v2")
 
     try:
+        if not use_sample_demo:
+            v1_bytes, _, _ = await asyncio.to_thread(
+                slice_pdf_pages, v1_bytes, v1_page_range, settings.max_pages, settings.max_file_bytes
+            )
+            v2_bytes, _, _ = await asyncio.to_thread(
+                slice_pdf_pages, v2_bytes, v2_page_range, settings.max_pages, settings.max_file_bytes
+            )
         doc_v1 = await asyncio.to_thread(
             extract_pdf, v1_bytes, v1_title, settings.max_file_bytes, settings.max_pages
         )
@@ -1709,6 +1785,36 @@ async def compare_two_documents(
     )
     compare_cache.put(compare_id, v1_bytes, v2_bytes, response)
     return response
+
+
+@app.get("/api/compare/{compare_id}/export/pdf")
+async def export_compare_diff_pdf(compare_id: str) -> Response:
+    """Export a clean PDF Version Diff report for a cached v1 vs v2 comparison."""
+    entry = compare_cache.get(compare_id)
+    if entry is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Comparison session not found or expired from cache. Please compare again.",
+        )
+    try:
+        pdf_bytes = await asyncio.to_thread(export_compare_pdf, entry.response)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500, detail=f"Failed to generate comparison PDF report: {exc}"
+        ) from exc
+
+    slug = _safe_filename_slug(
+        f"{entry.response.v1_title}-vs-{entry.response.v2_title}",
+        fallback="claimaudit-diff",
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="{slug}-diff.pdf"',
+            "Cache-Control": "private, max-age=300",
+        },
+    )
 
 
 @app.get("/api/compare/{compare_id}/{side}/page/{page_num}")
@@ -2050,7 +2156,7 @@ _PRIVACY_HTML = """<!doctype html>
       <h2>5. Optional Anonymous Feedback Labels (👍 / 👎)</h2>
       <ul>
         <li>When you voluntarily click a thumbs-up or thumbs-down button on a claim or omission card, ClaimAudit records only a strictly text-free feedback label to help calibrate and improve verification accuracy.</li>
-        <li>Recorded fields are limited to fixed category codes and numeric verifier signals: vote (<code>up</code>/<code>down</code>), optional preset reason code (e.g., <code>wrong_verdict</code>, <code>wrong_page</code>, <code>numbers_misread</code>, <code>not_omitted</code>), optional expected verdict enum, model label, audit lens, coarse input type (<code>pdf</code>/<code>docx</code>/<code>photo</code>/<code>url</code>/<code>sample</code>), page count, OCR flags, match confidence, and a salted one-way session hash that resets on server restart.</li>
+        <li>Recorded fields are limited to fixed category codes and numeric verifier signals: vote (<code>up</code>/<code>down</code>), optional preset reason code (e.g., <code>wrong_verdict</code>, <code>wrong_page</code>, <code>numbers_misread</code>, <code>not_omitted</code>), optional expected verdict enum, model label, audit lens, coarse input type (<code>pdf</code>/<code>docx</code>/<code>photo</code>/<code>url</code>/<code>text</code>/<code>sample</code>), page count, OCR flags, match confidence, and a salted one-way session hash that resets on server restart.</li>
         <li>No document text, summary text, claim text, evidence quotes, filenames, URLs, free-form comments, IP addresses, or cookies are ever included in feedback logs.</li>
       </ul>
 
