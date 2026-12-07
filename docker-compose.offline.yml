@@ -1,0 +1,63 @@
+# 100% Local / Air-Gapped Privacy Stack (ClaimAudit + Local Ollama)
+#
+# First run (downloads model weights once into the named Docker volume):
+#   docker compose -f docker-compose.offline.yml up -d ollama
+#   docker compose -f docker-compose.offline.yml exec ollama ollama pull qwen2.5:7b
+#   docker compose -f docker-compose.offline.yml up --build -d claimaudit
+#
+# After the model is cached in `ollama_models`, you can disconnect from the internet
+# completely and open http://127.0.0.1:8000 — zero bytes ever leave your machine.
+
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: claimaudit-ollama
+    volumes:
+      - ollama_models:/root/.ollama
+    # Bind only to loopback if you want to reach Ollama from host tools too
+    ports:
+      - "127.0.0.1:11434:11434"
+    restart: unless-stopped
+    # Uncomment for NVIDIA GPU acceleration:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+  claimaudit:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: claimaudit-private
+    depends_on:
+      - ollama
+    ports:
+      - "127.0.0.1:${PORT:-8000}:8000"
+    environment:
+      - MOCK_LLM=false
+      - LLM_BASE_URL=http://ollama:11434/v1
+      - LLM_API_KEY=ollama
+      # qwen2.5:7b handles English + Chinese contracts and JSON mode well on 8-16 GB RAM
+      - LLM_MODEL=${LOCAL_LLM_MODEL:-qwen2.5:7b}
+      - LLM_FALLBACK_API_KEY=
+      # Strict local privacy: disables outbound URL fetching, feedback stdout & webhooks
+      - OFFLINE_PRIVACY_MODE=true
+      - DISABLE_URL_FETCH=true
+      - FEEDBACK_EMIT_STDOUT=false
+      - FEEDBACK_WEBHOOK_URL=
+      # Generous local limits (no shared free-tier quotas)
+      - DAILY_LIVE_LIMIT_PER_VISITOR=0
+      - DAILY_GLOBAL_LIVE_LIMIT=0
+      - MAX_FILE_MB=${MAX_FILE_MB:-50}
+      - MAX_PAGES=${MAX_PAGES:-50}
+      - MAX_CLAIMS=${MAX_CLAIMS:-30}
+      - AUDIT_CACHE_MAX_MB=${AUDIT_CACHE_MAX_MB:-512}
+      - COMPARE_CACHE_MAX_MB=${COMPARE_CACHE_MAX_MB:-256}
+      - MAX_CONCURRENT_VERIFICATIONS=2
+    restart: unless-stopped
+
+volumes:
+  ollama_models:

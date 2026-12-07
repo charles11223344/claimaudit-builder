@@ -33,3 +33,4 @@ Thumbs.db
 data/
 eval/raw_cache/
 eval/datasets/*.jsonl
+training/outputs/

@@ -176,20 +176,24 @@ flowchart LR
 
 ```text
 claimaudit-builder/
+├── claimaudit/              # Installable Python SDK, CLI & zero-dep MCP stdio server (`claimaudit-mcp`)
+├── mcp/                     # MCP integration guide (Claude Desktop, Cursor, Antigravity, VS Code)
+├── training/                # LoRA/QLoRA fine-tuning pipeline & Ollama Modelfile template
+├── scripts/                 # 1-click 100% local private Ollama launchers (.ps1 / .sh)
 ├── backend/
 │   ├── app/
 │   │   ├── main.py          # FastAPI routes, CORS, LRU/TTL caches, /privacy & SPA mount
 │   │   ├── config.py        # Env settings, access codes & upload limits (30 MB, 30p, 25 claims)
-│   │   ├── schemas.py       # Strict Pydantic v2 contracts (audit, lens, ask, compare, re-audit)
-│   │   ├── pdf_engine.py    # PyMuPDF extraction, eng+chi_sim OCR, PNG & annotated PDF export
-│   │   ├── doc_converters.py # Pure-stdlib .docx -> PDF, SSRF-safe URL -> PDF & v2 lease demo
+│   │   ├── schemas.py       # Strict Pydantic v2 contracts (audit, battle, lens, ask, compare)
+│   │   ├── pdf_engine.py    # PyMuPDF extraction, page slicing, OCR, PNG & annotated PDF export
+│   │   ├── doc_converters.py # .docx/text/URL -> PDF, compare PDF export & v2 lease demo
 │   │   ├── retriever.py     # Table-safe full-doc (<=5p) / BM25 top-3 (>5p) retriever
-│   │   ├── llm_client.py    # AsyncOpenAI/Azure client, failover, Vision OCR, Ask/Compare & mock
+│   │   ├── llm_client.py    # AsyncOpenAI/Azure/Ollama client, failover, Vision OCR & mock
 │   │   ├── verifier.py      # Deterministic quote anchoring, numeric diff & Trust Score
 │   │   ├── feedback.py      # Anonymous text-free 👍/👎 label sink & error-analysis aggregator
 │   │   ├── quota.py         # Thread-safe daily per-visitor and global live-AI quota tracker
 │   │   └── samples.py       # Deterministic generator for 3 synthetic PDF demo packs
-│   ├── tests/               # 60 pytest unit & end-to-end API tests
+│   ├── tests/               # 64 pytest unit, API & MCP stdio tests
 │   └── requirements.txt
 ├── eval/
 │   ├── build_dataset.py     # Public-source (SEC EDGAR, arXiv, PubMed, HUD lease, ToS) dataset builder
@@ -201,15 +205,17 @@ claimaudit-builder/
 │       ├── App.tsx          # Split-screen workspace, CompareView & local history
 │       ├── api.ts           # Typed API client, SSE parser & annotated PDF downloader
 │       ├── types.ts         # Strict TypeScript data models
-│       ├── utils/           # wordDiff, emailDraft, auditHistory, imageCompress, exportReport
+│       ├── utils/           # wordDiff, emailDraft, shareCard, auditHistory, imageCompress, exportReport
 │       ├── i18n.tsx         # Lightweight EN / 中文 bilingual UI context
 │       └── components/      # UploadPanel, ScoreHeader, ClaimCard, OmissionCard, FeedbackBar,
-│                            # EmailDraftModal, EvidenceViewer, CorrectedSummaryModal,
+│                            # EmailDraftModal, BattleView, EvidenceViewer, CorrectedSummaryModal,
 │                            # AskDocumentPanel, CompareView
 ├── chrome-extension/        # Manifest V3 Side Panel extension + STORE_LISTING.md
 ├── docs/                    # Screenshots, 3:2 Devpost cover, Web Store screenshot & extension .zip
+├── pyproject.toml           # Pip-installable `claimaudit` SDK, CLI & `claimaudit-mcp` entrypoints
 ├── Dockerfile               # Multi-stage build (Node 20 -> Python 3.12 + eng/chi_sim Tesseract)
 ├── docker-compose.yml       # 1-command local Docker startup
+├── docker-compose.offline.yml # 100% air-gapped local privacy stack (ClaimAudit + Ollama)
 ├── .env.example             # Secret-free configuration template
 └── .github/workflows/ci.yml # Automated pytest + TypeScript/Vite build CI
 ```
@@ -260,6 +266,7 @@ npm --prefix frontend run dev
 | `GET /api/feedback/export` | Owner-only (`X-Access-Code`) NDJSON export of recorded anonymous feedback labels |
 | `GET /api/audit/{audit_id}/export/pdf` | Downloads the original PDF with a Trust Score cover page plus native highlight and hover comment annotations |
 | `GET /api/audit/{audit_id}/page/{page_num}` | Supports `?claim_id=`, `?omission_id=`, or `?citation_id=`. Returns a 150 DPI highlighted `image/png` with `X-Highlight-Applied` / `X-Highlight-Method` headers |
+| `POST /api/battle` | Head-to-head AI Summary Battle: verifies two summaries (`summary_a` vs. `summary_b`) against the same source document (or `sample_battle=true` 25 vs. 100 demo) |
 | `POST /api/compare` | Compares two uploaded documents (`file_v1`, `file_v2` in PDF/`.docx`/image, optional `v1_page_range` / `v2_page_range`) or `sample_compare=true` (Lease 2026 v1 vs. 2027 Renewal v2) with verified quotes in both versions |
 | `GET /api/compare/{compare_id}/export/pdf` | Downloads a CJK-safe executive PDF Version Diff report summarizing all verified v1 vs. v2 changes |
 | `GET /api/compare/{compare_id}/{side}/page/{page_num}?change_id={id}` | Renders highlighted 150 DPI `image/png` for `v1` (crimson) or `v2` (emerald) |
@@ -309,10 +316,40 @@ Per-source accuracy: `arxiv` **89/89 (100%)** · `lease_tos` **80/80 (100%)** ·
 
 ---
 
+### Use as MCP Server (`claimaudit-mcp`) & Python SDK
+
+Give Claude Desktop, Cursor, Antigravity, or custom AI Agents deterministic anti-hallucination tools (`verify_quote`, `verify_claims`, `verify_omissions`, `compare_numbers`, `extract_document_pages`, `export_annotated_pdf`) with **zero LLM API key required**:
+
+```bash
+pip install -e .
+claimaudit-mcp   # or: python -m claimaudit.mcp_server
+```
+
+Full client JSON configs and SDK examples: [`mcp/README.md`](mcp/README.md).
+
+### 100% Offline Local Privacy Mode (Ollama) & Dedicated LoRA Model
+
+For confidential legal, medical, or financial PDFs that must never leave your machine (`OFFLINE_PRIVACY_MODE=true`, outbound URL fetch disabled):
+
+```bash
+# Docker Compose (ClaimAudit + local Ollama bound strictly to 127.0.0.1)
+docker compose -f docker-compose.offline.yml up -d ollama
+docker compose -f docker-compose.offline.yml exec ollama ollama pull qwen2.5:7b
+docker compose -f docker-compose.offline.yml up --build -d claimaudit
+
+# Or native 1-click launchers:
+# Windows: .\scripts\start-local-private.ps1
+# macOS/Linux: ./scripts/start-local-private.sh
+```
+
+Want to fine-tune your own 3B–7B verifier on compliant public data (20 SEC EDGAR companies, arXiv, PubMed, HUD-90105a lease, public ToS)? See [`training/README.md`](training/README.md) (`python training/finetune_lora.py --dry-run`).
+
+---
+
 ## Running Tests
 
 ```bash
-# Backend unit & end-to-end API tests (60 tests)
+# Backend unit, API & MCP stdio tests (64 tests)
 pytest -v
 
 # Frontend TypeScript check & production build

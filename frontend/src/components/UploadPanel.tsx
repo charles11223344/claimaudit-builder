@@ -13,6 +13,7 @@ import {
   Loader2,
   Plus,
   Sparkles,
+  Swords,
   X,
 } from "lucide-react";
 import { useI18n } from "../i18n";
@@ -21,6 +22,7 @@ import type {
   ByokConfig,
   HealthQuota,
   RunAuditParams,
+  RunBattleParams,
   RunCompareParams,
   SamplePackMetadata,
 } from "../types";
@@ -33,7 +35,7 @@ import {
 
 const MAX_PHOTO_PAGES = 12;
 
-export type UploadSourceMode = "upload" | "text" | "url" | "compare" | "sample";
+export type UploadSourceMode = "upload" | "text" | "url" | "compare" | "battle" | "sample";
 
 interface SelectedPhotoItem {
   id: string;
@@ -112,6 +114,8 @@ interface UploadPanelProps {
   onClose: () => void;
   onSubmit: (params: RunAuditParams) => Promise<void>;
   onCompare?: (params: RunCompareParams) => Promise<void>;
+  onBattle?: (params: RunBattleParams) => Promise<void>;
+  urlFetchEnabled?: boolean;
   samples: SamplePackMetadata[];
   initialByok?: ByokConfig | null;
   quota?: HealthQuota | null;
@@ -130,6 +134,8 @@ export function UploadPanel({
   onClose,
   onSubmit,
   onCompare,
+  onBattle,
+  urlFetchEnabled = true,
   samples,
   initialByok = null,
   quota = null,
@@ -155,6 +161,12 @@ export function UploadPanel({
   const [compareFileV2, setCompareFileV2] = useState<File | null>(null);
   const [v1PageRange, setV1PageRange] = useState<string>("");
   const [v2PageRange, setV2PageRange] = useState<string>("");
+  const [battleFile, setBattleFile] = useState<File | null>(null);
+  const [battleLabelA, setBattleLabelA] = useState<string>("Model A (e.g. GPT)");
+  const [battleSummaryA, setBattleSummaryA] = useState<string>("");
+  const [battleLabelB, setBattleLabelB] = useState<string>("Model B (e.g. Claude)");
+  const [battleSummaryB, setBattleSummaryB] = useState<string>("");
+  const battleFileRef = useRef<HTMLInputElement | null>(null);
   const pageRangeInputRef = useRef<HTMLInputElement | null>(null);
   const [isCompressing, setIsCompressing] = useState<boolean>(false);
   const [selectedSampleId, setSelectedSampleId] = useState<string>(
@@ -375,6 +387,36 @@ export function UploadPanel({
       return;
     }
 
+    if (sourceMode === "battle") {
+      if (!onBattle) return;
+      if (battleSummaryA.trim().length < 10 || battleSummaryB.trim().length < 10) {
+        setLocalError(
+          t(
+            "Paste both Summary A and Summary B (at least 10 characters each), or run the 1-click demo battle.",
+            "请填写摘要 A 和摘要 B（各至少 10 个字符），或点击下方一键体验擂台示例。"
+          )
+        );
+        return;
+      }
+      if (!battleFile && !selectedSampleId) {
+        setLocalError(t("Choose a source PDF/DOCX or a sample document.", "请选择一份原文文件或内置示例。"));
+        return;
+      }
+      await onBattle({
+        file: battleFile,
+        sampleId: battleFile ? null : selectedSampleId,
+        pageRange: battleFile && isPdfFile(battleFile) && pageRange.trim() ? pageRange.trim() : null,
+        lens,
+        labelA: battleLabelA.trim() || "Model A",
+        summaryA: battleSummaryA.trim(),
+        labelB: battleLabelB.trim() || "Model B",
+        summaryB: battleSummaryB.trim(),
+        sampleBattle: false,
+        byok: nextByok,
+      });
+      return;
+    }
+
     if (sourceMode === "upload" && !selectedFile && selectedPhotos.length === 0) {
       setLocalError(
         t(
@@ -495,11 +537,13 @@ export function UploadPanel({
   const drawerTitle =
     sourceMode === "compare"
       ? t("Compare Versions", "对比两个版本")
-      : sourceMode === "url"
-        ? t("Audit Web Page", "核对网页链接")
-        : sourceMode === "text"
-          ? t("Audit Pasted Text", "核对粘贴原文")
-          : t("Audit Document", "核对文档");
+      : sourceMode === "battle"
+        ? t("AI Summary Battle", "AI 摘要幻觉擂台")
+        : sourceMode === "url"
+          ? t("Audit Web Page", "核对网页链接")
+          : sourceMode === "text"
+            ? t("Audit Pasted Text", "核对粘贴原文")
+            : t("Audit Document", "核对文档");
 
   return (
     <div
@@ -537,13 +581,14 @@ export function UploadPanel({
         <form onSubmit={handleSubmit} className="flex flex-1 flex-col overflow-y-auto px-6 py-5 space-y-5">
           {/* Source Mode Switcher */}
           <div className="space-y-3">
-            <div className="grid grid-cols-5 rounded-full bg-black/[0.05] p-1 text-[11px] font-medium">
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-0.5 rounded-2xl sm:rounded-full bg-black/[0.05] p-1 text-[11px] font-medium">
               {(
                 [
                   { id: "upload", label: t("File", "文件") },
                   { id: "text", label: t("Text", "纯文本") },
                   { id: "url", label: t("URL", "链接") },
                   { id: "compare", label: t("Compare", "对比") },
+                  { id: "battle", label: t("Battle", "擂台") },
                   { id: "sample", label: t("Sample", "示例") },
                 ] as const
               ).map((tab) => (
@@ -799,6 +844,14 @@ export function UploadPanel({
 
             {sourceMode === "url" && (
               <div className="space-y-2">
+                {!urlFetchEnabled && (
+                  <div className="rounded-2xl border border-[#34c759]/30 bg-[#34c759]/[0.08] px-3.5 py-2.5 text-[12px] text-[#14532d]">
+                    {t(
+                      "Local Privacy / Offline mode is active — outbound URL fetching is disabled so no network requests leave your machine.",
+                      "当前处于 100% 本地断网隐私模式——已禁用外网链接抓取，数据绝不离开本机。"
+                    )}
+                  </div>
+                )}
                 <div className="relative">
                   <Globe className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#86868b]" />
                   <input
@@ -941,6 +994,123 @@ export function UploadPanel({
               </div>
             )}
 
+            {sourceMode === "battle" && (
+              <div className="space-y-3">
+                <input
+                  ref={battleFileRef}
+                  type="file"
+                  accept=".pdf,.docx,.jpg,.jpeg,.png,.webp"
+                  className="hidden"
+                  onChange={(e) => {
+                    const picked = e.target.files?.[0] ?? null;
+                    setLocalError(null);
+                    if (picked && picked.size > maxFileMb * 1024 * 1024) {
+                      setLocalError(`File exceeds the ${maxFileMb} MB size limit.`);
+                    } else if (picked) {
+                      setBattleFile(picked);
+                    }
+                    e.target.value = "";
+                  }}
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => battleFileRef.current?.click()}
+                    className={`flex-1 flex items-center justify-between gap-2 rounded-[14px] border border-dashed px-3.5 py-2.5 text-left text-[12.5px] cursor-pointer transition-all ${
+                      battleFile
+                        ? "border-[#34c759]/50 bg-[#34c759]/[0.05] text-[#1d1d1f]"
+                        : "border-black/14 bg-[#f5f5f7]/75 text-[#6e6e73] hover:border-black/25"
+                    }`}
+                  >
+                    <span className="truncate font-medium">
+                      {battleFile
+                        ? battleFile.name
+                        : t("Upload source PDF / .docx (or use sample below)", "上传同一份原文 PDF/.docx（或选内置示例）")}
+                    </span>
+                    <FileUp className="h-4 w-4 shrink-0" />
+                  </button>
+                  {battleFile && (
+                    <button
+                      type="button"
+                      onClick={() => setBattleFile(null)}
+                      className="text-[11px] text-[#6e6e73] hover:text-[#1d1d1f] underline cursor-pointer shrink-0"
+                    >
+                      {t("Clear", "清除")}
+                    </button>
+                  )}
+                </div>
+
+                {!battleFile && (
+                  <select
+                    value={selectedSampleId}
+                    onChange={(e) => setSelectedSampleId(e.target.value)}
+                    className="w-full rounded-[12px] border border-black/10 bg-[#f5f5f7]/60 px-3 py-2 text-[12.5px] text-[#1d1d1f]"
+                  >
+                    {samples.map((s) => (
+                      <option key={s.sample_id} value={s.sample_id}>
+                        {t("Sample:", "示例：")} {s.title} ({s.page_count}p)
+                      </option>
+                    ))}
+                  </select>
+                )}
+
+                <div className="space-y-2 rounded-[16px] bg-[#f5f5f7]/70 border border-black/[0.06] p-3">
+                  <input
+                    type="text"
+                    value={battleLabelA}
+                    onChange={(e) => setBattleLabelA(e.target.value)}
+                    maxLength={48}
+                    placeholder="Model A"
+                    className="w-full rounded-lg border border-black/10 bg-white px-2.5 py-1 text-[12px] font-semibold text-[#1d1d1f]"
+                  />
+                  <textarea
+                    rows={3}
+                    value={battleSummaryA}
+                    onChange={(e) => setBattleSummaryA(e.target.value)}
+                    placeholder={t("Paste AI Summary A here…", "粘贴第一个 AI 生成的摘要…")}
+                    className="w-full rounded-xl border border-black/10 bg-white px-3 py-2 text-[12.5px] leading-relaxed text-[#1d1d1f] focus:border-[#0071e3] focus:outline-none resize-y"
+                  />
+                </div>
+
+                <div className="space-y-2 rounded-[16px] bg-[#f5f5f7]/70 border border-black/[0.06] p-3">
+                  <input
+                    type="text"
+                    value={battleLabelB}
+                    onChange={(e) => setBattleLabelB(e.target.value)}
+                    maxLength={48}
+                    placeholder="Model B"
+                    className="w-full rounded-lg border border-black/10 bg-white px-2.5 py-1 text-[12px] font-semibold text-[#1d1d1f]"
+                  />
+                  <textarea
+                    rows={3}
+                    value={battleSummaryB}
+                    onChange={(e) => setBattleSummaryB(e.target.value)}
+                    placeholder={t("Paste AI Summary B here…", "粘贴第二个 AI 生成的摘要…")}
+                    className="w-full rounded-xl border border-black/10 bg-white px-3 py-2 text-[12.5px] leading-relaxed text-[#1d1d1f] focus:border-[#0071e3] focus:outline-none resize-y"
+                  />
+                </div>
+
+                {onBattle && (
+                  <button
+                    type="button"
+                    disabled={isLoading}
+                    onClick={() =>
+                      void onBattle({ sampleBattle: true, byok: buildCurrentByok() })
+                    }
+                    className="flex w-full items-center justify-center gap-2 rounded-full bg-[#0071e3]/[0.09] px-4 py-2.5 text-[12.5px] font-medium text-[#0071e3] hover:bg-[#0071e3]/[0.15] active:scale-[0.985] transition-all cursor-pointer disabled:opacity-50"
+                  >
+                    <Swords className="h-3.5 w-3.5" />
+                    <span>
+                      {t(
+                        "Try Loose AI (25) vs. Grounded AI (100) demo",
+                        "一键体验：宽松 AI (25) vs 严谨 AI (100) 擂台"
+                      )}
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
+
             {sourceMode === "sample" && (
               <select
                 value={selectedSampleId}
@@ -956,8 +1126,8 @@ export function UploadPanel({
             )}
           </div>
 
-          {/* Audit Lens & Summary Options (hidden in Compare mode) */}
-          {sourceMode !== "compare" && (
+          {/* Audit Lens & Summary Options (hidden in Compare/Battle mode) */}
+          {sourceMode !== "compare" && sourceMode !== "battle" && (
             <>
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
@@ -1329,6 +1499,8 @@ export function UploadPanel({
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : sourceMode === "compare" ? (
                 <FileDiff className="h-3.5 w-3.5" />
+              ) : sourceMode === "battle" ? (
+                <Swords className="h-3.5 w-3.5" />
               ) : null}
               <span>
                 {isCompressing
@@ -1336,10 +1508,14 @@ export function UploadPanel({
                   : isLoading
                     ? sourceMode === "compare"
                       ? t("Comparing…", "对比中…")
-                      : t("Auditing…", "核对中…")
+                      : sourceMode === "battle"
+                        ? t("Scoring both…", "双模型评分中…")
+                        : t("Auditing…", "核对中…")
                     : sourceMode === "compare"
                       ? t("Compare Versions", "开始对比")
-                      : t("Run Audit", "开始核对")}
+                      : sourceMode === "battle"
+                        ? t("Start AI Battle", "开始打分对决")
+                        : t("Run Audit", "开始核对")}
               </span>
             </button>
           </div>

@@ -12,6 +12,7 @@ import {
   Share,
   ShieldCheck,
   Smartphone,
+  Swords,
   Trash2,
   X,
 } from "lucide-react";
@@ -26,10 +27,12 @@ import {
   requestCorrectedSummary,
   runAuditStream,
   runDocumentCompare,
+  runSummaryBattle,
   setStoredAccessCode,
   submitAuditFeedback,
 } from "./api";
 import { AskDocumentPanel } from "./components/AskDocumentPanel";
+import { BattleView } from "./components/BattleView";
 import { ClaimCard } from "./components/ClaimCard";
 import { CompareView } from "./components/CompareView";
 import { CorrectedSummaryModal } from "./components/CorrectedSummaryModal";
@@ -56,8 +59,10 @@ import type {
   FeedbackSubmission,
   HealthResponse,
   RunAuditParams,
+  RunBattleParams,
   RunCompareParams,
   SamplePackMetadata,
+  SummaryBattleResponse,
   VerdictFilter,
   VerifiedOmission,
 } from "./types";
@@ -142,6 +147,7 @@ export default function App() {
   const [feedbackMap, setFeedbackMap] = useState<Record<string, FeedbackRecordState>>({});
 
   const [compareResult, setCompareResult] = useState<DocumentCompareResponse | null>(null);
+  const [battleResult, setBattleResult] = useState<SummaryBattleResponse | null>(null);
   const [recentHistory, setRecentHistory] = useState<SavedAuditRecord[]>(() => loadAuditHistory());
 
   const [uploadOpen, setUploadOpen] = useState<boolean>(false);
@@ -325,6 +331,7 @@ export default function App() {
           }
         );
         setCompareResult(null);
+        setBattleResult(null);
         setAudit(result);
         setRecentHistory(saveAuditToHistory(result));
         setActiveWorkspaceTab("audit");
@@ -484,6 +491,7 @@ export default function App() {
         setAuditProgress(100);
         setAudit(null);
         setActiveSampleId(null);
+        setBattleResult(null);
         setCompareResult(res);
         setUploadOpen(false);
         setByokPromptExpand(false);
@@ -499,6 +507,49 @@ export default function App() {
             err instanceof ApiError
               ? err.detail
               : "Unexpected error while comparing documents."
+          );
+        }
+      } finally {
+        setIsAuditing(false);
+      }
+    },
+    [byok]
+  );
+
+  const executeBattle = useCallback(
+    async (params: RunBattleParams) => {
+      setIsAuditing(true);
+      setAuditError(null);
+      setAuditProgress(18);
+      setAuditProgressMessage(
+        params.sampleBattle
+          ? "Running demo AI summary battle…"
+          : "Scoring both summaries deterministically…"
+      );
+      try {
+        const res = await runSummaryBattle({
+          ...params,
+          byok: params.byok !== undefined ? params.byok : byok,
+        });
+        setAuditProgress(100);
+        setAudit(null);
+        setActiveSampleId(null);
+        setCompareResult(null);
+        setBattleResult(res);
+        setUploadOpen(false);
+        setByokPromptExpand(false);
+        void fetchHealth().then(setHealth).catch(() => {});
+      } catch (err: unknown) {
+        if (err instanceof ApiError && err.status === 429) {
+          setAuditError(err.detail);
+          setByokPromptExpand(true);
+          setUploadOpen(true);
+          void fetchHealth().then(setHealth).catch(() => {});
+        } else {
+          setAuditError(
+            err instanceof ApiError
+              ? err.detail
+              : "Unexpected error while running summary battle."
           );
         }
       } finally {
@@ -549,6 +600,7 @@ export default function App() {
 
   const handleOpenHistoryItem = useCallback((item: SavedAuditRecord) => {
     setCompareResult(null);
+    setBattleResult(null);
     setAuditError(null);
     setAudit(item.audit);
     setActiveSampleId(null);
@@ -634,6 +686,7 @@ export default function App() {
             onClick={() => {
               setAudit(null);
               setCompareResult(null);
+              setBattleResult(null);
               setActiveSampleId(null);
               setAuditError(null);
             }}
@@ -842,7 +895,30 @@ export default function App() {
           </div>
         )}
 
-        {compareResult ? (
+        {battleResult ? (
+          <BattleView
+            data={battleResult}
+            onBack={() => setBattleResult(null)}
+            onOpenNewBattle={() => {
+              setAuditError(null);
+              setUploadInitialTab("battle");
+              setUploadOpen(true);
+            }}
+            onInspectAudit={(selectedAudit) => {
+              setBattleResult(null);
+              setCompareResult(null);
+              setAudit(selectedAudit);
+              setActiveFilter("ALL");
+              setActiveWorkspaceTab("audit");
+              setSelectedCitation(null);
+              setAskHistory([]);
+              const initialClaim = pickDefaultClaim(selectedAudit.claims);
+              setSelectedClaimId(initialClaim?.id ?? null);
+              setSelectedOmissionId(null);
+              setCurrentPage(initialClaim?.page_number ?? 1);
+            }}
+          />
+        ) : compareResult ? (
           <CompareView
             data={compareResult}
             onBack={() => setCompareResult(null)}
@@ -920,6 +996,19 @@ export default function App() {
                 >
                   <GitCompareArrows className="h-4 w-4 text-[#0071e3]" />
                   <span>{t("Compare v1 vs v2", "对比两版合同")}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isAuditing}
+                  onClick={() => {
+                    setAuditError(null);
+                    setUploadInitialTab("battle");
+                    setUploadOpen(true);
+                  }}
+                  className="inline-flex items-center gap-2 rounded-full border border-black/[0.08] bg-white/90 px-5 py-3.5 text-[14px] font-medium tracking-[-0.01em] text-[#1d1d1f] shadow-[0_1px_3px_rgba(0,0,0,0.04)] hover:bg-white hover:-translate-y-[1px] active:scale-[0.98] transition-all cursor-pointer disabled:opacity-45"
+                >
+                  <Swords className="h-4 w-4 text-[#af52de]" />
+                  <span>{t("AI Battle", "AI 擂台")}</span>
                 </button>
               </div>
             </section>
@@ -1127,7 +1216,14 @@ export default function App() {
       {/* Whisper-Quiet Apple Footer */}
       <footer className="mt-auto border-t border-black/[0.06] bg-white/55 backdrop-blur-md pwa-safe-bottom">
         <div className="mx-auto flex max-w-[1360px] items-center justify-between gap-3 px-4 sm:px-8 py-3.5 text-[12px] text-[#86868b]">
-          <span className="truncate">
+          <span className="truncate inline-flex items-center gap-2">
+            {health?.offline_privacy_mode && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#34c759]/14 px-2 py-0.5 text-[10.5px] font-semibold text-[#15803d] shrink-0">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#34c759]" />
+                {t("100% Local Private", "100% 本地断网模式")}
+              </span>
+            )}
+            <span className="truncate">
             {health?.ocr_available
               ? t("PDFs & camera photos · OCR ready", "支持 PDF 与拍照 · OCR 已就绪")
               : t("PDFs & camera photos · Vision OCR", "支持 PDF 与拍照 · Vision OCR")}
@@ -1148,6 +1244,7 @@ export default function App() {
                     ` · 今日剩余 ${health.quota.remaining_today}/${health.quota.per_visitor_limit} 次免费`
                   )
               : ""}
+            </span>
           </span>
           <div className="flex items-center gap-4 shrink-0">
             {showInstallTrigger && (
@@ -1186,6 +1283,8 @@ export default function App() {
         }}
         onSubmit={(params) => executeAudit(params, true)}
         onCompare={executeCompare}
+        onBattle={executeBattle}
+        urlFetchEnabled={health?.url_fetch_enabled ?? true}
         samples={samples}
         initialByok={byok}
         quota={health?.quota}

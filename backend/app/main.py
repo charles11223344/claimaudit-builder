@@ -66,6 +66,8 @@ from .schemas import (
     OmissionSeverity,
     ReauditSummaryRequest,
     SamplePackMetadata,
+    SummaryBattleEntry,
+    SummaryBattleResponse,
     VerifiedOmission,
 )
 from .verifier import (
@@ -340,8 +342,8 @@ feedback_store = FeedbackStore(
     log_path=Path(settings.feedback_log_path).expanduser()
     if settings.feedback_log_path.strip()
     else None,
-    emit_stdout=settings.feedback_emit_stdout,
-    webhook_url=settings.feedback_webhook_url,
+    emit_stdout=(False if settings.offline_privacy_mode else settings.feedback_emit_stdout),
+    webhook_url=("" if settings.offline_privacy_mode else settings.feedback_webhook_url),
 )
 
 
@@ -374,6 +376,8 @@ class HealthResponse(BaseModel):
     ocr_available: bool
     byok_supported: bool = True
     fallback_configured: bool = False
+    offline_privacy_mode: bool = False
+    url_fetch_enabled: bool = True
     limits: HealthLimits
     quota: Optional[HealthQuota] = None
 
@@ -779,6 +783,11 @@ async def _resolve_audit_inputs(
                 )
             pdf_bytes, fallback_title, source_is_photo = await _single_upload_to_pdf(uploads[0])
     elif source_url_clean is not None:
+        if settings.offline_privacy_mode or settings.disable_url_fetch:
+            raise HTTPException(
+                status_code=403,
+                detail="Outbound URL fetching is disabled in Local Privacy / Offline mode.",
+            )
         try:
             pdf_bytes, fallback_title = await fetch_url_as_pdf_bytes(
                 source_url_clean, max_pdf_bytes=settings.max_file_bytes
@@ -853,6 +862,8 @@ async def health_check(
         ocr_available=is_ocr_available(),
         byok_supported=True,
         fallback_configured=bool(settings.llm_fallback_api_key.strip()),
+        offline_privacy_mode=settings.offline_privacy_mode,
+        url_fetch_enabled=not (settings.offline_privacy_mode or settings.disable_url_fetch),
         limits=HealthLimits(
             max_file_mb=settings.max_file_mb,
             max_pages=settings.max_pages,
@@ -1612,6 +1623,324 @@ async def ask_cached_document(
         citations=verified_citations,
         unverified_dropped=unverified_dropped,
         mode="deterministic" if active_llm.mock_llm else "live",
+    )
+
+
+_SAMPLE_BATTLE_GROUNDED_LEASE_SUMMARY = (
+    "Monthly rent at Cedar Grove Student Residences is $1,350, due on the 1st of each month "
+    "for a 12-month term starting August 15, 2026. "
+    "The $1,350 security deposit is returned within 30 days after move-out. "
+    "Water and trash collection are included, while tenants pay separately for electricity and internet. "
+    "Starting on the 4th day, tenants incur a $75 initial late fee plus $15 per day up to a $225 monthly cap. "
+    "Returned electronic payments carry an additional $35 NSF fee. "
+    "Subletting requires landlord consent, 60 days advance written notice, and a $250 transfer fee. "
+    "Early lease termination carries a buyout equal to 2 months' rent ($2,700) with 60 days notice. "
+    "Pets require prior approval, a $300 non-refundable fee, and $35/month pet rent, and lost key fob replacement is $65."
+)
+
+
+def _decide_battle_winner(
+    label_a: str,
+    audit_a: AuditResponse,
+    label_b: str,
+    audit_b: AuditResponse,
+) -> tuple[str, int, str]:
+    gap = abs(audit_a.trust_score - audit_b.trust_score)
+    if audit_a.trust_score > audit_b.trust_score:
+        return (
+            "A",
+            gap,
+            f"{label_a} scored {gap} points higher ({audit_a.trust_score} vs. {audit_b.trust_score}) with {audit_a.counts.contradicted} contradiction(s) and {len(audit_a.omissions)} omitted risk(s).",
+        )
+    if audit_b.trust_score > audit_a.trust_score:
+        return (
+            "B",
+            gap,
+            f"{label_b} scored {gap} points higher ({audit_b.trust_score} vs. {audit_a.trust_score}) with {audit_b.counts.contradicted} contradiction(s) and {len(audit_b.omissions)} omitted risk(s).",
+        )
+    om_a, om_b = len(audit_a.omissions), len(audit_b.omissions)
+    if om_a < om_b:
+        return (
+            "A",
+            0,
+            f"Tied on Trust Score ({audit_a.trust_score}/100); {label_a} missed fewer material risks ({om_a} vs. {om_b}).",
+        )
+    if om_b < om_a:
+        return (
+            "B",
+            0,
+            f"Tied on Trust Score ({audit_b.trust_score}/100); {label_b} missed fewer material risks ({om_b} vs. {om_a}).",
+        )
+    if audit_a.counts.contradicted < audit_b.counts.contradicted:
+        return (
+            "A",
+            0,
+            f"Tied on Trust Score ({audit_a.trust_score}/100); {label_a} had fewer contradictions ({audit_a.counts.contradicted} vs. {audit_b.counts.contradicted}).",
+        )
+    if audit_b.counts.contradicted < audit_a.counts.contradicted:
+        return (
+            "B",
+            0,
+            f"Tied on Trust Score ({audit_b.trust_score}/100); {label_b} had fewer contradictions ({audit_b.counts.contradicted} vs. {audit_a.counts.contradicted}).",
+        )
+    return (
+        "TIE",
+        0,
+        f"Exact tie at Trust Score {audit_a.trust_score}/100 with {om_a} omitted risk(s) each.",
+    )
+
+
+async def _audit_single_summary(
+    *,
+    llm_client: LLMClient,
+    document: ExtractedDocument,
+    retriever: DocumentRetriever,
+    summary_text: str,
+    lens: str,
+    audit_id: str,
+    pdf_bytes: bytes,
+    was_zero_cost_demo: bool,
+    source_kind: str,
+    sample_id: Optional[str],
+    applied_page_range: Optional[str],
+    original_page_count: Optional[int],
+) -> AuditResponse:
+    decomposed = await llm_client.decompose_claims(
+        summary_text, max_claims=settings.max_claims
+    )
+    proposals, omission_proposals = await asyncio.gather(
+        llm_client.verify_claims(
+            claims=decomposed,
+            document=document,
+            retriever=retriever,
+        ),
+        llm_client.detect_omissions(
+            summary_text=summary_text,
+            document=document,
+            retriever=retriever,
+            max_omissions=5,
+            lens=lens,
+        ),
+    )
+    res = build_audit_response(
+        audit_id=audit_id,
+        document=document,
+        proposals=proposals,
+        omission_proposals=omission_proposals,
+        summary_text=summary_text,
+        generated_summary=False,
+        model_used=llm_client.active_model_label,
+        lens=lens,
+    )
+    res.source_page_range = applied_page_range
+    res.original_page_count = original_page_count
+    audit_cache.put(
+        audit_id=audit_id,
+        pdf_bytes=pdf_bytes,
+        response=res,
+        was_zero_cost_demo=was_zero_cost_demo,
+        document=document,
+        source_kind=source_kind,
+        sample_id=sample_id,
+    )
+    return res
+
+
+@app.post("/api/battle", response_model=SummaryBattleResponse)
+async def battle_two_summaries(
+    request: Request,
+    http_response: Response,
+    file: Optional[UploadFile] = File(default=None),
+    files: Optional[list[UploadFile]] = File(default=None),
+    sample_id: Optional[str] = Form(default=None),
+    source_url: Optional[str] = Form(default=None),
+    source_text: Optional[str] = Form(default=None),
+    source_title: Optional[str] = Form(default=None),
+    page_range: Optional[str] = Form(default=None),
+    label_a: str = Form(default="Model A"),
+    summary_a: Optional[str] = Form(default=None),
+    label_b: str = Form(default="Model B"),
+    summary_b: Optional[str] = Form(default=None),
+    lens: str = Form(default="general"),
+    sample_battle: bool = Form(default=False),
+    x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
+    x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
+    x_access_code: Optional[str] = Header(default=None, alias="X-Access-Code"),
+    llm: LLMClient = Depends(get_llm_client),
+) -> SummaryBattleResponse:
+    """Head-to-head battle: verify two AI summaries against the exact same source document."""
+    visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
+    if is_new_cookie:
+        _attach_visitor_cookie(http_response, visitor_id, request)
+
+    active_lens = AuditLens.coerce(lens).value
+    has_byok = bool((x_llm_api_key or "").strip())
+    is_owner = _is_owner_request(x_owner_code, x_access_code)
+
+    use_sample_demo = bool(
+        sample_battle
+        and file is None
+        and not files
+        and not (source_url or "").strip()
+        and not (source_text or "").strip()
+    )
+
+    if use_sample_demo:
+        meta, pdf_bytes = load_sample_pack("student_lease")
+        fallback_title: Optional[str] = meta.document_title
+        source_is_photo = False
+        clean_label_a = (label_a or "").strip() if label_a != "Model A" else "Loose AI (Unverified)"
+        clean_label_b = (label_b or "").strip() if label_b != "Model B" else "Strict AI (Grounded)"
+        clean_sum_a = meta.summary_text
+        clean_sum_b = _SAMPLE_BATTLE_GROUNDED_LEASE_SUMMARY
+        active_lens = "legal"
+        source_kind, resolved_sample_id = "sample", "student_lease"
+    else:
+        clean_sum_a = (summary_a or "").strip()
+        clean_sum_b = (summary_b or "").strip()
+        if len(clean_sum_a) < 10 or len(clean_sum_b) < 10:
+            raise HTTPException(
+                status_code=400,
+                detail="Provide both 'summary_a' and 'summary_b' (at least 10 characters each), or set 'sample_battle=true'.",
+            )
+        clean_label_a = (label_a or "Model A").strip()[:48] or "Model A"
+        clean_label_b = (label_b or "Model B").strip()[:48] or "Model B"
+        pdf_bytes, fallback_title, _, source_is_photo = await _resolve_audit_inputs(
+            file=file,
+            files=files,
+            sample_id=sample_id,
+            summary_text=clean_sum_a,
+            auto_generate_summary=False,
+            source_url=source_url,
+            source_text=source_text,
+            source_title=source_title,
+        )
+        source_kind, resolved_sample_id = _infer_source_kind(
+            file=file,
+            files=files,
+            source_url=source_url,
+            sample_id=sample_id,
+            source_is_photo=source_is_photo,
+            source_text=source_text,
+        )
+
+    try:
+        pdf_bytes, original_page_count, applied_page_range = await asyncio.to_thread(
+            slice_pdf_pages,
+            pdf_bytes,
+            page_range,
+            settings.max_pages,
+            settings.max_file_bytes,
+        )
+        document = await asyncio.to_thread(
+            extract_pdf,
+            pdf_bytes,
+            fallback_title,
+            settings.max_file_bytes,
+            settings.max_pages,
+        )
+    except PDFValidationError as exc:
+        msg = str(exc)
+        status_code = 413 if "maximum allowed size" in msg.lower() else 400
+        raise HTTPException(status_code=status_code, detail=msg) from exc
+
+    zero_cost_demo = (
+        use_sample_demo
+        and settings.demo_samples_use_mock
+        and not settings.mock_llm
+        and bool(settings.llm_api_key.strip())
+        and not has_byok
+    )
+    active_llm = (
+        LLMClient(
+            api_key=llm.api_key,
+            base_url=llm.base_url,
+            model=llm.model,
+            mock_llm=True,
+            max_concurrency=llm.max_concurrency,
+        )
+        if zero_cost_demo
+        else llm
+    )
+
+    client_ip = extract_client_ip(request)
+    charge_quota = (
+        (not active_llm.mock_llm)
+        and (not has_byok)
+        and (not is_owner)
+        and _quota_enabled()
+    )
+    if charge_quota:
+        allowed, reason, _ = quota_tracker.check_and_consume(
+            ip=client_ip,
+            visitor_id=visitor_id,
+            per_visitor_limit=settings.daily_live_limit_per_visitor,
+            global_limit=settings.daily_global_live_limit,
+        )
+        if not allowed:
+            raise HTTPException(status_code=429, detail=reason)
+
+    try:
+        document, _ = await active_llm.enhance_document_with_vision_ocr(
+            document=document,
+            pdf_bytes=pdf_bytes,
+            force_image_pages=source_is_photo,
+        )
+        retriever = DocumentRetriever(document, full_doc_page_limit=5)
+        audit_a, audit_b = await asyncio.gather(
+            _audit_single_summary(
+                llm_client=active_llm,
+                document=document,
+                retriever=retriever,
+                summary_text=clean_sum_a,
+                lens=active_lens,
+                audit_id=str(uuid.uuid4()),
+                pdf_bytes=pdf_bytes,
+                was_zero_cost_demo=zero_cost_demo,
+                source_kind=source_kind,
+                sample_id=resolved_sample_id,
+                applied_page_range=applied_page_range,
+                original_page_count=original_page_count,
+            ),
+            _audit_single_summary(
+                llm_client=active_llm,
+                document=document,
+                retriever=retriever,
+                summary_text=clean_sum_b,
+                lens=active_lens,
+                audit_id=str(uuid.uuid4()),
+                pdf_bytes=pdf_bytes,
+                was_zero_cost_demo=zero_cost_demo,
+                source_kind=source_kind,
+                sample_id=resolved_sample_id,
+                applied_page_range=applied_page_range,
+                original_page_count=original_page_count,
+            ),
+        )
+    except LLMConfigurationError as exc:
+        if charge_quota:
+            quota_tracker.refund(client_ip, visitor_id)
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except LLMClientError as exc:
+        if charge_quota:
+            quota_tracker.refund(client_ip, visitor_id)
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    winner, score_gap, verdict_reason = _decide_battle_winner(
+        clean_label_a, audit_a, clean_label_b, audit_b
+    )
+    return SummaryBattleResponse(
+        battle_id=str(uuid.uuid4()),
+        document_title=document.title,
+        page_count=document.page_count,
+        source_page_range=applied_page_range,
+        original_page_count=original_page_count,
+        lens=active_lens,
+        winner=winner,
+        score_gap=score_gap,
+        verdict_reason=verdict_reason,
+        entry_a=SummaryBattleEntry(label=clean_label_a, audit=audit_a),
+        entry_b=SummaryBattleEntry(label=clean_label_b, audit=audit_b),
     )
 
 

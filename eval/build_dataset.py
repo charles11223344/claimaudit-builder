@@ -78,6 +78,21 @@ SEC_EDGAR_TARGETS = [
     ("0001045810", "NVDA", "NVIDIA Corporation"),
     ("0001652044", "GOOGL", "Alphabet Inc."),
     ("0001018724", "AMZN", "Amazon.com, Inc."),
+    ("0001326801", "META", "Meta Platforms, Inc."),
+    ("0001318605", "TSLA", "Tesla, Inc."),
+    ("0000019617", "JPM", "JPMorgan Chase & Co."),
+    ("0000200406", "JNJ", "Johnson & Johnson"),
+    ("0000104169", "WMT", "Walmart Inc."),
+    ("0001403161", "V", "Visa Inc."),
+    ("0000731766", "UNH", "UnitedHealth Group"),
+    ("0000078003", "PFE", "Pfizer Inc."),
+    ("0000021344", "KO", "The Coca-Cola Company"),
+    ("0000051143", "IBM", "International Business Machines"),
+    ("0000050863", "INTC", "Intel Corporation"),
+    ("0000002488", "AMD", "Advanced Micro Devices"),
+    ("0001065280", "NFLX", "Netflix, Inc."),
+    ("0001108524", "CRM", "Salesforce, Inc."),
+    ("0000796343", "ADBE", "Adobe Inc."),
 ]
 
 PUBLIC_TOS_AND_LEASE_TARGETS = [
@@ -1252,12 +1267,22 @@ def build_sft_examples(
     docs_by_id: dict[str, PublicDocument],
     cases: Iterable[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Convert labeled benchmark cases into chat-format JSONL ready for small-model SFT."""
-    system_prompt = (
+    """Convert labeled benchmark cases into chat-format JSONL ready for small-model SFT.
+
+    Emits both claim-verification examples (SUPPORTED / CONTRADICTED / UNSUPPORTED)
+    and reverse omission-grounding examples (keep true omission vs. reject false alarm / hallucination).
+    """
+    claim_system_prompt = (
         "You are ClaimAudit's grounded claim verifier. Given a source document page excerpt "
         "and a claim, output strict JSON with keys: verdict (SUPPORTED|CONTRADICTED|UNSUPPORTED), "
         "page_number (int or null), evidence_quote (verbatim substring from source or null), "
         "claimed_value (string or null), source_value (string or null)."
+    )
+    omission_system_prompt = (
+        "You are ClaimAudit's omission verifier. Given a source document page excerpt, a summary, "
+        "and a candidate risk clause, output strict JSON with keys: keep_omission (bool), "
+        "reason (true_omission|already_in_summary|not_in_source), page_number (int or null), "
+        "severity (HIGH|MEDIUM|null), category (string or null), evidence_quote (string or null)."
     )
     examples: list[dict[str, Any]] = []
     for c in cases:
@@ -1265,6 +1290,62 @@ def build_sft_examples(
         doc = docs_by_id.get(c["doc_id"])
         if doc is None:
             continue
+        if task in ("omission_true", "omission_false_alarm", "omission_hallucinated"):
+            p_num = c.get("true_page") or c.get("claimed_page") or 1
+            excerpt = doc.pages[p_num - 1][:2200]
+            summary_snip = (c.get("summary_text") or "")[:900]
+            if task == "omission_true":
+                om_target = {
+                    "keep_omission": True,
+                    "reason": "true_omission",
+                    "page_number": p_num,
+                    "severity": c.get("severity"),
+                    "category": c.get("category"),
+                    "evidence_quote": c["evidence_quote"],
+                }
+            elif task == "omission_false_alarm":
+                om_target = {
+                    "keep_omission": False,
+                    "reason": "already_in_summary",
+                    "page_number": p_num,
+                    "severity": None,
+                    "category": None,
+                    "evidence_quote": None,
+                }
+            else:
+                om_target = {
+                    "keep_omission": False,
+                    "reason": "not_in_source",
+                    "page_number": None,
+                    "severity": None,
+                    "category": None,
+                    "evidence_quote": None,
+                }
+            examples.append({
+                "messages": [
+                    {"role": "system", "content": omission_system_prompt},
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Document: {doc.title} (Page {p_num})\n"
+                            f"Source text:\n{excerpt}\n\n"
+                            f"Existing summary:\n{summary_snip}\n\n"
+                            f"Candidate omitted clause ({c.get('title')}):\n{c['evidence_quote']}"
+                        ),
+                    },
+                    {"role": "assistant", "content": json.dumps(om_target, ensure_ascii=False)},
+                ],
+                "meta": {
+                    "case_id": c["case_id"],
+                    "doc_id": c["doc_id"],
+                    "source": c["source"],
+                    "domain": c["domain"],
+                    "task_type": task,
+                    "split": c["split"],
+                },
+            })
+            continue
+
         if task == "supported_exact":
             p_num = c["true_page"]
             excerpt = doc.pages[p_num - 1][:2400]
@@ -1300,7 +1381,7 @@ def build_sft_examples(
 
         examples.append({
             "messages": [
-                {"role": "system", "content": system_prompt},
+                {"role": "system", "content": claim_system_prompt},
                 {
                     "role": "user",
                     "content": (
