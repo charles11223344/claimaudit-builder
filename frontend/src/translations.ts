@@ -1,0 +1,672 @@
+/**
+ * French (fr) and Spanish (es) UI translations keyed by exact English source strings,
+ * plus dynamic pattern translators for interpolated counters, page labels, and tooltips.
+ * English ("en") is always the default fallback locale.
+ */
+
+export type ExtraLocale = "fr" | "es";
+
+export const FR_TRANSLATIONS: Record<string, string> = {
+  // Header & Language Switcher
+  "Switch interface to Chinese": "Changer la langue de l'interface",
+  "Switch interface language": "Changer la langue de l'interface",
+  "Language": "Langue",
+  "Upload": "Importer",
+
+  // Hero & Landing
+  "PDF · Word · Photo · Web URL · Paste text": "PDF · Word · Photo · URL web · Texte collé",
+  "Verify AI summaries": "Vérifiez les résumés IA",
+  "against source PDFs.": "face aux PDF sources.",
+  "Check every claim, spot altered numbers, catch hidden contract penalties, and export an annotated PDF.":
+    "Vérifiez chaque affirmation, repérez les chiffres modifiés, détectez les pénalités cachées et exportez un PDF annoté.",
+  "Upload Document": "Importer un document",
+  "Or": "Ou",
+  "paste text": "coller du texte",
+  "Compare v1 vs v2": "Comparer v1 vs v2",
+  "Compare two AI summaries": "Comparer deux résumés IA",
+  "Try a sample document": "Essayer un document exemple",
+  "Instant · Zero sign-in": "Instantané · Sans inscription",
+  "Recent on this device": "Récents sur cet appareil",
+  "Clear": "Effacer",
+
+  // Audit Workspace & Footer
+  "No matching claims.": "Aucune affirmation correspondante.",
+  "Show all": "Tout afficher",
+  "100% Local Private": "100 % local et privé",
+  "PDFs & camera photos · OCR ready": "PDF et photos · OCR prêt",
+  "PDFs & camera photos · Vision OCR": "PDF et photos · Vision OCR",
+  "Custom API key": "Clé API personnalisée",
+  "Demo mode": "Mode démo",
+  "Live AI": "IA en direct",
+  " · Unlimited pass": " · Accès illimité",
+  "Install app": "Installer l'app",
+  "Privacy": "Confidentialité",
+  "Limitations": "Limites",
+  "Close": "Fermer",
+  "Embedded text and vector tables are parsed natively; scanned PDFs fall back to Tesseract OCR when available (included in Docker).":
+    "Le texte intégré et les tableaux vectoriels sont analysés nativement ; les PDF scannés utilisent Tesseract OCR lorsqu'il est disponible (inclus dans Docker).",
+  "Multi-page cross-table arithmetic should still receive human review.":
+    "Les calculs multi-pages entre plusieurs tableaux doivent toujours faire l'objet d'une relecture humaine.",
+  "Quotes, omissions, and Trust Scores are verified deterministically in Python; semantic nuance depends on the configured LLM.":
+    "Les citations, omissions et scores de confiance sont vérifiés de façon déterministe en Python ; les nuances sémantiques dépendent du LLM configuré.",
+
+  // Ask & Verify
+  "Ask & Verify": "Interroger et vérifier",
+  "Every quote checked in Python": "Chaque citation vérifiée en Python",
+  "Ask a question about this document…": "Posez une question sur ce document…",
+
+  // Battle View
+  "Winner": "Vainqueur",
+  "Tie": "Égalité",
+  "Supported": "Confirmé",
+  "Contradicted": "Contredit",
+  "Omitted": "Omis",
+  "Unsupported": "Non étayé",
+  "Opinion": "Opinion",
+  "All verifiable claims grounded with zero omissions.":
+    "Toutes les affirmations vérifiables sont ancrées dans la source, sans aucune omission.",
+  "Partial": "Partiel",
+  "Open full PDF highlight audit": "Ouvrir l'audit PDF complet avec surlignage",
+  "Home": "Accueil",
+  "AI Summary Battle": "Duel de résumés IA",
+  "Run another battle": "Lancer un autre duel",
+  "Hide doc title": "Masquer le titre",
+  "Download Battle Card (.png)": "Télécharger la carte (.png)",
+
+  // Claim Card
+  "Unverified citation": "Citation non vérifiée",
+  "Not scored": "Non noté",
+  "No source match": "Aucune correspondance",
+
+  // Compare View
+  "Could not export PDF diff report.": "Impossible d'exporter le rapport PDF des différences.",
+  "All": "Tout",
+  "High risk": "Risque élevé",
+  "Numeric": "Chiffres",
+  "Added": "Ajouté",
+  "Removed": "Supprimé",
+  "Modified": "Modifié",
+  "Version Diff": "Comparaison de versions",
+  "Compare other files": "Comparer d'autres fichiers",
+  "Download PDF diff report": "Télécharger le rapport PDF",
+  "Download Markdown diff report": "Télécharger le rapport Markdown",
+  "Download JSON diff data": "Télécharger les données JSON",
+  "Draft email": "Rédiger un e-mail",
+  "No matching differences found.": "Aucune différence correspondante trouvée.",
+  "HIGH": "ÉLEVÉ",
+  "Original (v1)": "Original (v1)",
+  "Revised (v2)": "Révisé (v2)",
+  "v1 Original": "v1 Original",
+  "Not present in original version.": "Absent de la version originale.",
+  "v2 Revised": "v2 Révisé",
+  "Removed in revised version.": "Supprimé dans la version révisée.",
+
+  // Corrected Summary Modal
+  "Verified Summary": "Résumé vérifié",
+  "Clean": "Propre",
+  "Diff": "Différences",
+  "Rewriting strictly from verified source evidence…":
+    "Réécriture stricte à partir des preuves sources vérifiées…",
+  "Re-auditing…": "Nouvelle vérification…",
+  "Re-audit again": "Vérifier à nouveau",
+  "Re-audit brief": "Revérifier le résumé",
+  "Copied": "Copié",
+  "Copy verified brief": "Copier le résumé vérifié",
+  "Changes applied": "Modifications appliquées",
+
+  // Email Draft Modal
+  "Negotiation & Clarification Email": "E-mail de négociation et clarification",
+  "Polite": "Courtois",
+  "Firm / Formal": "Ferme / Formel",
+  "Other": "Autre",
+  "High risk only": "Risque élevé uniquement",
+  "Source quotes": "Citations sources",
+  "Subject": "Objet",
+  "Body": "Message",
+  "Review citations and replace [Name] before sending.":
+    "Vérifiez les citations et remplacez [Nom] avant l'envoi.",
+  "Open in Mail": "Ouvrir dans Mail",
+  "Copy email": "Copier l'e-mail",
+
+  // Evidence Viewer
+  " · text match": " · correspondance texte",
+
+  // Feedback Bar
+  "Session expired": "Session expirée",
+  "Couldn't save": "Échec de l'enregistrement",
+  "Label saved · no text stored": "Étiquette enregistrée · aucun texte conservé",
+  "Flagged": "Signalé",
+  "Issue": "Problème",
+  "Accurate?": "Exact ?",
+  "Flag": "Signaler",
+  "What was wrong? (Anonymous label · no text saved)":
+    "Quel était le problème ? (Étiquette anonyme · aucun texte enregistré)",
+  "Should be:": "Devrait être :",
+  "Wrong verdict": "Verdict erroné",
+  "Numbers misread": "Chiffres mal lus",
+  "Wrong page": "Mauvaise page",
+  "Already in summary": "Déjà dans le résumé",
+  "Not important": "Peu important",
+
+  // Sample Selector
+  "Auditing…": "Vérification…",
+  "Try demo": "Essayer la démo",
+  "Q3 report with subtle growth and gross margin swaps.":
+    "Rapport T3 contenant des inversions subtiles de croissance et de marge brute.",
+  "Cardiology study with overstated sample size and p-value.":
+    "Étude de cardiologie avec taille d'échantillon et valeur p surestimées.",
+  "Apartment lease hiding a $2,700 buyout and late-fee trap.":
+    "Bail étudiant dissimulant une pénalité de résiliation de 2 700 $ et des frais de retard.",
+
+  // Score Header
+  "Low extractable text detected — try a sharper, well-lit photo or a higher-resolution scan.":
+    "Peu de texte extractible détecté — essayez une photo plus nette et mieux éclairée ou un scan en plus haute résolution.",
+  "Trust Score Formula": "Formule du score de confiance",
+  "Hide summary": "Masquer le résumé",
+  "View summary": "Voir le résumé",
+  "Fix summary": "Corriger le résumé",
+  "Download 1200×630 shareable verification card PNG (no raw body text)":
+    "Télécharger une carte PNG 1200×630 à partager (sans texte source sensible)",
+  "Share card": "Carte PNG",
+  "Back to Audit": "Retour à l'audit",
+  "Ask PDF": "Interroger le PDF",
+
+  // Lenses
+  "General": "Général",
+  "Legal & Lease": "Juridique et bail",
+  "Financial": "Financier",
+  "Research": "Recherche",
+  "Balanced claim & risk verification": "Vérification équilibrée des faits et des risques",
+  "Deposits, fee hikes, buyouts, arbitration":
+    "Dépôts, hausses de frais, résiliation, arbitrage",
+  "GAAP vs Non-GAAP, debt, margins, FX": "GAAP vs non-GAAP, dette, marges, change",
+  "Sample size, p-values, PPV, limitations":
+    "Taille d'échantillon, valeurs p, VPP, limites",
+
+  // Upload Panel
+  "Paste both Summary A and Summary B (at least 10 characters each), or run the 1-click demo battle.":
+    "Collez les résumés A et B (au moins 10 caractères chacun), ou lancez le duel démo en un clic.",
+  "Choose a source PDF/DOCX or a sample document.":
+    "Choisissez un fichier source PDF/DOCX ou un document exemple.",
+  "Please choose a PDF/Word file or take a photo of your document.":
+    "Veuillez choisir un fichier PDF/Word ou prendre votre document en photo.",
+  "Please paste at least 20 characters of source text.":
+    "Veuillez coller au moins 20 caractères de texte source.",
+  "Enter a valid public webpage or PDF link starting with https://.":
+    "Saisissez un lien web public ou PDF valide commençant par https://.",
+  "Please choose a sample PDF.": "Veuillez choisir un PDF exemple.",
+  "Compare Versions": "Comparer deux versions",
+  "Audit Web Page": "Vérifier une page web",
+  "Audit Pasted Text": "Vérifier un texte collé",
+  "Audit Document": "Vérifier un document",
+  "File": "Fichier",
+  "Text": "Texte",
+  "URL": "URL",
+  "Compare": "Comparer",
+  "Battle": "Duel",
+  "Sample": "Exemple",
+  "Click to change": "Cliquer pour changer",
+  "Drop PDF, Word, or photos, or ": "Déposez un PDF, Word ou des photos, ou ",
+  "browse": "parcourir",
+  "Pages (optional)": "Pages (facultatif)",
+  "Take photo of paper document": "Photographier un document papier",
+  "Document title (optional)": "Titre du document (facultatif)",
+  "Paste the original email, contract clause, policy, or article text here…":
+    "Collez ici le texte original de l'e-mail, de la clause, de la politique ou de l'article…",
+  "Rendered into a searchable PDF with highlights & annotations.":
+    "Converti en PDF consultable avec surlignages et annotations.",
+  "Local Privacy / Offline mode is active — outbound URL fetching is disabled so no network requests leave your machine.":
+    "Le mode privé local / hors ligne est actif — la récupération d'URL externes est désactivée afin qu'aucune requête ne quitte votre appareil.",
+  "Converts public Terms of Service, Privacy Policies, articles, or direct .pdf links into a highlightable PDF.":
+    "Convertit les conditions d'utilisation, politiques de confidentialité, articles publics ou liens .pdf directs en PDF surlignable.",
+  "Original · v1": "Original · v1",
+  "Choose PDF, .docx, or photo…": "Choisir un PDF, .docx ou une photo…",
+  "Revised · v2": "Révisé · v2",
+  "Try Lease 2026 → 2027 Renewal demo":
+    "Essayer la démo de renouvellement de bail 2026 → 2027",
+  "Spot fee hikes, shortened grace periods, removed protections, and newly added clauses—with verified page highlights on both versions.":
+    "Repérez les hausses de frais, délais raccourcis, protections retirées et clauses ajoutées — avec surlignage vérifié sur les deux versions.",
+  "Upload source PDF / .docx (or use sample below)":
+    "Importer le PDF / .docx source (ou utiliser un exemple ci-dessous)",
+  "Sample:": "Exemple :",
+  "Paste AI Summary A here…": "Collez le résumé IA A ici…",
+  "Paste AI Summary B here…": "Collez le résumé IA B ici…",
+  "Try Loose AI (25) vs. Grounded AI (100) demo":
+    "Essayer la démo IA approximative (25) vs IA rigoureuse (100)",
+  "Audit Lens": "Angle d'analyse",
+  "Summary Source": "Source du résumé",
+  "Audit Pasted Summary": "Vérifier un résumé collé",
+  "Auto-Summarize & Audit": "Résumer et vérifier automatiquement",
+  "Summary Text": "Texte du résumé",
+  "Optional": "Facultatif",
+  "Optional — paste an AI summary to verify, or leave blank to auto-summarize and audit the document…":
+    "Facultatif — collez un résumé IA à vérifier, ou laissez vide pour résumer et vérifier automatiquement…",
+  "ClaimAudit will generate a concise summary from your document first, then verify each claim and scan for omitted clauses.":
+    "ClaimAudit générera d'abord un résumé concis de votre document, puis vérifiera chaque affirmation et recherchera les clauses omises.",
+  "Quick pick:": "Sélection rapide :",
+  "Cancel": "Annuler",
+  "Optimizing…": "Optimisation…",
+  "Comparing…": "Comparaison…",
+  "Scoring both…": "Évaluation des deux…",
+  "Start AI Battle": "Lancer le duel IA",
+  "Run Audit": "Lancer l'audit",
+};
+
+export const ES_TRANSLATIONS: Record<string, string> = {
+  // Header & Language Switcher
+  "Switch interface to Chinese": "Cambiar idioma de la interfaz",
+  "Switch interface language": "Cambiar idioma de la interfaz",
+  "Language": "Idioma",
+  "Upload": "Subir",
+
+  // Hero & Landing
+  "PDF · Word · Photo · Web URL · Paste text": "PDF · Word · Foto · URL web · Pegar texto",
+  "Verify AI summaries": "Verifica resúmenes de IA",
+  "against source PDFs.": "frente a los PDF originales.",
+  "Check every claim, spot altered numbers, catch hidden contract penalties, and export an annotated PDF.":
+    "Comprueba cada afirmación, detecta cifras alteradas, descubre penalizaciones ocultas y exporta un PDF anotado.",
+  "Upload Document": "Subir documento",
+  "Or": "O",
+  "paste text": "pegar texto",
+  "Compare v1 vs v2": "Comparar v1 vs v2",
+  "Compare two AI summaries": "Comparar dos resúmenes de IA",
+  "Try a sample document": "Prueba un documento de ejemplo",
+  "Instant · Zero sign-in": "Al instante · Sin registro",
+  "Recent on this device": "Recientes en este dispositivo",
+  "Clear": "Borrar",
+
+  // Audit Workspace & Footer
+  "No matching claims.": "No hay afirmaciones coincidentes.",
+  "Show all": "Mostrar todo",
+  "100% Local Private": "100 % local y privado",
+  "PDFs & camera photos · OCR ready": "PDF y fotos · OCR listo",
+  "PDFs & camera photos · Vision OCR": "PDF y fotos · Vision OCR",
+  "Custom API key": "Clave API propia",
+  "Demo mode": "Modo demo",
+  "Live AI": "IA en vivo",
+  " · Unlimited pass": " · Pase ilimitado",
+  "Install app": "Instalar app",
+  "Privacy": "Privacidad",
+  "Limitations": "Limitaciones",
+  "Close": "Cerrar",
+  "Embedded text and vector tables are parsed natively; scanned PDFs fall back to Tesseract OCR when available (included in Docker).":
+    "El texto incrustado y las tablas vectoriales se analizan de forma nativa; los PDF escaneados usan Tesseract OCR cuando está disponible (incluido en Docker).",
+  "Multi-page cross-table arithmetic should still receive human review.":
+    "Los cálculos entre tablas en varias páginas deben seguir revisándose manualmente.",
+  "Quotes, omissions, and Trust Scores are verified deterministically in Python; semantic nuance depends on the configured LLM.":
+    "Las citas, omisiones y el índice de confianza se verifican de forma determinista en Python; los matices semánticos dependen del LLM configurado.",
+
+  // Ask & Verify
+  "Ask & Verify": "Preguntar y verificar",
+  "Every quote checked in Python": "Cada cita verificada en Python",
+  "Ask a question about this document…": "Haz una pregunta sobre este documento…",
+
+  // Battle View
+  "Winner": "Ganador",
+  "Tie": "Empate",
+  "Supported": "Respaldado",
+  "Contradicted": "Contradicho",
+  "Omitted": "Omitido",
+  "Unsupported": "Sin respaldo",
+  "Opinion": "Opinión",
+  "All verifiable claims grounded with zero omissions.":
+    "Todas las afirmaciones verificables están respaldadas y sin omisiones.",
+  "Partial": "Parcial",
+  "Open full PDF highlight audit": "Abrir auditoría PDF completa con resaltados",
+  "Home": "Inicio",
+  "AI Summary Battle": "Duelo de resúmenes IA",
+  "Run another battle": "Iniciar otro duelo",
+  "Hide doc title": "Ocultar título",
+  "Download Battle Card (.png)": "Descargar tarjeta (.png)",
+
+  // Claim Card
+  "Unverified citation": "Cita no verificada",
+  "Not scored": "Sin puntuación",
+  "No source match": "Sin coincidencia",
+
+  // Compare View
+  "Could not export PDF diff report.": "No se pudo exportar el informe PDF de cambios.",
+  "All": "Todo",
+  "High risk": "Alto riesgo",
+  "Numeric": "Numérico",
+  "Added": "Añadido",
+  "Removed": "Eliminado",
+  "Modified": "Modificado",
+  "Version Diff": "Comparación de versiones",
+  "Compare other files": "Comparar otros archivos",
+  "Download PDF diff report": "Descargar informe PDF de cambios",
+  "Download Markdown diff report": "Descargar informe Markdown",
+  "Download JSON diff data": "Descargar datos JSON",
+  "Draft email": "Redactar correo",
+  "No matching differences found.": "No se encontraron diferencias coincidentes.",
+  "HIGH": "ALTO",
+  "Original (v1)": "Original (v1)",
+  "Revised (v2)": "Revisado (v2)",
+  "v1 Original": "v1 Original",
+  "Not present in original version.": "No aparece en la versión original.",
+  "v2 Revised": "v2 Revisado",
+  "Removed in revised version.": "Eliminado en la versión revisada.",
+
+  // Corrected Summary Modal
+  "Verified Summary": "Resumen verificado",
+  "Clean": "Limpio",
+  "Diff": "Cambios",
+  "Rewriting strictly from verified source evidence…":
+    "Reescribiendo estrictamente a partir de evidencia verificada…",
+  "Re-auditing…": "Reauditando…",
+  "Re-audit again": "Auditar de nuevo",
+  "Re-audit brief": "Reauditar resumen",
+  "Copied": "Copiado",
+  "Copy verified brief": "Copiar resumen verificado",
+  "Changes applied": "Cambios aplicados",
+
+  // Email Draft Modal
+  "Negotiation & Clarification Email": "Correo de negociación y aclaración",
+  "Polite": "Cordial",
+  "Firm / Formal": "Firme / Formal",
+  "Other": "Otro",
+  "High risk only": "Solo alto riesgo",
+  "Source quotes": "Citas originales",
+  "Subject": "Asunto",
+  "Body": "Mensaje",
+  "Review citations and replace [Name] before sending.":
+    "Revisa las citas y reemplaza [Nombre] antes de enviar.",
+  "Open in Mail": "Abrir en Correo",
+  "Copy email": "Copiar correo",
+
+  // Evidence Viewer
+  " · text match": " · coincidencia de texto",
+
+  // Feedback Bar
+  "Session expired": "Sesión caducada",
+  "Couldn't save": "No se pudo guardar",
+  "Label saved · no text stored": "Etiqueta guardada · sin almacenar texto",
+  "Flagged": "Reportado",
+  "Issue": "Error",
+  "Accurate?": "¿Exacto?",
+  "Flag": "Reportar",
+  "What was wrong? (Anonymous label · no text saved)":
+    "¿Qué falló? (Etiqueta anónima · no se guarda texto)",
+  "Should be:": "Debería ser:",
+  "Wrong verdict": "Veredicto erróneo",
+  "Numbers misread": "Cifras mal leídas",
+  "Wrong page": "Página incorrecta",
+  "Already in summary": "Ya está en el resumen",
+  "Not important": "Poco importante",
+
+  // Sample Selector
+  "Auditing…": "Auditando…",
+  "Try demo": "Probar demo",
+  "Q3 report with subtle growth and gross margin swaps.":
+    "Informe del T3 con cambios sutiles en crecimiento y margen bruto.",
+  "Cardiology study with overstated sample size and p-value.":
+    "Estudio de cardiología con tamaño de muestra y valor p exagerados.",
+  "Apartment lease hiding a $2,700 buyout and late-fee trap.":
+    "Contrato de alquiler que oculta una penalización de $2,700 y cargos por mora.",
+
+  // Score Header
+  "Low extractable text detected — try a sharper, well-lit photo or a higher-resolution scan.":
+    "Se detectó poco texto extraíble — prueba una foto más nítida y bien iluminada o un escaneo de mayor resolución.",
+  "Trust Score Formula": "Fórmula del índice de confianza",
+  "Hide summary": "Ocultar resumen",
+  "View summary": "Ver resumen",
+  "Fix summary": "Corregir resumen",
+  "Download 1200×630 shareable verification card PNG (no raw body text)":
+    "Descargar tarjeta PNG 1200×630 para compartir (sin texto original sensible)",
+  "Share card": "Tarjeta PNG",
+  "Back to Audit": "Volver a la auditoría",
+  "Ask PDF": "Preguntar al PDF",
+
+  // Lenses
+  "General": "General",
+  "Legal & Lease": "Legal y alquiler",
+  "Financial": "Financiero",
+  "Research": "Investigación",
+  "Balanced claim & risk verification": "Verificación equilibrada de afirmaciones y riesgos",
+  "Deposits, fee hikes, buyouts, arbitration":
+    "Fianzas, subidas de tarifas, rescisión, arbitraje",
+  "GAAP vs Non-GAAP, debt, margins, FX": "GAAP vs no GAAP, deuda, márgenes, divisas",
+  "Sample size, p-values, PPV, limitations":
+    "Tamaño de muestra, valores p, VPP, limitaciones",
+
+  // Upload Panel
+  "Paste both Summary A and Summary B (at least 10 characters each), or run the 1-click demo battle.":
+    "Pega el Resumen A y el Resumen B (al menos 10 caracteres cada uno) o prueba el duelo demo en un clic.",
+  "Choose a source PDF/DOCX or a sample document.":
+    "Elige un archivo PDF/DOCX original o un documento de ejemplo.",
+  "Please choose a PDF/Word file or take a photo of your document.":
+    "Elige un archivo PDF/Word o toma una foto de tu documento.",
+  "Please paste at least 20 characters of source text.":
+    "Pega al menos 20 caracteres del texto original.",
+  "Enter a valid public webpage or PDF link starting with https://.":
+    "Introduce un enlace público de web o PDF válido que empiece por https://.",
+  "Please choose a sample PDF.": "Elige un PDF de ejemplo.",
+  "Compare Versions": "Comparar versiones",
+  "Audit Web Page": "Auditar página web",
+  "Audit Pasted Text": "Auditar texto pegado",
+  "Audit Document": "Auditar documento",
+  "File": "Archivo",
+  "Text": "Texto",
+  "URL": "URL",
+  "Compare": "Comparar",
+  "Battle": "Duelo",
+  "Sample": "Ejemplo",
+  "Click to change": "Haz clic para cambiar",
+  "Drop PDF, Word, or photos, or ": "Suelta un PDF, Word o fotos, o ",
+  "browse": "explora",
+  "Pages (optional)": "Páginas (opcional)",
+  "Take photo of paper document": "Tomar foto de un documento en papel",
+  "Document title (optional)": "Título del documento (opcional)",
+  "Paste the original email, contract clause, policy, or article text here…":
+    "Pega aquí el texto original del correo, cláusula, política o artículo…",
+  "Rendered into a searchable PDF with highlights & annotations.":
+    "Convertido en un PDF buscable con resaltados y anotaciones.",
+  "Local Privacy / Offline mode is active — outbound URL fetching is disabled so no network requests leave your machine.":
+    "El modo privado local / sin conexión está activo — la descarga de URL externas está desactivada para que ningún dato salga de tu equipo.",
+  "Converts public Terms of Service, Privacy Policies, articles, or direct .pdf links into a highlightable PDF.":
+    "Convierte términos de servicio, políticas de privacidad, artículos públicos o enlaces .pdf directos en un PDF resaltable.",
+  "Original · v1": "Original · v1",
+  "Choose PDF, .docx, or photo…": "Elegir PDF, .docx o foto…",
+  "Revised · v2": "Revisado · v2",
+  "Try Lease 2026 → 2027 Renewal demo":
+    "Probar demo de renovación de alquiler 2026 → 2027",
+  "Spot fee hikes, shortened grace periods, removed protections, and newly added clauses—with verified page highlights on both versions.":
+    "Detecta subidas de tarifas, plazos reducidos, protecciones eliminadas y cláusulas nuevas, con resaltados verificados en ambas versiones.",
+  "Upload source PDF / .docx (or use sample below)":
+    "Subir PDF / .docx original (o usar un ejemplo abajo)",
+  "Sample:": "Ejemplo:",
+  "Paste AI Summary A here…": "Pega aquí el resumen de IA A…",
+  "Paste AI Summary B here…": "Pega aquí el resumen de IA B…",
+  "Try Loose AI (25) vs. Grounded AI (100) demo":
+    "Probar demo IA laxa (25) vs IA rigurosa (100)",
+  "Audit Lens": "Enfoque de auditoría",
+  "Summary Source": "Origen del resumen",
+  "Audit Pasted Summary": "Auditar resumen pegado",
+  "Auto-Summarize & Audit": "Resumir y auditar automáticamente",
+  "Summary Text": "Texto del resumen",
+  "Optional": "Opcional",
+  "Optional — paste an AI summary to verify, or leave blank to auto-summarize and audit the document…":
+    "Opcional — pega un resumen de IA para verificar, o déjalo vacío para resumir y auditar automáticamente…",
+  "ClaimAudit will generate a concise summary from your document first, then verify each claim and scan for omitted clauses.":
+    "ClaimAudit generará primero un resumen conciso de tu documento, luego verificará cada afirmación y buscará cláusulas omitidas.",
+  "Quick pick:": "Selección rápida:",
+  "Cancel": "Cancelar",
+  "Optimizing…": "Optimizando…",
+  "Comparing…": "Comparando…",
+  "Scoring both…": "Evaluando ambos…",
+  "Start AI Battle": "Iniciar duelo IA",
+  "Run Audit": "Ejecutar auditoría",
+};
+
+interface DynamicRule {
+  pattern: RegExp;
+  fr: (...groups: string[]) => string;
+  es: (...groups: string[]) => string;
+}
+
+const DYNAMIC_RULES: DynamicRule[] = [
+  {
+    pattern: /^Omitted from summary \((\d+)\)$/,
+    fr: (n) => `Omis du résumé (${n})`,
+    es: (n) => `Omitido del resumen (${n})`,
+  },
+  {
+    pattern: /^ · (\d+)\/(\d+) free left today$/,
+    fr: (rem, lim) => ` · ${rem}/${lim} gratuits restants aujourd'hui`,
+    es: (rem, lim) => ` · ${rem}/${lim} gratis restantes hoy`,
+  },
+  {
+    pattern:
+      /^All-time anonymous visits · Today: ([\d,.\s]+) visitors, ([\d,.\s]+) views \(no ads or third-party trackers\)$/,
+    fr: (tv, tp) =>
+      `Visites anonymes cumulées · Aujourd'hui : ${tv} visiteurs, ${tp} vues (sans pub ni traceurs tiers)`,
+    es: (tv, tp) =>
+      `Visitas anónimas acumuladas · Hoy: ${tv} visitantes, ${tp} vistas (sin anuncios ni rastreadores)`,
+  },
+  {
+    pattern:
+      /^Anonymous visits since last server restart · Today: ([\d,.\s]+) visitors, ([\d,.\s]+) views$/,
+    fr: (tv, tp) =>
+      `Visites anonymes depuis le dernier redémarrage · Aujourd'hui : ${tv} visiteurs, ${tp} vues`,
+    es: (tv, tp) =>
+      `Visitas anónimas desde el último reinicio · Hoy: ${tv} visitantes, ${tp} vistas`,
+  },
+  {
+    pattern: /^(\d+) unique visitors, (\d+) total views$/,
+    fr: (u, v) =>
+      `${u} ${u === "1" ? "visiteur unique" : "visiteurs uniques"}, ${v} ${v === "1" ? "vue" : "vues"} au total`,
+    es: (u, v) =>
+      `${u} ${u === "1" ? "visitante único" : "visitantes únicos"}, ${v} ${v === "1" ? "vista" : "vistas"} en total`,
+  },
+  {
+    pattern: /^([\d,.\s]+) visitors?$/,
+    fr: (u) => `${u} ${u === "1" ? "visiteur" : "visiteurs"}`,
+    es: (u) => `${u} ${u === "1" ? "visitante" : "visitantes"}`,
+  },
+  {
+    pattern: /^([\d,.\s]+) views?$/,
+    fr: (v) => `${v} ${v === "1" ? "vue" : "vues"}`,
+    es: (v) => `${v} ${v === "1" ? "vista" : "vistas"}`,
+  },
+  {
+    pattern:
+      /^Stateless limits: (\d+) MB, (\d+) pages per run \(page ranges supported\), (\d+) claims, 60-minute in-memory cache; BYOK keys are sent via header only and never stored\.$/,
+    fr: (mb, pg, cl) =>
+      `Limites sans état : ${mb} Mo, ${pg} pages par analyse (plages de pages prises en charge), ${cl} affirmations, cache mémoire de 60 minutes ; les clés BYOK transitent uniquement par en-tête et ne sont jamais stockées.`,
+    es: (mb, pg, cl) =>
+      `Límites sin estado: ${mb} MB, ${pg} páginas por análisis (admite rangos de páginas), ${cl} afirmaciones, caché en memoria de 60 minutos; las claves BYOK se envían solo por cabecera y nunca se guardan.`,
+  },
+  {
+    pattern: /^(\d+) claims · (\d+) omitted risks?$/,
+    fr: (c, o) =>
+      `${c} ${c === "1" ? "affirmation" : "affirmations"} · ${o} ${o === "1" ? "risque omis" : "risques omis"}`,
+    es: (c, o) =>
+      `${c} ${c === "1" ? "afirmación" : "afirmaciones"} · ${o} ${o === "1" ? "riesgo omitido" : "riesgos omitidos"}`,
+  },
+  {
+    pattern: /^Quote verified on Page (\d+) \(re-anchored from Page (\d+)\)$/,
+    fr: (p, oldP) => `Citation vérifiée à la page ${p} (réancrée depuis la page ${oldP})`,
+    es: (p, oldP) => `Cita verificada en la página ${p} (reanclada desde la página ${oldP})`,
+  },
+  {
+    pattern: /^Quote verified on Page (\d+)$/,
+    fr: (p) => `Citation vérifiée à la page ${p}`,
+    es: (p) => `Cita verificada en la página ${p}`,
+  },
+  {
+    pattern: /^Verified on Page (\d+) \(re-anchored from Page (\d+)\)$/,
+    fr: (p, oldP) => `Vérifié à la page ${p} (réancré depuis la page ${oldP})`,
+    es: (p, oldP) => `Verificado en la página ${p} (reanclado desde la página ${oldP})`,
+  },
+  {
+    pattern: /^Verified on Page (\d+)$/,
+    fr: (p) => `Vérifié à la page ${p}`,
+    es: (p) => `Verificado en la página ${p}`,
+  },
+  {
+    pattern: /^Page (\d+)$/,
+    fr: (p) => `Page ${p}`,
+    es: (p) => `Página ${p}`,
+  },
+  {
+    pattern: /^Pages (.+)$/,
+    fr: (preset) => `Pages ${preset}`,
+    es: (preset) => `Páginas ${preset}`,
+  },
+  {
+    pattern: /^Grounded in (\d+) verified items? · Editable · Uses zero extra AI quota$/,
+    fr: (n) =>
+      `Basé sur ${n} ${n === "1" ? "élément vérifié" : "éléments vérifiés"} · Modifiable · Aucun quota IA supplémentaire`,
+    es: (n) =>
+      `Basado en ${n} ${n === "1" ? "punto verificado" : "puntos verificados"} · Editable · Sin gastar cuota de IA`,
+  },
+  {
+    pattern: /^Source text \(Page (\d+)\)$/,
+    fr: (p) => `Texte source (Page ${p})`,
+    es: (p) => `Texto original (Página ${p})`,
+  },
+  {
+    pattern: /^(\d+) pages?$/,
+    fr: (p) => `${p} ${p === "1" ? "page" : "pages"}`,
+    es: (p) => `${p} ${p === "1" ? "página" : "páginas"}`,
+  },
+  {
+    pattern: /^Opinions \((\d+)\) are excluded\. Omitted risks \((\d+)\) are listed separately\.$/,
+    fr: (op, om) =>
+      `Les opinions (${op}) sont exclues. Les risques omis (${om}) sont listés séparément.`,
+    es: (op, om) =>
+      `Las opiniones (${op}) se excluyen. Los riesgos omitidos (${om}) se muestran por separado.`,
+  },
+  {
+    pattern: /^Trust Score (\d+)\/100$/,
+    fr: (s) => `Score de confiance ${s}/100`,
+    es: (s) => `Índice de confianza ${s}/100`,
+  },
+  {
+    pattern: /^(\d+)p \(selected (.+) of (\d+)\)$/,
+    fr: (p, rng, tot) => `${p} p. (sélection ${rng} sur ${tot})`,
+    es: (p, rng, tot) => `${p} p. (selección ${rng} de ${tot})`,
+  },
+  {
+    pattern:
+      /^\.pdf, \.docx, \.jpg, \.png, \.webp · Max (\d+) MB · Up to (\d+) pages \(range supported\)$/,
+    fr: (mb, pg) =>
+      `.pdf, .docx, .jpg, .png, .webp · Max ${mb} Mo · Jusqu'à ${pg} pages (plages prises en charge)`,
+    es: (mb, pg) =>
+      `.pdf, .docx, .jpg, .png, .webp · Máx. ${mb} MB · Hasta ${pg} páginas (admite rangos)`,
+  },
+  {
+    pattern: /^e\.g\. 1-(\d+) or 5-12, 18$/,
+    fr: (pg) => `ex. 1-${pg} ou 5-12, 18`,
+    es: (pg) => `p. ej., 1-${pg} o 5-12, 18`,
+  },
+  {
+    pattern: /^e\.g\. 1-(\d+)$/,
+    fr: (pg) => `ex. 1-${pg}`,
+    es: (pg) => `p. ej., 1-${pg}`,
+  },
+  {
+    pattern: /^v1 pages \(optional, e\.g\. 1-(\d+)\)$/,
+    fr: (pg) => `pages v1 (facultatif, ex. 1-${pg})`,
+    es: (pg) => `páginas v1 (opcional, p. ej., 1-${pg})`,
+  },
+  {
+    pattern: /^v2 pages \(optional, e\.g\. 1-(\d+)\)$/,
+    fr: (pg) => `pages v2 (facultatif, ex. 1-${pg})`,
+    es: (pg) => `páginas v2 (opcional, p. ej., 1-${pg})`,
+  },
+];
+
+export function translateExtraLocale(en: string, locale: ExtraLocale): string {
+  const dict = locale === "fr" ? FR_TRANSLATIONS : ES_TRANSLATIONS;
+  const exact = dict[en];
+  if (exact !== undefined) return exact;
+
+  for (const rule of DYNAMIC_RULES) {
+    const m = rule.pattern.exec(en);
+    if (m) {
+      return rule[locale](...m.slice(1));
+    }
+  }
+  return en;
+}

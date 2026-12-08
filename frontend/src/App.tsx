@@ -38,6 +38,7 @@ import { CompareView } from "./components/CompareView";
 import { CorrectedSummaryModal } from "./components/CorrectedSummaryModal";
 import { EmailDraftModal } from "./components/EmailDraftModal";
 import { EvidenceViewer } from "./components/EvidenceViewer";
+import { LanguageSwitcher } from "./components/LanguageSwitcher";
 import { OmissionCard } from "./components/OmissionCard";
 import { SampleSelector } from "./components/SampleSelector";
 import { ScoreHeader } from "./components/ScoreHeader";
@@ -128,7 +129,7 @@ export default function App() {
   const [streamedClaims, setStreamedClaims] = useState<AuditedClaim[]>([]);
   const [auditError, setAuditError] = useState<string | null>(null);
 
-  const { locale, toggleLocale, t } = useI18n();
+  const { t } = useI18n();
   const [byok, setByok] = useState<ByokConfig | null>(() => loadSavedByok());
   const [byokPromptExpand, setByokPromptExpand] = useState<boolean>(false);
   const [rewriteOpen, setRewriteOpen] = useState<boolean>(false);
@@ -764,15 +765,7 @@ export default function App() {
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={toggleLocale}
-              title={t("Switch interface to Chinese", "切换界面为英文")}
-              aria-label={t("Switch interface language", "切换界面语言")}
-              className="inline-flex items-center rounded-full border border-black/[0.08] bg-white/80 px-2.5 py-1.5 text-[11.5px] font-medium text-[#424245] hover:bg-white hover:text-[#1d1d1f] active:scale-[0.97] transition-all cursor-pointer"
-            >
-              {locale === "en" ? "中文" : "EN"}
-            </button>
+            <LanguageSwitcher />
 
             <button
               type="button"

@@ -1,6 +1,6 @@
 import type { AuditResponse, DocumentCompareResponse } from "../types";
 
-export type EmailLang = "en" | "zh";
+export type EmailLang = "en" | "zh" | "fr" | "es";
 export type EmailTone = "polite" | "firm";
 
 export interface AuditEmailOptions {
@@ -40,11 +40,18 @@ export function buildAuditEmailDraft(
   const omissions = includeOmissions ? audit.omissions ?? [] : [];
 
   const title = audit.document_title;
+  const totalPages = audit.original_page_count ?? audit.page_count;
   const rangeNoteEn = audit.source_page_range
-    ? ` (pages ${audit.source_page_range} of ${audit.original_page_count ?? audit.page_count})`
+    ? ` (pages ${audit.source_page_range} of ${totalPages})`
     : "";
   const rangeNoteZh = audit.source_page_range
-    ? `（第 ${audit.source_page_range} 页，共 ${audit.original_page_count ?? audit.page_count} 页）`
+    ? `（第 ${audit.source_page_range} 页，共 ${totalPages} 页）`
+    : "";
+  const rangeNoteFr = audit.source_page_range
+    ? ` (pages ${audit.source_page_range} sur ${totalPages})`
+    : "";
+  const rangeNoteEs = audit.source_page_range
+    ? ` (páginas ${audit.source_page_range} de ${totalPages})`
     : "";
 
   const totalItems = contradictions.length + otherIssues.length + omissions.length;
@@ -125,7 +132,165 @@ export function buildAuditEmailDraft(
     return { subject, body: lines.join("\n"), itemCount: totalItems };
   }
 
-  // English
+  if (lang === "fr") {
+    const subject =
+      tone === "firm"
+        ? `Écarts et clauses clés à clarifier : ${title}`
+        : `Petite demande de clarification concernant ${title}`;
+
+    const lines: string[] = [
+      tone === "firm" ? "Madame, Monsieur," : "Bonjour [Nom],",
+      "",
+      tone === "firm"
+        ? `J'ai attentivement comparé le résumé avec le document source « ${title} »${rangeNoteFr}. Avant de poursuivre ou de signer, j'ai besoin d'une clarification écrite ou d'une révision sur ${totalItems} ${totalItems === 1 ? "point" : "points"} :`
+        : `Merci d'avoir partagé « ${title} »${rangeNoteFr}. En relisant le résumé face au document original, j'ai remarqué ${totalItems} ${totalItems === 1 ? "détail que j'aimerais" : "détails que j'aimerais"} clarifier avec vous :`,
+      "",
+    ];
+
+    let idx = 1;
+    if (contradictions.length > 0) {
+      lines.push("1. Écarts par rapport au document source");
+      for (const c of contradictions) {
+        const pageTag = c.page_number ? ` (Page ${c.page_number})` : "";
+        const diff =
+          c.claimed_value && c.source_value
+            ? ` — Résumé : « ${c.claimed_value} » vs Source : « ${c.source_value} »`
+            : "";
+        lines.push(`   • ${idx}. ${c.claim_text}${pageTag}${diff}`);
+        if (c.explanation) lines.push(`     Note : ${c.explanation}`);
+        if (includeQuotes && c.citation_verified && c.evidence_quote) {
+          lines.push(`     Extrait source : « ${c.evidence_quote} »`);
+        }
+        idx += 1;
+      }
+      lines.push("");
+    }
+
+    if (omissions.length > 0) {
+      const sec = contradictions.length > 0 ? "2." : "1.";
+      lines.push(`${sec} Clauses importantes non mentionnées dans le résumé`);
+      for (const o of omissions) {
+        const kv = o.key_value ? ` (${o.key_value})` : "";
+        lines.push(`   • ${idx}. ${o.title}${kv} — Page ${o.page_number}`);
+        lines.push(`     Impact : ${o.why_it_matters || o.omitted_detail}`);
+        if (includeQuotes && o.evidence_quote) {
+          lines.push(`     Extrait source : « ${o.evidence_quote} »`);
+        }
+        idx += 1;
+      }
+      lines.push("");
+    }
+
+    if (otherIssues.length > 0) {
+      const secNum =
+        1 + (contradictions.length > 0 ? 1 : 0) + (omissions.length > 0 ? 1 : 0);
+      lines.push(`${secNum}. Points nécessitant un justificatif ou une précision`);
+      for (const c of otherIssues) {
+        const pageTag = c.page_number ? ` (Page ${c.page_number})` : "";
+        const tag = c.verdict === "PARTIAL" ? "Partiel" : "Non étayé";
+        lines.push(`   • ${idx}. [${tag}] ${c.claim_text}${pageTag}`);
+        if (c.explanation) lines.push(`     Note : ${c.explanation}`);
+        idx += 1;
+      }
+      lines.push("");
+    }
+
+    if (totalItems === 0) {
+      lines.push("(Sélectionnez au moins une catégorie ci-dessus pour remplir la liste.)", "");
+    }
+
+    lines.push(
+      tone === "firm"
+        ? "Merci de confirmer quelles conditions font foi et de transmettre une version mise à jour avant la finalisation."
+        : "Pourriez-vous m'indiquer comment interpréter ces points et s'il est possible d'ajuster certaines clauses ? Merci beaucoup pour votre temps !",
+      "",
+      tone === "firm" ? "Cordialement," : "Bien cordialement,",
+      "[Votre nom]"
+    );
+
+    return { subject, body: lines.join("\n"), itemCount: totalItems };
+  }
+
+  if (lang === "es") {
+    const subject =
+      tone === "firm"
+        ? `Discrepancias y aclaración de cláusulas clave: ${title}`
+        : `Consulta rápida sobre algunos puntos de ${title}`;
+
+    const lines: string[] = [
+      tone === "firm" ? "Estimado/a [Nombre]:" : "Hola [Nombre]:",
+      "",
+      tone === "firm"
+        ? `He revisado cuidadosamente el resumen frente al documento original «${title}»${rangeNoteEs}. Antes de continuar o firmar, necesito aclaración por escrito o revisión sobre ${totalItems === 1 ? "el siguiente punto" : `los siguientes ${totalItems} puntos`}:`
+        : `Gracias por compartir «${title}»${rangeNoteEs}. Al revisar el resumen junto con el documento original, noté ${totalItems} ${totalItems === 1 ? "detalle que me gustaría" : "detalles que me gustaría"} confirmar contigo:`,
+      "",
+    ];
+
+    let idx = 1;
+    if (contradictions.length > 0) {
+      lines.push("1. Discrepancias frente al documento original");
+      for (const c of contradictions) {
+        const pageTag = c.page_number ? ` (Página ${c.page_number})` : "";
+        const diff =
+          c.claimed_value && c.source_value
+            ? ` — Resumen: «${c.claimed_value}» vs. Original: «${c.source_value}»`
+            : "";
+        lines.push(`   • ${idx}. ${c.claim_text}${pageTag}${diff}`);
+        if (c.explanation) lines.push(`     Nota: ${c.explanation}`);
+        if (includeQuotes && c.citation_verified && c.evidence_quote) {
+          lines.push(`     Cita original: «${c.evidence_quote}»`);
+        }
+        idx += 1;
+      }
+      lines.push("");
+    }
+
+    if (omissions.length > 0) {
+      const sec = contradictions.length > 0 ? "2." : "1.";
+      lines.push(`${sec} Cláusulas relevantes omitidas en el resumen`);
+      for (const o of omissions) {
+        const kv = o.key_value ? ` (${o.key_value})` : "";
+        lines.push(`   • ${idx}. ${o.title}${kv} — Página ${o.page_number}`);
+        lines.push(`     Por qué importa: ${o.why_it_matters || o.omitted_detail}`);
+        if (includeQuotes && o.evidence_quote) {
+          lines.push(`     Cita original: «${o.evidence_quote}»`);
+        }
+        idx += 1;
+      }
+      lines.push("");
+    }
+
+    if (otherIssues.length > 0) {
+      const secNum =
+        1 + (contradictions.length > 0 ? 1 : 0) + (omissions.length > 0 ? 1 : 0);
+      lines.push(`${secNum}. Puntos que requieren respaldo o aclaración`);
+      for (const c of otherIssues) {
+        const pageTag = c.page_number ? ` (Página ${c.page_number})` : "";
+        const tag = c.verdict === "PARTIAL" ? "Parcial" : "Sin respaldo";
+        lines.push(`   • ${idx}. [${tag}] ${c.claim_text}${pageTag}`);
+        if (c.explanation) lines.push(`     Nota: ${c.explanation}`);
+        idx += 1;
+      }
+      lines.push("");
+    }
+
+    if (totalItems === 0) {
+      lines.push("(Selecciona al menos una categoría arriba para incluir elementos concretos.)", "");
+    }
+
+    lines.push(
+      tone === "firm"
+        ? "Por favor, confirma qué condiciones prevalecen y comparte una versión actualizada con las correcciones acordadas antes de formalizar."
+        : "¿Podrías indicarme cómo deben interpretarse estos puntos y si hay margen para ajustar las cláusulas señaladas? ¡Muchas gracias por tu tiempo!",
+      "",
+      tone === "firm" ? "Atentamente," : "Un saludo,",
+      "[Tu nombre]"
+    );
+
+    return { subject, body: lines.join("\n"), itemCount: totalItems };
+  }
+
+  // English (default)
   const subject =
     tone === "firm"
       ? `Discrepancies & Key Clause Clarification Required: ${title}`
@@ -257,6 +422,95 @@ export function buildCompareEmailDraft(
     return { subject, body: lines.join("\n"), itemCount: items.length };
   }
 
+  if (lang === "fr") {
+    const subject =
+      tone === "firm"
+        ? `Examen des modifications majeures : ${data.v1_title} → ${data.v2_title}`
+        : `Questions sur les modifications dans ${data.v2_title}`;
+
+    const lines: string[] = [
+      "Bonjour [Nom],",
+      "",
+      tone === "firm"
+        ? `J'ai comparé « ${data.v2_title} » avec la version précédente (« ${data.v1_title} »). Avant de signer la version mise à jour, je souhaite obtenir une clarification écrite ou réexaminer ${items.length === 1 ? "la modification suivante" : `les ${items.length} modifications suivantes`} :`
+        : `Merci d'avoir envoyé « ${data.v2_title} ». Je l'ai comparé à « ${data.v1_title} » et j'aimerais échanger sur ${items.length} ${items.length === 1 ? "modification notable" : "modifications notables"} :`,
+      "",
+    ];
+
+    items.forEach((ch, idx) => {
+      const val =
+        ch.v1_value || ch.v2_value
+          ? ` — ${ch.v1_value ?? "Aucun"} → ${ch.v2_value ?? "Supprimé"}`
+          : "";
+      const pages = [
+        ch.v1_page ? `v1 p.${ch.v1_page}` : null,
+        ch.v2_page ? `v2 p.${ch.v2_page}` : null,
+      ]
+        .filter(Boolean)
+        .join(" / ");
+      lines.push(`${idx + 1}. ${ch.title}${pages ? ` (${pages})` : ""}${val}`);
+      if (ch.impact) lines.push(`   Impact : ${ch.impact}`);
+      if (includeQuotes && ch.v1_quote) lines.push(`   Extrait v1 : « ${ch.v1_quote} »`);
+      if (includeQuotes && ch.v2_quote) lines.push(`   Extrait v2 : « ${ch.v2_quote} »`);
+    });
+
+    lines.push(
+      "",
+      tone === "firm"
+        ? "Merci d'indiquer si nous pouvons conserver les conditions initiales sur ces points ou de partager une version révisée avant finalisation."
+        : "Serait-il possible de conserver les conditions précédentes sur certains de ces points ? Merci beaucoup d'avance !",
+      "",
+      tone === "firm" ? "Cordialement," : "Bien cordialement,",
+      "[Votre nom]"
+    );
+    return { subject, body: lines.join("\n"), itemCount: items.length };
+  }
+
+  if (lang === "es") {
+    const subject =
+      tone === "firm"
+        ? `Revisión de cambios relevantes: ${data.v1_title} → ${data.v2_title}`
+        : `Consultas sobre las actualizaciones en ${data.v2_title}`;
+
+    const lines: string[] = [
+      tone === "firm" ? "Estimado/a [Nombre]:" : "Hola [Nombre]:",
+      "",
+      tone === "firm"
+        ? `He comparado «${data.v2_title}» con la versión anterior («${data.v1_title}»). Antes de firmar la versión actualizada, agradecería una aclaración por escrito o reconsideración sobre ${items.length === 1 ? "el siguiente cambio" : `los siguientes ${items.length} cambios`}:`
+        : `Gracias por enviar «${data.v2_title}». Lo comparé con «${data.v1_title}» y quería comentar ${items.length} ${items.length === 1 ? "cambio importante" : "cambios importantes"}:`,
+      "",
+    ];
+
+    items.forEach((ch, idx) => {
+      const val =
+        ch.v1_value || ch.v2_value
+          ? ` — ${ch.v1_value ?? "Ninguno"} → ${ch.v2_value ?? "Eliminado"}`
+          : "";
+      const pages = [
+        ch.v1_page ? `v1 p.${ch.v1_page}` : null,
+        ch.v2_page ? `v2 p.${ch.v2_page}` : null,
+      ]
+        .filter(Boolean)
+        .join(" / ");
+      lines.push(`${idx + 1}. ${ch.title}${pages ? ` (${pages})` : ""}${val}`);
+      if (ch.impact) lines.push(`   Impacto: ${ch.impact}`);
+      if (includeQuotes && ch.v1_quote) lines.push(`   Cita v1: «${ch.v1_quote}»`);
+      if (includeQuotes && ch.v2_quote) lines.push(`   Cita v2: «${ch.v2_quote}»`);
+    });
+
+    lines.push(
+      "",
+      tone === "firm"
+        ? "Por favor, indícame si podemos mantener los términos originales en estos puntos o comparte un borrador revisado antes de cerrar el acuerdo."
+        : "¿Habría margen para mantener las condiciones anteriores en algunos de estos puntos? ¡Muchas gracias por revisarlo!",
+      "",
+      tone === "firm" ? "Atentamente," : "Un saludo,",
+      "[Tu nombre]"
+    );
+    return { subject, body: lines.join("\n"), itemCount: items.length };
+  }
+
+  // English (default)
   const subject =
     tone === "firm"
       ? `Review of Material Changes: ${data.v1_title} → ${data.v2_title}`
