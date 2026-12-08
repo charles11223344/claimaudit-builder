@@ -179,8 +179,18 @@ export async function trackVisitOnce(): Promise<VisitorStatsResponse> {
       method: alreadyCounted ? "GET" : "POST",
     });
     if (!res.ok) throw await parseErrorResponse(res);
-    const data = (await res.json()) as VisitorStatsResponse;
-    if (!alreadyCounted && data.enabled) {
+    let data = (await res.json()) as VisitorStatsResponse;
+
+    // If the server restarted (ephemeral memory counter reset to 0) while this tab stayed open,
+    // re-record the active tab once instead of showing an impossible "0 visitors · 0 views".
+    if (alreadyCounted && data.enabled && data.total_views === 0) {
+      const postRes = await fetch(`${API_BASE}/api/visits`, { method: "POST" });
+      if (postRes.ok) {
+        data = (await postRes.json()) as VisitorStatsResponse;
+      }
+    }
+
+    if (data.enabled) {
       try {
         window.sessionStorage.setItem(VISIT_SESSION_STORAGE_KEY, "1");
       } catch {
