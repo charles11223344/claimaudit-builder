@@ -6,13 +6,11 @@ import {
   FileJson,
   FileText,
   FileUp,
-  GitCompareArrows,
   Loader2,
   RefreshCw,
   Share,
   ShieldCheck,
   Smartphone,
-  Swords,
   Trash2,
   Users,
   X,
@@ -971,7 +969,7 @@ export default function App() {
                 )}
               </p>
 
-              <div className="pt-3 flex flex-wrap items-center justify-center gap-2.5">
+              <div className="pt-3 flex flex-col items-center gap-3.5">
                 <button
                   type="button"
                   disabled={isAuditing}
@@ -980,50 +978,59 @@ export default function App() {
                     setUploadInitialTab("upload");
                     setUploadOpen(true);
                   }}
-                  className="inline-flex items-center gap-2 rounded-full bg-[#1d1d1f] px-7 py-3.5 text-[14.5px] font-medium tracking-[-0.01em] text-white shadow-[0_2px_6px_rgba(0,0,0,0.14),0_10px_24px_-10px_rgba(0,0,0,0.3)] hover:bg-[#2c2c2e] hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-45"
+                  className="inline-flex items-center gap-2 rounded-full bg-[#1d1d1f] px-8 py-3.5 text-[14.5px] font-medium tracking-[-0.01em] text-white shadow-[0_2px_6px_rgba(0,0,0,0.14),0_10px_24px_-10px_rgba(0,0,0,0.3)] hover:bg-[#2c2c2e] hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-45"
                 >
                   <FileUp className="h-4 w-4" />
                   <span>{t("Upload Document", "上传文档")}</span>
                 </button>
-                <button
-                  type="button"
-                  disabled={isAuditing}
-                  onClick={() => {
-                    setAuditError(null);
-                    setUploadInitialTab("text");
-                    setUploadOpen(true);
-                  }}
-                  className="inline-flex items-center gap-2 rounded-full border border-black/[0.08] bg-white/90 px-5 py-3.5 text-[14px] font-medium tracking-[-0.01em] text-[#1d1d1f] shadow-[0_1px_3px_rgba(0,0,0,0.04)] hover:bg-white hover:-translate-y-[1px] active:scale-[0.98] transition-all cursor-pointer disabled:opacity-45"
-                >
-                  <FileText className="h-4 w-4 text-[#6e6e73]" />
-                  <span>{t("Paste Text", "粘贴原文")}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isAuditing}
-                  onClick={() => {
-                    setAuditError(null);
-                    setUploadInitialTab("compare");
-                    setUploadOpen(true);
-                  }}
-                  className="inline-flex items-center gap-2 rounded-full border border-black/[0.08] bg-white/90 px-5 py-3.5 text-[14px] font-medium tracking-[-0.01em] text-[#1d1d1f] shadow-[0_1px_3px_rgba(0,0,0,0.04)] hover:bg-white hover:-translate-y-[1px] active:scale-[0.98] transition-all cursor-pointer disabled:opacity-45"
-                >
-                  <GitCompareArrows className="h-4 w-4 text-[#0071e3]" />
-                  <span>{t("Compare v1 vs v2", "对比两版合同")}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isAuditing}
-                  onClick={() => {
-                    setAuditError(null);
-                    setUploadInitialTab("battle");
-                    setUploadOpen(true);
-                  }}
-                  className="inline-flex items-center gap-2 rounded-full border border-black/[0.08] bg-white/90 px-5 py-3.5 text-[14px] font-medium tracking-[-0.01em] text-[#1d1d1f] shadow-[0_1px_3px_rgba(0,0,0,0.04)] hover:bg-white hover:-translate-y-[1px] active:scale-[0.98] transition-all cursor-pointer disabled:opacity-45"
-                >
-                  <Swords className="h-4 w-4 text-[#af52de]" />
-                  <span>{t("AI Battle", "AI 擂台")}</span>
-                </button>
+
+                <p className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[13px] tracking-[-0.006em] text-[#86868b]">
+                  <span className="inline-flex items-center gap-1">
+                    <span>{t("Or", "或")}</span>
+                    <button
+                      type="button"
+                      disabled={isAuditing}
+                      onClick={() => {
+                        setAuditError(null);
+                        setUploadInitialTab("text");
+                        setUploadOpen(true);
+                      }}
+                      className="text-[#6e6e73] hover:text-[#1d1d1f] focus-visible:text-[#1d1d1f] underline-offset-4 hover:underline focus-visible:underline focus-visible:outline-none transition-colors cursor-pointer disabled:opacity-45"
+                    >
+                      {t("paste text", "粘贴原文")}
+                    </button>
+                  </span>
+                  <span className="text-[#aeaeb2]" aria-hidden="true">
+                    ·
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isAuditing}
+                    onClick={() => {
+                      setAuditError(null);
+                      setUploadInitialTab("compare");
+                      setUploadOpen(true);
+                    }}
+                    className="text-[#6e6e73] hover:text-[#1d1d1f] focus-visible:text-[#1d1d1f] underline-offset-4 hover:underline focus-visible:underline focus-visible:outline-none transition-colors cursor-pointer disabled:opacity-45"
+                  >
+                    {t("Compare v1 vs v2", "对比两版合同")}
+                  </button>
+                  <span className="text-[#aeaeb2]" aria-hidden="true">
+                    ·
+                  </span>
+                  <button
+                    type="button"
+                    disabled={isAuditing}
+                    onClick={() => {
+                      setAuditError(null);
+                      setUploadInitialTab("battle");
+                      setUploadOpen(true);
+                    }}
+                    className="text-[#6e6e73] hover:text-[#1d1d1f] focus-visible:text-[#1d1d1f] underline-offset-4 hover:underline focus-visible:underline focus-visible:outline-none transition-colors cursor-pointer disabled:opacity-45"
+                  >
+                    {t("Compare two AI summaries", "对比两个 AI 总结")}
+                  </button>
+                </p>
               </div>
             </section>
 
