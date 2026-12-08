@@ -1,5 +1,5 @@
 import { Activity, ChevronRight, FileText, Loader2, TrendingUp } from "lucide-react";
-import { useI18n } from "../i18n";
+import { useI18n, type Locale } from "../i18n";
 import type { SamplePackMetadata } from "../types";
 
 interface SampleSelectorProps {
@@ -26,10 +26,25 @@ const SHORT_SUBTITLES: Record<string, [string, string]> = {
   ],
 };
 
-const SAMPLE_ZH_META: Record<string, { title: string; category: string }> = {
-  earnings_q3: { title: "科技公司 Q3 财报", category: "财报 / 金融" },
-  clinical_ml: { title: "临床 / AI 论文", category: "学术研究" },
-  student_lease: { title: "学生公寓租房合同", category: "日常 / 法律" },
+const SAMPLE_LOCALIZED_META: Record<
+  Exclude<Locale, "en">,
+  Record<string, { title: string; category: string }>
+> = {
+  zh: {
+    earnings_q3: { title: "科技公司 Q3 财报", category: "财报 / 金融" },
+    clinical_ml: { title: "临床 / AI 论文", category: "学术研究" },
+    student_lease: { title: "学生公寓租房合同", category: "日常 / 法律" },
+  },
+  fr: {
+    earnings_q3: { title: "Résultats tech T3", category: "Finance" },
+    clinical_ml: { title: "Étude clinique / IA", category: "Académique" },
+    student_lease: { title: "Bail étudiant", category: "Vie courante / Droit" },
+  },
+  es: {
+    earnings_q3: { title: "Resultados tech T3", category: "Finanzas" },
+    clinical_ml: { title: "Estudio clínico / IA", category: "Académico" },
+    student_lease: { title: "Alquiler estudiantil", category: "Cotidiano / Legal" },
+  },
 };
 
 const SAMPLE_ICON_STYLES: Record<
@@ -83,7 +98,8 @@ export function SampleSelector({
   variant,
   onSelectSample,
 }: SampleSelectorProps) {
-  const { isZh, t } = useI18n();
+  const { locale, t } = useI18n();
+  const localizedMap = locale === "en" ? null : SAMPLE_LOCALIZED_META[locale];
   if (variant === "bar") {
     return (
       <div
@@ -107,7 +123,7 @@ export function SampleSelector({
               }`}
             >
               {isLoading && <Loader2 className="h-3 w-3 animate-spin" />}
-              <span>{isZh ? SAMPLE_ZH_META[sample.sample_id]?.title ?? sample.title : sample.title}</span>
+              <span>{localizedMap?.[sample.sample_id]?.title ?? sample.title}</span>
             </button>
           );
         })}
@@ -121,7 +137,7 @@ export function SampleSelector({
         const isLoading = loadingSampleId === sample.sample_id;
         const subPair = SHORT_SUBTITLES[sample.sample_id];
         const subtitle = subPair ? t(subPair[0], subPair[1]) : sample.description;
-        const zhMeta = SAMPLE_ZH_META[sample.sample_id];
+        const localizedMeta = localizedMap?.[sample.sample_id];
 
         return (
           <button
@@ -140,10 +156,10 @@ export function SampleSelector({
               </div>
 
               <div className="text-[11px] font-medium tracking-[0.01em] text-[#86868b]">
-                {isZh ? zhMeta?.category ?? sample.category : sample.category}
+                {localizedMeta?.category ?? sample.category}
               </div>
               <h3 className="mt-1 text-[17px] font-semibold tracking-[-0.022em] text-[#1d1d1f]">
-                {isZh ? zhMeta?.title ?? sample.title : sample.title}
+                {localizedMeta?.title ?? sample.title}
               </h3>
               <p className="mt-1.5 text-[13.5px] leading-[1.48] text-[#6e6e73]">
                 {subtitle}

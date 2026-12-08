@@ -59,27 +59,80 @@ export function AskDocumentPanel({
   history,
   onAddAnswer,
 }: AskDocumentPanelProps) {
-  const { isZh, t } = useI18n();
+  const { locale, t } = useI18n();
   const [question, setQuestion] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const suggestions = useMemo(() => {
     const base = getSuggestedQuestions(audit);
-    if (!isZh) return base;
+    if (locale === "en") return base;
     const titleL = audit.document_title.toLowerCase();
     const lens = (audit.lens || "general").toLowerCase();
-    if (titleL.includes("lease") || titleL.includes("cedar grove") || lens === "legal") {
-      return ["养宠物要交多少钱？", "提前退租违约金怎么算？", "滞纳金从第几天开始收？"];
-    }
-    if (titleL.includes("earnings") || titleL.includes("meridian") || lens === "financial") {
-      return ["长期负债是多少？", "GAAP 和 Non-GAAP 毛利率分别是多少？", "提到了哪些汇率风险？"];
-    }
-    if (titleL.includes("cardiopulse") || lens === "research") {
-      return ["阳性预测值 (PPV) 是多少？", "一共纳入了多少名患者？", "研究有哪些局限性？"];
-    }
-    return ["有没有违约金、额外费用或截止期限？", "主要风险或限制条款有哪些？", "总结关键数字并附上页码引用。"];
-  }, [audit, isZh]);
+    const bucket =
+      titleL.includes("lease") || titleL.includes("cedar grove") || lens === "legal"
+        ? "legal"
+        : titleL.includes("earnings") || titleL.includes("meridian") || lens === "financial"
+          ? "financial"
+          : titleL.includes("cardiopulse") || lens === "research"
+            ? "research"
+            : "general";
+
+    const byLocale = {
+      zh: {
+        legal: ["养宠物要交多少钱？", "提前退租违约金怎么算？", "滞纳金从第几天开始收？"],
+        financial: ["长期负债是多少？", "GAAP 和 Non-GAAP 毛利率分别是多少？", "提到了哪些汇率风险？"],
+        research: ["阳性预测值 (PPV) 是多少？", "一共纳入了多少名患者？", "研究有哪些局限性？"],
+        general: ["有没有违约金、额外费用或截止期限？", "主要风险或限制条款有哪些？", "总结关键数字并附上页码引用。"],
+      },
+      fr: {
+        legal: [
+          "Quels sont les frais pour animaux ?",
+          "Quelle est la pénalité de résiliation anticipée ?",
+          "À partir de quel jour s'appliquent les frais de retard ?",
+        ],
+        financial: [
+          "Quel est le montant de la dette à long terme ?",
+          "Quelles sont les marges brutes GAAP et non-GAAP ?",
+          "Quels risques de change sont mentionnés ?",
+        ],
+        research: [
+          "Quelle est la valeur prédictive positive (VPP) ?",
+          "Combien de patients ont été inclus ?",
+          "Quelles sont les limites de l'étude ?",
+        ],
+        general: [
+          "Y a-t-il des pénalités, frais ou échéances ?",
+          "Quels sont les principaux risques ou limites ?",
+          "Résumez les chiffres clés avec les numéros de page.",
+        ],
+      },
+      es: {
+        legal: [
+          "¿Cuánto cuesta tener mascotas?",
+          "¿Cuál es la penalización por rescisión anticipada?",
+          "¿Desde qué día se cobran recargos por mora?",
+        ],
+        financial: [
+          "¿A cuánto asciende la deuda a largo plazo?",
+          "¿Cuáles son los márgenes brutos GAAP y no GAAP?",
+          "¿Qué riesgos cambiarios se mencionan?",
+        ],
+        research: [
+          "¿Cuál es el valor predictivo positivo (VPP)?",
+          "¿Cuántos pacientes participaron?",
+          "¿Cuáles son las limitaciones del estudio?",
+        ],
+        general: [
+          "¿Hay penalizaciones, cargos o fechas límite?",
+          "¿Cuáles son los principales riesgos o limitaciones?",
+          "Resume las cifras clave con citas de página.",
+        ],
+      },
+    } as const;
+
+    return [...byLocale[locale][bucket]];
+  }, [audit, locale]);
 
   const submitQuestion = async (rawQ: string) => {
     const cleaned = rawQ.trim();

@@ -83,7 +83,15 @@ export function EmailDraftModal({
   if (!isOpen || (!audit && !compare)) return null;
 
   const handleCopy = async () => {
-    const fullText = `Subject: ${subject}\n\n${body}`;
+    const subjectLabel =
+      lang === "zh"
+        ? "主题："
+        : lang === "fr"
+          ? "Objet : "
+          : lang === "es"
+            ? "Asunto: "
+            : "Subject: ";
+    const fullText = `${subjectLabel}${subject}\n\n${body}`;
     try {
       await navigator.clipboard.writeText(fullText);
       setCopied(true);
@@ -151,7 +159,14 @@ export function EmailDraftModal({
           <div className="flex flex-wrap items-center gap-2">
             {/* Language segmented */}
             <div className="inline-flex rounded-full bg-black/[0.06] p-0.5">
-              {(["en", "zh"] as const).map((code) => (
+              {(
+                [
+                  ["en", "EN"],
+                  ["zh", "中文"],
+                  ["fr", "FR"],
+                  ["es", "ES"],
+                ] as const
+              ).map(([code, label]) => (
                 <button
                   key={code}
                   type="button"
@@ -162,7 +177,7 @@ export function EmailDraftModal({
                       : "text-[#6e6e73] hover:text-[#1d1d1f]"
                   }`}
                 >
-                  {code === "en" ? "English" : "中文"}
+                  {label}
                 </button>
               ))}
             </div>
