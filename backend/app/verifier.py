@@ -522,6 +522,104 @@ def build_numeric_diff(
     )
 
 
+_TABLE_LABEL_STOP_WORDS = {
+    "a", "an", "and", "at", "by", "for", "from", "in", "of", "on", "or",
+    "rate", "the", "to", "with", "percent", "percentage",
+}
+
+
+def _table_numeric_evidence(
+    claim_text: str,
+    claimed_value: Optional[str],
+    page: ExtractedPage,
+) -> Optional[tuple[int, str, str, bool]]:
+    """Resolve a numeric claim against an unambiguous metric row and year column."""
+    claim = f"{claim_text} {claimed_value or ''}"
+    years = set(re.findall(r"\b(?:19|20)\d{2}\b", claim))
+    is_long_run = bool(
+        re.search(r"\blong(?:er)?[\s-]+(?:term|run)\b", claim, re.IGNORECASE)
+    )
+    if len(years) > 1 or (not years and not is_long_run):
+        return None
+
+    claim_without_years = re.sub(r"\b(?:19|20)\d{2}\b", " ", claim_text)
+    claim_numbers = extract_parsed_numbers(claim_without_years)
+    if not claim_numbers and claimed_value:
+        claim_numbers = extract_parsed_numbers(claimed_value)
+    if len(claim_numbers) != 1 or claim_numbers[0].kind != "percent":
+        return None
+
+    def metric_tokens(text: str) -> set[str]:
+        normalized = normalize_text(text)
+        normalized = re.sub(r"\bgross domestic product\b", "gdp", normalized)
+        normalized = re.sub(r"\bpersonal consumption expenditures?\b", "pce", normalized)
+        normalized = re.sub(r"\bgrowth\b", "change", normalized)
+        normalized = re.sub(r"\binflation\b", "price", normalized)
+        return {
+            token
+            for token in re.findall(r"[a-z]+", normalized)
+            if token not in _TABLE_LABEL_STOP_WORDS
+        }
+
+    claim_tokens = metric_tokens(claim_text)
+    matches: list[tuple[int, int, str, str]] = []
+    for table in page.tables:
+        if not table.headers or not table.rows:
+            continue
+
+        if years:
+            target_header_pattern = rf"\b{re.escape(next(iter(years)))}\b"
+        else:
+            target_header_pattern = r"\blong(?:er)?[\s-]+(?:term|run)\b"
+        target_columns = [
+            index
+            for index, header in enumerate(table.headers)
+            if re.search(target_header_pattern, header, re.IGNORECASE)
+        ]
+        if len(target_columns) != 1:
+            continue
+        target_column = target_columns[0]
+        if target_column >= max(len(row) for row in table.rows):
+            continue
+
+        for row in table.rows:
+            if not row or not row[0] or target_column >= len(row):
+                continue
+            label_tokens = metric_tokens(row[0])
+            overlap = len(claim_tokens & label_tokens)
+            if not overlap or (overlap < 2 and len(label_tokens) > 1):
+                continue
+
+            target_numbers = extract_parsed_numbers(row[target_column])
+            if len(target_numbers) != 1 or target_numbers[0].kind != "percent":
+                continue
+            quote = "; ".join(
+                f"{column}: {value}"
+                for column, value in zip(table.headers, row)
+                if column and value
+            )
+            matches.append(
+                (
+                    overlap,
+                    round(overlap / max(len(label_tokens), 1) * 100),
+                    quote,
+                    row[target_column],
+                )
+            )
+
+    if not matches:
+        return None
+    best_rank = max((match[0], match[1]) for match in matches)
+    best_matches = [match for match in matches if (match[0], match[1]) == best_rank]
+    if len(best_matches) != 1:
+        return None
+
+    _, _, quote, cell_value = best_matches[0]
+    cell_number = extract_parsed_numbers(cell_value)[0]
+    agrees = _numbers_numerically_match(claim_numbers[0], cell_number)
+    return page.page_number, quote, cell_value, agrees
+
+
 # ---------------------------------------------------------------------------
 # Deterministic Trust Score
 # ---------------------------------------------------------------------------
@@ -603,6 +701,43 @@ def verify_claim_proposal(
             numeric_diff=None,
         )
 
+    table_evidence_candidates: list[tuple[int, str, str, bool]] = []
+    if proposal.claim_type in (ClaimType.NUMERIC, ClaimType.FACTUAL):
+        for page in document.pages:
+            evidence = _table_numeric_evidence(
+                proposal.claim_text, proposal.claimed_value, page
+            )
+            if evidence:
+                table_evidence_candidates.append(evidence)
+    preferred_table_evidence = [
+        evidence
+        for evidence in table_evidence_candidates
+        if evidence[0] == proposal.page_number
+    ]
+    if len(preferred_table_evidence) == 1:
+        table_evidence = preferred_table_evidence[0]
+    elif len(table_evidence_candidates) == 1:
+        table_evidence = table_evidence_candidates[0]
+    else:
+        table_evidence = None
+    if table_evidence:
+        page_number, evidence_quote, source_value, agrees = table_evidence
+        proposal = proposal.model_copy(
+            update={
+                "verdict": Verdict.SUPPORTED if agrees else Verdict.CONTRADICTED,
+                "source_value": source_value,
+                "page_number": page_number,
+                "evidence_quote": evidence_quote,
+                "explanation": (
+                    f"The table maps the claimed value to {source_value} "
+                    f"for the specified period."
+                    if agrees
+                    else f"The table lists {source_value} for the specified period, "
+                    f"not the claimed {proposal.claimed_value or 'value'}."
+                ),
+            }
+        )
+
     anchor = verify_quote_against_document(
         quote=proposal.evidence_quote,
         claimed_page=proposal.page_number,
@@ -637,7 +772,36 @@ def verify_claim_proposal(
             claim_type=proposal.claim_type,
         )
 
-        # If a numeric claim was labeled SUPPORTED by the LLM, double-check we surface values
+        claimed_numbers = extract_parsed_numbers(
+            proposal.claimed_value or proposal.claim_text
+        )
+        comparable_source_numbers = (
+            [
+                number
+                for number in extract_parsed_numbers(verified_quote)
+                if claimed_numbers and number.kind == claimed_numbers[0].kind
+            ]
+            if len(claimed_numbers) == 1
+            else []
+        )
+        unambiguous_numeric_mismatch = (
+            len(comparable_source_numbers) == 1
+            and not _numbers_numerically_match(
+                claimed_numbers[0], comparable_source_numbers[0]
+            )
+        )
+        if (
+            final_verdict == Verdict.SUPPORTED
+            and numeric_diff.discrepancy_detected
+            and unambiguous_numeric_mismatch
+        ):
+            final_verdict = Verdict.CONTRADICTED
+            explanation = (
+                f"Numeric mismatch: claimed {numeric_diff.claimed_value or 'value'} "
+                f"vs. source {numeric_diff.source_value or 'value'}; "
+                f"verdict changed to {final_verdict.value}."
+            )
+
         claimed_val = numeric_diff.claimed_value if numeric_diff.has_numeric else proposal.claimed_value
         source_val = numeric_diff.source_value if numeric_diff.has_numeric else proposal.source_value
 

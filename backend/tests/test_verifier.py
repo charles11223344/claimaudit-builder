@@ -9,6 +9,9 @@ from backend.app.samples import ensure_sample_pdfs, load_sample_pack
 from backend.app.schemas import (
     ClaimCounts,
     ClaimType,
+    ExtractedDocument,
+    ExtractedPage,
+    ExtractedTable,
     OmissionCategory,
     OmissionSeverity,
     RawLLMOmission,
@@ -191,6 +194,126 @@ def test_numeric_diff_detects_contradiction_and_equivalence():
     assert diff_clinical.discrepancy_detected is True
     assert "N = 1,200" in (diff_clinical.claimed_value or "")
     assert "N = 420" in (diff_clinical.source_value or "")
+
+
+def test_verified_numeric_mismatch_overrides_supported_verdict():
+    quote = "The September unemployment rate was 4.2%."
+    document = ExtractedDocument(
+        title="Employment report",
+        page_count=1,
+        pages=[ExtractedPage(page_number=1, text=quote)],
+    )
+    proposal = RawLLMVerification(
+        id="c_unemployment",
+        claim_text="The September unemployment rate was 4.0%.",
+        claim_type=ClaimType.NUMERIC,
+        verdict=Verdict.SUPPORTED,
+        claimed_value="4.0%",
+        source_value="4.2%",
+        page_number=1,
+        evidence_quote=quote,
+        explanation="The cited sentence supports the claim.",
+    )
+
+    audited = verify_claim_proposal(proposal, document, audit_id="audit-numeric-mismatch")
+
+    assert audited.citation_verified is True
+    assert audited.numeric_diff is not None
+    assert audited.numeric_diff.discrepancy_detected is True
+    assert audited.verdict == Verdict.CONTRADICTED
+    assert "4.0%" in audited.explanation
+    assert "4.2%" in audited.explanation
+
+    correct_proposal = proposal.model_copy(
+        update={
+            "claim_text": "The September unemployment rate was 4.2%.",
+            "claimed_value": "4.2%",
+        }
+    )
+    correctly_supported = verify_claim_proposal(
+        correct_proposal, document, audit_id="audit-numeric-match"
+    )
+    assert correctly_supported.verdict == Verdict.SUPPORTED
+
+
+def test_table_year_column_corrects_unsupported_and_wrongly_supported_claims():
+    headers = ["Projection", "2026", "2027", "2028", "2029", "Longer run"]
+    rows = [
+        [
+            "Change in real gross domestic product",
+            "2.9%",
+            "2.5%",
+            "2.2%",
+            "2.3%",
+            "2.2%",
+        ],
+        ["Federal funds rate", "4.1%", "4.6%", "3.4%", "3.1%", "3.0%"],
+    ]
+    searchable_rows = [
+        " ".join(row) + "; " + "; ".join(
+            f"{header}: {value}" for header, value in zip(headers, row)
+        )
+        for row in rows
+    ]
+    page = ExtractedPage(
+        page_number=2,
+        text="",
+        tables=[
+            ExtractedTable(
+                page_number=2,
+                table_index=0,
+                headers=headers,
+                rows=rows,
+            )
+        ],
+        combined_text="\n".join(searchable_rows),
+    )
+    document = ExtractedDocument(title="SEP", page_count=1, pages=[page])
+
+    cases = [
+        ("GDP growth was 2.9% in 2026.", "2.9%", Verdict.SUPPORTED, "2.9%"),
+        ("GDP growth was 2.2% in 2028.", "2.2%", Verdict.SUPPORTED, "2.2%"),
+        ("GDP growth was 2.3% in 2029.", "2.3%", Verdict.SUPPORTED, "2.3%"),
+        ("Long-run GDP growth is 2.2%.", "2.2%", Verdict.SUPPORTED, "2.2%"),
+        (
+            "The 2027 year-end federal funds rate is 4.1%.",
+            "4.1%",
+            Verdict.CONTRADICTED,
+            "4.6%",
+        ),
+        (
+            "The 2026 year-end federal funds rate is 4.1%.",
+            "4.1%",
+            Verdict.SUPPORTED,
+            "4.1%",
+        ),
+    ]
+
+    for index, (claim_text, claimed_value, expected_verdict, source_value) in enumerate(cases):
+        proposal = RawLLMVerification(
+            id=f"c{index}",
+            claim_text=claim_text,
+            claim_type=ClaimType.NUMERIC,
+            verdict=(
+                Verdict.UNSUPPORTED
+                if expected_verdict == Verdict.SUPPORTED and index < 4
+                else Verdict.SUPPORTED
+            ),
+            claimed_value=claimed_value,
+            page_number=2 if index == 4 else None,
+            evidence_quote=None,
+        )
+
+        audited = verify_claim_proposal(proposal, document, audit_id="sep-table-test")
+
+        assert audited.verdict == expected_verdict
+        assert audited.source_value == source_value
+        assert audited.citation_verified is True
+        assert audited.page_number == 2
+        assert audited.evidence_quote is not None
+        assert ("2027: 4.6%" in audited.evidence_quote) == (index >= 4)
+        assert audited.numeric_diff is not None
+        assert audited.numeric_diff.discrepancy_detected == (index == 4)
 
 
 # ---------------------------------------------------------------------------
