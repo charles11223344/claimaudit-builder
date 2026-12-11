@@ -37,7 +37,12 @@ from .schemas import (
     RawLLMVerification,
     Verdict,
 )
-from .verifier import _numbers_numerically_match, extract_parsed_numbers, normalize_text
+from .verifier import (
+    _numbers_numerically_match,
+    extract_parsed_numbers,
+    normalize_text,
+    verify_quote_against_document,
+)
 
 
 T = TypeVar("T")
@@ -56,6 +61,7 @@ Decompose the user's summary into atomic, self-contained claims that can be inde
 
 Rules:
 - Split compound sentences containing multiple distinct facts or numbers into separate atomic claims.
+- Split independently verifiable parts when they require evidence from different sentences or sections.
 - Preserve exact numbers, percentages, currencies, p-values, sample sizes, dates, and policy durations.
 - Classify each claim_type as one of: "numeric", "factual", "causal", "policy", "date", "opinion".
 - Mark purely subjective/evaluative filler (e.g. "delivered an impressive quarter", "undisputed leader") as claim_type "opinion".
@@ -99,6 +105,20 @@ Return ONLY valid JSON matching this exact schema:
   "evidence_quote": "Total Q3 revenue reached $4.2 billion, representing 18% year-over-year growth.",
   "explanation": "Revenue matches $4.2B, but YoY growth is 18%, not 28%."
 }"""
+
+
+_CITATION_REPAIR_SYSTEM_PROMPT = """You repair an unverified citation for a claim that has already been evaluated.
+Do not change or re-evaluate the verdict. Find one exact, contiguous substring in the provided source pages that directly supports or contradicts the ENTIRE claim.
+
+Rules:
+- Copy the quote verbatim, preserving all words and numbers; do not paraphrase, combine passages, or add ellipses.
+- Return the source page number shown in the page header.
+- If no single contiguous quote proves every material part of the claim, return null for both fields.
+
+Return ONLY valid JSON matching:
+{"page_number": 7, "evidence_quote": "Exact source text"}
+or
+{"page_number": null, "evidence_quote": null}"""
 
 
 _SUMMARY_SYSTEM_PROMPT = """You are an analyst writing a concise executive summary of a PDF document for verification auditing.
@@ -857,10 +877,82 @@ class LLMClient:
                 explanation=explanation,
             )
 
+        async def _verify_with_citation_repair() -> RawLLMVerification:
+            proposal = await self._call_json_with_retry(
+                _VERIFY_SYSTEM_PROMPT, user_prompt, _parse
+            )
+            if proposal.verdict not in (
+                Verdict.SUPPORTED,
+                Verdict.PARTIAL,
+                Verdict.CONTRADICTED,
+            ):
+                return proposal
+
+            anchor = verify_quote_against_document(
+                quote=proposal.evidence_quote,
+                claimed_page=proposal.page_number,
+                document=document,
+            )
+            if anchor.verified:
+                return proposal
+
+            repair_prompt = (
+                f"Claim ID: {claim.id}\n"
+                f"Claim Type: {claim.claim_type.value}\n"
+                f"Claim Text: {claim.claim_text}\n"
+                f"Existing verdict: {proposal.verdict.value}\n"
+                f"Existing explanation: {proposal.explanation}\n"
+                f"Unverified quote to repair: {proposal.evidence_quote or 'null'}\n\n"
+                f"Source Context:\n{context_text}"
+            )
+
+            def _parse_repair(
+                data: dict[str, Any],
+            ) -> tuple[Optional[int], Optional[str]]:
+                raw_page = data.get("page_number")
+                try:
+                    repaired_page = int(raw_page) if raw_page is not None else None
+                except (TypeError, ValueError):
+                    repaired_page = None
+                raw_quote = data.get("evidence_quote")
+                repaired_quote = (
+                    str(raw_quote).strip() if raw_quote is not None else None
+                )
+                if not repaired_quote:
+                    repaired_quote = None
+                return repaired_page, repaired_quote
+
+            repaired_page, repaired_quote = await self._call_json_with_retry(
+                _CITATION_REPAIR_SYSTEM_PROMPT,
+                repair_prompt,
+                _parse_repair,
+            )
+            repaired_anchor = verify_quote_against_document(
+                quote=repaired_quote,
+                claimed_page=repaired_page,
+                document=document,
+            )
+            if not repaired_anchor.verified:
+                return proposal
+
+            repair_note = "Citation repaired to an exact source excerpt and verified."
+            explanation = proposal.explanation.strip()
+            return proposal.model_copy(
+                update={
+                    "page_number": repaired_anchor.matched_page,
+                    "evidence_quote": repaired_anchor.matched_text or repaired_quote,
+                    "explanation": (
+                        f"{explanation} ({repair_note})"
+                        if explanation
+                        else repair_note
+                    ),
+                }
+            )
+
         if semaphore is not None:
             async with semaphore:
-                return await self._call_json_with_retry(_VERIFY_SYSTEM_PROMPT, user_prompt, _parse)
-        return await self._call_json_with_retry(_VERIFY_SYSTEM_PROMPT, user_prompt, _parse)
+                return await _verify_with_citation_repair()
+        return await _verify_with_citation_repair()
 
     async def verify_claims(
         self,

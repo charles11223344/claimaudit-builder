@@ -19,11 +19,15 @@ from backend.app.retriever import DocumentRetriever
 from backend.app.samples import ensure_sample_pdfs, load_sample_pack
 from backend.app.schemas import (
     AuditResponse,
+    ClaimType,
     ClaimCounts,
+    ExtractedDocument,
+    ExtractedPage,
     RawDecomposedClaim,
+    RawLLMVerification,
     Verdict,
 )
-from backend.app.verifier import compute_trust_score
+from backend.app.verifier import compute_trust_score, verify_claim_proposal
 
 
 @pytest.fixture(autouse=True)
@@ -456,6 +460,111 @@ def test_llm_client_json_retry_and_failure_surfacing():
     unconfigured = LLMClient(api_key="", model="gpt-4o-mini", mock_llm=False)
     with pytest.raises(LLMConfigurationError, match="LLM_API_KEY"):
         asyncio.run(unconfigured.decompose_claims("Revenue was $4.2 billion."))
+
+
+def test_llm_client_repairs_near_miss_citation_without_changing_verdict():
+    source_quote = (
+        "LENDER MAKES NO REPRESENTATIONS OR WARRANTIES REGARDING THE SERVICES, "
+        "EXPRESS OR IMPLIED, INCLUDING WITHOUT LIMITATION WARRANTIES AS TO "
+        "MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE."
+    )
+    document = extract_pdf(_make_custom_pdf([(source_quote, None)]))
+    retriever = DocumentRetriever(document)
+    claim = RawDecomposedClaim(
+        id="c_warranty",
+        claim_text=(
+            "The Lender makes no representations or warranties regarding the Services, "
+            "including merchantability and fitness for a particular purpose."
+        ),
+        claim_type=ClaimType.FACTUAL,
+    )
+    fake_completions = _FakeCompletions(
+        [
+            json.dumps(
+                {
+                    "verdict": "SUPPORTED",
+                    "page_number": 1,
+                    "evidence_quote": (
+                        "The Lender makes no representations or warranties for the "
+                        "Services, including merchantability and fitness."
+                    ),
+                    "explanation": "The source explicitly states the warranty disclaimer.",
+                }
+            ),
+            json.dumps(
+                {
+                    "page_number": 1,
+                    "evidence_quote": source_quote,
+                }
+            ),
+        ]
+    )
+    llm = LLMClient(
+        api_key="test-key",
+        model="gpt-4o-mini",
+        mock_llm=False,
+        openai_client=SimpleNamespace(
+            chat=SimpleNamespace(completions=fake_completions)
+        ),
+    )
+
+    proposal = asyncio.run(llm.verify_single_claim(claim, document, retriever))
+    audited = verify_claim_proposal(proposal, document, audit_id="audit-citation-repair")
+
+    assert len(fake_completions.calls) == 2
+    assert proposal.verdict == Verdict.SUPPORTED
+    assert " ".join(proposal.evidence_quote.split()) == " ".join(
+        source_quote.rstrip(".").split()
+    )
+    assert "Citation repaired" in proposal.explanation
+    assert audited.verdict == Verdict.SUPPORTED
+    assert audited.citation_verified is True
+    assert audited.page_number == 1
+
+
+def test_llm_client_rejects_unverifiable_citation_repair():
+    source_quote = "The agreement requires encrypted electronic requests."
+    document = extract_pdf(_make_custom_pdf([(source_quote, None)]))
+    retriever = DocumentRetriever(document)
+    claim = RawDecomposedClaim(
+        id="c_encryption",
+        claim_text="Electronic requests must be encrypted.",
+        claim_type=ClaimType.FACTUAL,
+    )
+    fake_completions = _FakeCompletions(
+        [
+            json.dumps(
+                {
+                    "verdict": "SUPPORTED",
+                    "page_number": 1,
+                    "evidence_quote": "Electronic requests must use secure encryption.",
+                    "explanation": "The source requires encryption.",
+                }
+            ),
+            json.dumps(
+                {
+                    "page_number": 1,
+                    "evidence_quote": "The borrower may use unsecured email.",
+                }
+            ),
+        ]
+    )
+    llm = LLMClient(
+        api_key="test-key",
+        model="gpt-4o-mini",
+        mock_llm=False,
+        openai_client=SimpleNamespace(
+            chat=SimpleNamespace(completions=fake_completions)
+        ),
+    )
+
+    proposal = asyncio.run(llm.verify_single_claim(claim, document, retriever))
+    audited = verify_claim_proposal(proposal, document, audit_id="audit-repair-fail")
+
+    assert len(fake_completions.calls) == 2
+    assert proposal.evidence_quote == "Electronic requests must use secure encryption."
+    assert audited.verdict == Verdict.UNSUPPORTED
+    assert audited.citation_verified is False
 
 
 def test_llm_client_verify_claims_respects_semaphore_concurrency_limit():
