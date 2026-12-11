@@ -122,7 +122,7 @@ LLM_FALLBACK_MODEL=openai/gpt-4o-mini
 ## Key Features
 
 1. **Deterministic Quote Verification**  
-   Every cited quote must pass a Python verifier (`rapidfuzz` normalized substring alignment >= 85% or exact normalized match **plus** a numeric-integrity check that rejects altered numbers like `18%` -> `28%`). Wrong page citations are automatically re-anchored across all pages; unverified quotes are flagged and downgraded to `UNSUPPORTED`.
+   Every cited quote must pass a Python verifier (`rapidfuzz` normalized substring alignment >= 85% or exact normalized match **plus** a numeric-integrity check that rejects altered numbers like `18%` -> `28%`). Wrong page citations are automatically re-anchored across all pages. A failed citation gets one quote-only repair attempt; the repaired quote must pass the same deterministic verifier or the claim is downgraded to `UNSUPPORTED`.
 2. **Reverse Omission Detection & Domain Audit Lenses**  
    Runs in parallel with claim verification to scan the source document for material clauses silently omitted from the summary—early termination buyouts, hidden fees, debt obligations, or non-significant secondary endpoints. Select a lens (**General**, **Legal & Lease**, **Financial**, or **Research**) to focus omission scanning. Every flagged omission is deterministically verified and highlighted in violet on the rendered page.
 3. **Annotated PDF Export (Native Highlights + Comments + Cover Page)**  
