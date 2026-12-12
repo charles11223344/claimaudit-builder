@@ -398,6 +398,15 @@ export async function askDocument(
   return (await res.json()) as AskDocumentResponse;
 }
 
+export async function registerShipmasOptIn(): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/shipmas/opt-in`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ consent: true }),
+  });
+  if (!res.ok) throw await parseErrorResponse(res);
+}
+
 export async function submitAuditFeedback(
   auditId: string,
   feedback: FeedbackSubmission

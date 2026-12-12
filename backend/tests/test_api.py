@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
 import json
 from types import SimpleNamespace
 from typing import Any, cast
@@ -14,6 +16,7 @@ from fastapi.testclient import TestClient
 from backend.app.config import settings
 from backend.app.llm_client import LLMClient, LLMClientError, LLMConfigurationError
 from backend.app.main import AuditCache, app, audit_cache, quota_tracker
+from backend.app.quota import VISITOR_COOKIE_NAME
 from backend.app.pdf_engine import extract_pdf
 from backend.app.retriever import DocumentRetriever
 from backend.app.samples import ensure_sample_pdfs, load_sample_pack
@@ -41,6 +44,8 @@ def reset_runtime_state(monkeypatch):
     monkeypatch.setattr(settings, "owner_access_code", "")
     monkeypatch.setattr(settings, "access_codes", "")
     monkeypatch.setattr(settings, "upgrade_payment_url", "")
+    monkeypatch.setattr(settings, "shipmas_tracking_enabled", False)
+    monkeypatch.setattr(settings, "ms_ingest_key", "")
     yield
     audit_cache.clear()
     quota_tracker.reset()
@@ -1800,11 +1805,94 @@ def test_source_url_ssrf_guard_blocks_private_hosts_and_html_converter_works(cli
     assert pdf_bytes.startswith(b"%PDF-")
 
 
+def test_shipmas_opt_in_requires_explicit_consent(client, monkeypatch):
+    monkeypatch.setattr(settings, "ms_ingest_key", "test-ingest-key")
+
+    response = client.post("/api/shipmas/opt-in", json={"consent": False})
+
+    assert response.status_code == 400
+
+
+def test_shipmas_opt_in_stays_disabled_without_feature_flag(client, monkeypatch):
+    monkeypatch.setattr(settings, "shipmas_tracking_enabled", False)
+    monkeypatch.setattr(settings, "ms_ingest_key", "test-ingest-key")
+
+    class NoNetworkClient:
+        def __init__(self, **kwargs):
+            raise AssertionError("Shipmas API must not be called while disabled.")
+
+    monkeypatch.setattr("backend.app.main.httpx.AsyncClient", NoNetworkClient)
+
+    response = client.post("/api/shipmas/opt-in", json={"consent": True})
+
+    assert response.status_code == 503
+
+
+def test_shipmas_opt_in_requires_server_ingest_key(client, monkeypatch):
+    monkeypatch.setattr(settings, "shipmas_tracking_enabled", True)
+    monkeypatch.setattr(settings, "ms_ingest_key", "")
+
+    response = client.post("/api/shipmas/opt-in", json={"consent": True})
+
+    assert response.status_code == 503
+
+
+def test_shipmas_opt_in_sends_only_hmac_of_visitor_cookie(client, monkeypatch):
+    ingest_key = "test-ingest-key"
+    visitor_id = "visitorcookie123456"
+    captured = {}
+    monkeypatch.setattr(settings, "shipmas_tracking_enabled", True)
+    monkeypatch.setattr(settings, "ms_ingest_key", ingest_key)
+
+    class FakeResponse:
+        is_success = True
+
+    class FakeAsyncClient:
+        def __init__(self, **kwargs):
+            captured["client_kwargs"] = kwargs
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc_value, traceback):
+            return None
+
+        async def post(self, url, *, headers, json):
+            captured.update(url=url, headers=headers, payload=json)
+            return FakeResponse()
+
+    monkeypatch.setattr("backend.app.main.httpx.AsyncClient", FakeAsyncClient)
+
+    response = client.post(
+        "/api/shipmas/opt-in",
+        json={"consent": True},
+        headers={"Cookie": f"{VISITOR_COOKIE_NAME}={visitor_id}"},
+    )
+
+    digest = hmac.new(
+        ingest_key.encode(),
+        f"claimaudit-builder-c9cdf8:linq:{visitor_id}".encode(),
+        hashlib.sha256,
+    ).hexdigest()
+    assert response.status_code == 204
+    assert captured["url"] == "https://app.merryshipmas.com/api/v1/public/users"
+    assert captured["headers"]["X-MS-Ingest-Key"] == ingest_key
+    assert captured["payload"] == {
+        "project_id": "claimaudit-builder-c9cdf8",
+        "channel": "linq",
+        "hashed_person_id": f"u_{digest[:24]}",
+    }
+    assert visitor_id not in str(captured["payload"])
+    assert captured["client_kwargs"]["follow_redirects"] is False
+
+
 def test_privacy_route_chrome_extension_cors_and_audit_lens(client):
     priv = client.get("/privacy")
     assert priv.status_code == 200
     assert "text/html" in priv.headers["content-type"]
     assert "charlesdataaws@gmail.com" in priv.text
+    assert "Optional MerryShipmas Participation" in priv.text
+    assert "Your raw cookie" in priv.text
 
     ext_origin = "chrome-extension://abcdefghijklmnopqrstuvwxyzabcdef"
     cors_r = client.options(

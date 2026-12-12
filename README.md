@@ -256,6 +256,7 @@ npm --prefix frontend run dev
 | --- | --- |
 | `GET /api/health` | Returns service status, OCR availability, BYOK support, daily quota state, and upload limits |
 | `GET /api/samples` | Lists the 3 prebuilt synthetic demo packs with metadata and pre-filled summaries |
+| `POST /api/shipmas/opt-in` | Registers the current browser with MerryShipmas only when the server feature flag is enabled and the user explicitly consents; sends a truncated HMAC identifier, never the raw visitor cookie |
 | `POST /api/audit` | Multipart form (`file`, `files`, `source_text` + optional `source_title`, `source_url`, or `sample_id`; optional `page_range` e.g. `1-30, 45`, `summary_text`, `auto_generate_summary`, `lens` = `general` \| `legal` \| `financial` \| `research`, optional `X-Access-Code` / BYOK headers). Returns `AuditResponse` |
 | `POST /api/audit/stream` | Real-time Server-Sent Events (`text/event-stream`) version of `/api/audit`, streaming `stage`, `claim`, `omissions`, and `complete` events live |
 | `POST /api/audit/{audit_id}/rewrite` | Generates a verified corrected summary fixing contradictions, removing unsupported claims, and disclosing omitted material risks |
