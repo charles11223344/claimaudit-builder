@@ -55,6 +55,10 @@ class Settings(BaseSettings):
     feedback_emit_stdout: bool = True
     feedback_webhook_url: str = ""
 
+    # Optional, explicit-consent MerryShipmas registration
+    shipmas_tracking_enabled: bool = False
+    ms_ingest_key: str = ""
+
     # Anonymous aggregate visitor counter (never stores raw IP or raw cookies)
     visitor_counter_enabled: bool = True
     visitor_stats_path: str = ""

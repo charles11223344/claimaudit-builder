@@ -23,6 +23,7 @@ import {
   fetchSamples,
   getStoredAccessCode,
   reauditSummary,
+  registerShipmasOptIn,
   requestCorrectedSummary,
   runAuditStream,
   runDocumentCompare,
@@ -86,6 +87,16 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
 }
 
+const SHIPMAS_JOINED_STORAGE_KEY = "claimaudit_shipmas_joined_v1";
+
+function hasJoinedShipmas(): boolean {
+  try {
+    return window.localStorage.getItem(SHIPMAS_JOINED_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
 function detectStandaloneMode(): boolean {
   if (typeof window === "undefined") return false;
   const nav = window.navigator as Navigator & { standalone?: boolean };
@@ -128,6 +139,7 @@ export default function App() {
   );
   const [streamedClaims, setStreamedClaims] = useState<AuditedClaim[]>([]);
   const [auditError, setAuditError] = useState<string | null>(null);
+  const [homepageSourceText, setHomepageSourceText] = useState<string>("");
 
   const { t } = useI18n();
   const [byok, setByok] = useState<ByokConfig | null>(() => loadSavedByok());
@@ -152,6 +164,9 @@ export default function App() {
   const [battleResult, setBattleResult] = useState<SummaryBattleResponse | null>(null);
   const [visitStats, setVisitStats] = useState<VisitorStatsResponse | null>(null);
   const [recentHistory, setRecentHistory] = useState<SavedAuditRecord[]>(() => loadAuditHistory());
+  const [shipmasJoined, setShipmasJoined] = useState<boolean>(hasJoinedShipmas);
+  const [shipmasJoining, setShipmasJoining] = useState<boolean>(false);
+  const [shipmasError, setShipmasError] = useState<string | null>(null);
 
   const [uploadOpen, setUploadOpen] = useState<boolean>(false);
   const [uploadInitialTab, setUploadInitialTab] = useState<UploadSourceMode>("upload");
@@ -214,6 +229,32 @@ export default function App() {
       setInstallGuideOpen(true);
     }
   }, [deferredInstallPrompt, isIosDevice]);
+
+  const handleShipmasOptIn = async () => {
+    if (shipmasJoined || shipmasJoining) return;
+    setShipmasJoining(true);
+    setShipmasError(null);
+    try {
+      await registerShipmasOptIn();
+      try {
+        window.localStorage.setItem(SHIPMAS_JOINED_STORAGE_KEY, "true");
+      } catch {
+        // Keep the successful opt-in for this page session if storage is unavailable.
+      }
+      setShipmasJoined(true);
+    } catch (err: unknown) {
+      setShipmasError(
+        err instanceof ApiError
+          ? err.detail
+          : t(
+              "Could not register with MerryShipmas. Please try again later.",
+              "无法加入 MerryShipmas，请稍后重试。"
+            )
+      );
+    } finally {
+      setShipmasJoining(false);
+    }
+  };
 
   const showInstallTrigger =
     !isStandalone && (deferredInstallPrompt !== null || isIosDevice);
@@ -962,7 +1003,7 @@ export default function App() {
                 )}
               </p>
 
-              <div className="pt-3 flex flex-col items-center gap-3.5">
+              <div className="pt-3 flex w-full flex-col items-center gap-4">
                 <button
                   type="button"
                   disabled={isAuditing}
@@ -977,25 +1018,70 @@ export default function App() {
                   <span>{t("Upload Document", "上传文档")}</span>
                 </button>
 
-                <p className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[13px] tracking-[-0.006em] text-[#86868b]">
-                  <span className="inline-flex items-center gap-1">
-                    <span>{t("Or", "或")}</span>
+                <div className="w-full max-w-160 rounded-[22px] border border-black/8 bg-white/75 p-4 text-left shadow-[0_8px_28px_-20px_rgba(0,0,0,0.22)] sm:p-5">
+                  <label
+                    htmlFor="homepage-source-text"
+                    className="mb-2 block text-[13px] font-semibold tracking-[-0.01em] text-[#1d1d1f]"
+                  >
+                    {t("Paste original text", "粘贴原文")}
+                  </label>
+                  <textarea
+                    id="homepage-source-text"
+                    rows={5}
+                    value={homepageSourceText}
+                    onChange={(event) => setHomepageSourceText(event.target.value)}
+                    maxLength={200000}
+                    disabled={isAuditing}
+                    placeholder={t(
+                      "Paste the article, report, email, or contract text you want to verify…",
+                      "把想要核验的文章、报告、邮件或合同原文粘贴到这里…"
+                    )}
+                    className="w-full resize-y rounded-[15px] border border-black/10 bg-[#f5f5f7]/60 px-3.5 py-3 text-[13px] leading-relaxed text-[#1d1d1f] placeholder:text-[#86868b] focus:border-[#0071e3] focus:bg-white focus:outline-none focus:ring-3 focus:ring-[#0071e3]/15 disabled:opacity-60"
+                  />
+                  <div className="mt-2 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                    <span className="text-[11.5px] text-[#86868b]">
+                      {t(
+                        "Paste 20–200,000 characters. ClaimAudit will generate a summary to audit against this source.",
+                        "粘贴 20–200,000 个字符。ClaimAudit 会根据原文生成摘要并进行核验。"
+                      )}
+                      <span className="ml-2 font-mono tabular-nums">
+                        {homepageSourceText.length.toLocaleString()} / 200,000
+                      </span>
+                    </span>
                     <button
                       type="button"
-                      disabled={isAuditing}
+                      disabled={
+                        isAuditing || homepageSourceText.trim().length < 20
+                      }
                       onClick={() => {
-                        setAuditError(null);
-                        setUploadInitialTab("text");
-                        setUploadOpen(true);
+                        const sourceText = homepageSourceText.trim();
+                        if (sourceText.length < 20 || sourceText.length > 200000) {
+                          setAuditError(
+                            t(
+                              "Please paste between 20 and 200,000 characters of source text.",
+                              "请粘贴 20 到 200,000 个字符的原文内容。"
+                            )
+                          );
+                          return;
+                        }
+                        void executeAudit({
+                          sourceText,
+                          autoGenerateSummary: true,
+                        });
                       }}
-                      className="text-[#6e6e73] hover:text-[#1d1d1f] focus-visible:text-[#1d1d1f] underline-offset-4 hover:underline focus-visible:underline focus-visible:outline-none transition-colors cursor-pointer disabled:opacity-45"
+                      className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-[#1d1d1f] px-5 py-2.5 text-[12.5px] font-medium text-white transition-colors hover:bg-[#2c2c2e] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
                     >
-                      {t("paste text", "粘贴原文")}
+                      {isAuditing ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <FileText className="h-3.5 w-3.5" />
+                      )}
+                      <span>{t("Audit pasted text", "核验粘贴的原文")}</span>
                     </button>
-                  </span>
-                  <span className="text-[#aeaeb2]" aria-hidden="true">
-                    ·
-                  </span>
+                  </div>
+                </div>
+
+                <p className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[13px] tracking-[-0.006em] text-[#86868b]">
                   <button
                     type="button"
                     disabled={isAuditing}
@@ -1267,8 +1353,8 @@ export default function App() {
                 title={
                   visitStats.persistent
                     ? t(
-                        `All-time anonymous visits · Today: ${visitStats.today_visitors.toLocaleString()} visitors, ${visitStats.today_views.toLocaleString()} views (no ads or third-party trackers)`,
-                        `累计匿名访客统计 · 今日 ${visitStats.today_visitors.toLocaleString()} 位访客，${visitStats.today_views.toLocaleString()} 次访问（无广告与第三方追踪）`
+                        `All-time anonymous visits · Today: ${visitStats.today_visitors.toLocaleString()} visitors, ${visitStats.today_views.toLocaleString()} views (no ads; Shipmas sharing is opt-in)`,
+                        `累计匿名访客统计 · 今日 ${visitStats.today_visitors.toLocaleString()} 位访客，${visitStats.today_views.toLocaleString()} 次访问（无广告；Shipmas 分享需主动加入）`
                       )
                     : t(
                         `Anonymous visits since last server restart · Today: ${visitStats.today_visitors.toLocaleString()} visitors, ${visitStats.today_views.toLocaleString()} views`,
@@ -1307,6 +1393,39 @@ export default function App() {
                 <Smartphone className="h-3.5 w-3.5" />
                 <span>{t("Install app", "安装到桌面")}</span>
               </button>
+            )}
+            {health?.shipmas_opt_in_enabled && (
+              <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+                {shipmasJoined ? (
+                  <span className="text-[#6e6e73]">
+                    {t("Joined MerryShipmas", "已加入 MerryShipmas")}
+                  </span>
+                ) : (
+                  <>
+                    <span className="text-[#6e6e73]">
+                      {t(
+                        "Optional: send a one-time pseudonymous ID to MerryShipmas (not your raw cookie).",
+                        "可选：向 MerryShipmas 发送一次性假名化 ID（不会发送原始 Cookie）。"
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleShipmasOptIn()}
+                      disabled={shipmasJoining}
+                      className="font-medium text-[#0071e3] hover:underline underline-offset-2 disabled:opacity-60"
+                    >
+                      {shipmasJoining
+                        ? t("Joining…", "正在加入…")
+                        : t("Join Shipmas", "加入 Shipmas")}
+                    </button>
+                  </>
+                )}
+                {shipmasError && (
+                  <span role="alert" className="text-[#b42318]">
+                    {shipmasError}
+                  </span>
+                )}
+              </span>
             )}
             <a
               href="/privacy"

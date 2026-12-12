@@ -208,6 +208,7 @@ export interface HealthResponse {
   byok_supported?: boolean;
   fallback_configured?: boolean;
   offline_privacy_mode?: boolean;
+  shipmas_opt_in_enabled?: boolean;
   url_fetch_enabled?: boolean;
   limits: {
     max_file_mb: number;

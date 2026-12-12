@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, AsyncGenerator, Optional
 from urllib.parse import urlparse
 
+import httpx
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
@@ -531,6 +532,7 @@ class HealthResponse(BaseModel):
     byok_supported: bool = True
     fallback_configured: bool = False
     offline_privacy_mode: bool = False
+    shipmas_opt_in_enabled: bool = False
     url_fetch_enabled: bool = True
     limits: HealthLimits
     quota: Optional[HealthQuota] = None
@@ -549,6 +551,10 @@ class VisitorStatsResponse(BaseModel):
     persistent: bool
     backend: str
     counted: bool = False
+
+
+class ShipmasOptInRequest(BaseModel):
+    consent: bool
 
 
 def _to_visitor_stats_response(snap: VisitorStatsSnapshot) -> VisitorStatsResponse:
@@ -1120,6 +1126,11 @@ async def health_check(
         byok_supported=True,
         fallback_configured=bool(settings.llm_fallback_api_key.strip()),
         offline_privacy_mode=settings.offline_privacy_mode,
+        shipmas_opt_in_enabled=bool(
+            settings.shipmas_tracking_enabled
+            and settings.ms_ingest_key.strip()
+            and not settings.offline_privacy_mode
+        ),
         url_fetch_enabled=not (settings.offline_privacy_mode or settings.disable_url_fetch),
         limits=HealthLimits(
             max_file_mb=settings.max_file_mb,
@@ -1177,6 +1188,82 @@ async def record_visit_stat(
         enabled=True,
     )
     return _to_visitor_stats_response(snap)
+
+
+@app.post("/api/shipmas/opt-in", status_code=204)
+async def opt_in_shipmas(
+    payload: ShipmasOptInRequest,
+    request: Request,
+    http_response: Response,
+) -> Response:
+    if not payload.consent:
+        raise HTTPException(
+            status_code=400,
+            detail="Explicit consent is required to join MerryShipmas.",
+        )
+    if settings.offline_privacy_mode:
+        raise HTTPException(
+            status_code=503,
+            detail="MerryShipmas registration is unavailable in offline privacy mode.",
+        )
+    if not settings.shipmas_tracking_enabled:
+        raise HTTPException(
+            status_code=503,
+            detail="MerryShipmas registration is disabled on this server.",
+        )
+
+    ingest_key = settings.ms_ingest_key.strip()
+    if not ingest_key:
+        logger.warning("MerryShipmas opt-in requested but MS_INGEST_KEY is not configured.")
+        raise HTTPException(
+            status_code=503,
+            detail="MerryShipmas registration is not configured on this server.",
+        )
+
+    visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
+    if is_new_cookie:
+        _attach_visitor_cookie(http_response, visitor_id, request)
+
+    digest = hmac.new(
+        ingest_key.encode("utf-8"),
+        f"claimaudit-builder-c9cdf8:linq:{visitor_id}".encode("utf-8"),
+        "sha256",
+    ).hexdigest()
+
+    try:
+        async with httpx.AsyncClient(timeout=3.0, follow_redirects=False) as client:
+            upstream = await client.post(
+                "https://app.merryshipmas.com/api/v1/public/users",
+                headers={
+                    "Content-Type": "application/json",
+                    "X-MS-Ingest-Key": ingest_key,
+                },
+                json={
+                    "project_id": "claimaudit-builder-c9cdf8",
+                    "channel": "linq",
+                    "hashed_person_id": f"u_{digest[:24]}",
+                },
+            )
+    except httpx.RequestError as exc:
+        logger.warning("MerryShipmas opt-in request failed due to a network error.")
+        raise HTTPException(
+            status_code=502,
+            detail="Could not reach MerryShipmas. Please try again later.",
+        ) from exc
+
+    if not upstream.is_success:
+        logger.warning(
+            "MerryShipmas opt-in request failed with HTTP status %s.",
+            upstream.status_code,
+        )
+        raise HTTPException(
+            status_code=502,
+            detail="MerryShipmas could not register this opt-in. Please try again later.",
+        )
+
+    http_response.headers["Cache-Control"] = "no-store"
+    http_response.status_code = 204
+    return http_response
 
 
 @app.post("/api/audit", response_model=AuditResponse)
@@ -2779,27 +2866,38 @@ _PRIVACY_HTML = """<!doctype html>
       <h2>2. Local Browser Storage</h2>
       <ul>
         <li>Your recent audit summary history (web app) and optional personal settings in the Chrome extension (such as an access code or optional BYOK API key) are stored strictly in your own browser (<code>localStorage</code> or <code>chrome.storage.local</code>). You can clear them at any time.</li>
-        <li>A random anonymous <code>HttpOnly</code> cookie (<code>claimaudit_vid</code>) is used exclusively alongside request IP to enforce fair daily free-tier audit quotas and compute aggregate, de-duplicated footer visitor counts (using truncated one-way keyed hashes / HyperLogLog sketches; raw IPs and raw cookies are never persisted). It is disabled in offline privacy mode and is never used for advertising or cross-site tracking.</li>
+        <li>A random anonymous <code>HttpOnly</code> cookie (<code>claimaudit_vid</code>) is used alongside request IP to enforce fair daily free-tier audit quotas and compute aggregate, de-duplicated footer visitor counts (using truncated one-way keyed hashes / HyperLogLog sketches; raw IPs and raw cookies are never persisted). It is disabled in offline privacy mode and is never used for advertising or cross-site tracking.</li>
       </ul>
 
-      <h2>3. Optional Bring-Your-Own-Key (BYOK) Headers</h2>
+      <h2>3. Optional MerryShipmas Participation</h2>
+      <p>
+        Only if you click <strong>Join Shipmas</strong> in the app footer, ClaimAudit sends a one-time registration
+        request to MerryShipmas. The server derives a pseudonymous identifier from your random browser cookie using
+        HMAC-SHA-256 and sends the truncated hash, project/channel identifiers, and the MerryShipmas ingest key
+        (in an HTTPS request header). Your raw cookie, document content, summaries, and audit results are not sent
+        by this feature. The identifier is not sent on every audit. No request is made without your opt-in, when
+        offline privacy mode is enabled, or when the server feature is disabled or not configured. MerryShipmas handles the received
+        information under its own privacy and retention practices; contact MerryShipmas about access or deletion.
+      </p>
+
+      <h2>4. Optional Bring-Your-Own-Key (BYOK) Headers</h2>
       <p>
         If you supply your own OpenAI-compatible API key, it is transmitted only in HTTPS request headers (<code>X-LLM-API-Key</code>) for that specific request and is never logged or persisted on ClaimAudit servers.
       </p>
 
-      <h2>4. Third-Party AI Inference Processing</h2>
+      <h2>5. Third-Party AI Inference Processing</h2>
       <p>
         When running live AI audits, Ask &amp; Verify queries, rewrites, or document comparisons, extracted text snippets (and low-quality scanned page images when Vision OCR is needed) are sent over HTTPS to the configured LLM inference provider (or your chosen BYOK provider) solely to return structured verification results. Built-in sample demos run locally in deterministic mock mode without calling external AI APIs.
       </p>
 
-      <h2>5. Optional Anonymous Feedback Labels (👍 / 👎)</h2>
+      <h2>6. Optional Anonymous Feedback Labels (👍 / 👎)</h2>
       <ul>
         <li>When you voluntarily click a thumbs-up or thumbs-down button on a claim or omission card, ClaimAudit records only a strictly text-free feedback label to help calibrate and improve verification accuracy.</li>
         <li>Recorded fields are limited to fixed category codes and numeric verifier signals: vote (<code>up</code>/<code>down</code>), optional preset reason code (e.g., <code>wrong_verdict</code>, <code>wrong_page</code>, <code>numbers_misread</code>, <code>not_omitted</code>), optional expected verdict enum, model label, audit lens, coarse input type (<code>pdf</code>/<code>docx</code>/<code>photo</code>/<code>url</code>/<code>text</code>/<code>sample</code>), page count, OCR flags, match confidence, and a salted one-way session hash that resets on server restart.</li>
         <li>No document text, summary text, claim text, evidence quotes, filenames, URLs, free-form comments, IP addresses, or cookies are ever included in feedback logs.</li>
       </ul>
 
-      <h2>6. Chrome Extension Permissions</h2>
+      <h2>7. Chrome Extension Permissions</h2>
       <ul>
         <li><code>sidePanel</code>: Opens the ClaimAudit workspace alongside the page you are reading.</li>
         <li><code>contextMenus</code>: Adds a right-click action (“Audit selected text with ClaimAudit”) for text you explicitly highlight.</li>
@@ -2807,12 +2905,13 @@ _PRIVACY_HTML = """<!doctype html>
         <li><code>storage</code>: Saves optional extension preferences (access code, BYOK settings, lens choice) locally in Chrome.</li>
       </ul>
 
-      <h2>7. No Sale of Data &amp; No Ads</h2>
+      <h2>8. No Sale of Data &amp; No Ads</h2>
       <p>
-        ClaimAudit does not sell, rent, or transfer user data to data brokers, advertisers, or unrelated third parties.
+        ClaimAudit does not sell or rent user data or use it for advertising. Optional transfers to MerryShipmas
+        and configured AI providers are described above.
       </p>
 
-      <h2>8. Contact</h2>
+      <h2>9. Contact</h2>
       <p>
         Questions, feedback, or deletion/privacy inquiries? Contact <a href="mailto:charlesdataaws@gmail.com">charlesdataaws@gmail.com</a>.
       </p>
