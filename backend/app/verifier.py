@@ -774,29 +774,7 @@ def verify_claim_proposal(
             claim_type=proposal.claim_type,
         )
 
-        claimed_numbers = extract_parsed_numbers(
-            proposal.claimed_value or proposal.claim_text
-        )
-        comparable_source_numbers = (
-            [
-                number
-                for number in extract_parsed_numbers(verified_quote)
-                if claimed_numbers and number.kind == claimed_numbers[0].kind
-            ]
-            if len(claimed_numbers) == 1
-            else []
-        )
-        unambiguous_numeric_mismatch = (
-            len(comparable_source_numbers) == 1
-            and not _numbers_numerically_match(
-                claimed_numbers[0], comparable_source_numbers[0]
-            )
-        )
-        if (
-            final_verdict == Verdict.SUPPORTED
-            and numeric_diff.discrepancy_detected
-            and unambiguous_numeric_mismatch
-        ):
+        if final_verdict == Verdict.SUPPORTED and numeric_diff.discrepancy_detected:
             final_verdict = Verdict.CONTRADICTED
             explanation = (
                 f"Numeric mismatch: claimed {numeric_diff.claimed_value or 'value'} "
