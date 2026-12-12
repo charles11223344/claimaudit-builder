@@ -87,7 +87,7 @@ def test_python_sdk_deterministic_verification_and_annotation(
     )
     assert audit.claims[0].citation_verified is True
     assert audit.claims[1].citation_verified is False
-    assert audit.claims[1].verdict.value == "UNSUPPORTED"
+    assert audit.claims[1].verdict.value == "NEEDS_REVIEW"
 
     # False-alarm omission suppression
     verified_om = claimaudit.verify_omissions(
@@ -235,6 +235,7 @@ def test_mcp_stdio_server_end_to_end_and_sandbox(
 
 
 def test_summary_battle_api_and_offline_privacy_mode(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(main_mod.audit_cache, "_shared_store", None)
     monkeypatch.setattr(settings, "mock_llm", True)
     main_mod.audit_cache.clear()
     with TestClient(main_mod.app) as client:

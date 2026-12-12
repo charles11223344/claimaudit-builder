@@ -26,7 +26,7 @@ class Settings(BaseSettings):
     llm_fallback_api_key: str = ""
     llm_fallback_model: str = "openai/gpt-4o-mini"
 
-    # Hard guardrails (stateless MVP limits — tuned for 512 MB RAM hosts like Render Free Tier)
+    # Hard guardrails tuned for 512 MB RAM hosts like Render Free Tier
     max_file_mb: int = 30
     max_pages: int = 30
     max_claims: int = 25
@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     render_dpi: int = 150
     max_concurrent_verifications: int = 5
 
-    # Ephemeral in-memory LRU cache limits (count + total-byte cap to prevent OOM)
+    # Shared and local audit-cache limits (count + encoded-byte cap)
     audit_cache_max_size: int = 20
     audit_cache_max_mb: int = 120
     compare_cache_max_mb: int = 60

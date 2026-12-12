@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 TRUST_SCORE_FORMULA_NOTE = (
-    "(Supported + 0.5*Partial - 0.5*Contradicted) / Verifiable Claims"
+    "(Supported + 0.5*Partial - 0.5*Contradicted) / Resolved Verifiable Claims"
 )
 
 
@@ -51,6 +51,7 @@ class Verdict(str, Enum):
     PARTIAL = "PARTIAL"
     CONTRADICTED = "CONTRADICTED"
     UNSUPPORTED = "UNSUPPORTED"
+    NEEDS_REVIEW = "NEEDS_REVIEW"
     OPINION = "OPINION"
 
 
@@ -293,6 +294,7 @@ class ClaimCounts(BaseModel):
     partial: int = 0
     contradicted: int = 0
     unsupported: int = 0
+    needs_review: int = 0
     opinion: int = 0
     total_verifiable: int = 0
 

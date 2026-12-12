@@ -656,6 +656,7 @@ def tally_claim_counts(claims: list[AuditedClaim]) -> ClaimCounts:
     partial = sum(1 for c in claims if c.verdict == Verdict.PARTIAL)
     contradicted = sum(1 for c in claims if c.verdict == Verdict.CONTRADICTED)
     unsupported = sum(1 for c in claims if c.verdict == Verdict.UNSUPPORTED)
+    needs_review = sum(1 for c in claims if c.verdict == Verdict.NEEDS_REVIEW)
     opinion = sum(1 for c in claims if c.verdict == Verdict.OPINION)
     total_verifiable = supported + partial + contradicted + unsupported
     return ClaimCounts(
@@ -663,6 +664,7 @@ def tally_claim_counts(claims: list[AuditedClaim]) -> ClaimCounts:
         partial=partial,
         contradicted=contradicted,
         unsupported=unsupported,
+        needs_review=needs_review,
         opinion=opinion,
         total_verifiable=total_verifiable,
     )
@@ -824,24 +826,26 @@ def verify_claim_proposal(
             numeric_diff=numeric_diff if numeric_diff.has_numeric else None,
         )
 
-    # Quote verification failed: downgrade to UNSUPPORTED
+    # A failed quote anchor is not proof that the claim is absent from the source.
     llm_claimed_evidence = (
         proposal.verdict in (Verdict.SUPPORTED, Verdict.PARTIAL, Verdict.CONTRADICTED)
         or bool(proposal.evidence_quote and proposal.evidence_quote.strip())
     )
 
     if llm_claimed_evidence:
-        downgrade_note = (
-            "Unverified citation: the quoted evidence could not be deterministically "
-            "verified in the source PDF; verdict downgraded to UNSUPPORTED."
+        review_note = (
+            "The proposed citation could not be deterministically anchored in the source PDF; "
+            "the claim needs manual review and is not counted as unsupported."
         )
-        explanation = f"{explanation} [{downgrade_note}]" if explanation else downgrade_note
+        explanation = f"{explanation} [{review_note}]" if explanation else review_note
         unverified_flag = True
+        final_verdict = Verdict.NEEDS_REVIEW
     else:
         explanation = (
             explanation or "No supporting or contradicting evidence found in the source PDF."
         )
         unverified_flag = False
+        final_verdict = Verdict.UNSUPPORTED
 
     numeric_diff = build_numeric_diff(
         claim_text=proposal.claim_text,
@@ -855,7 +859,7 @@ def verify_claim_proposal(
         id=proposal.id,
         claim_text=proposal.claim_text,
         claim_type=proposal.claim_type,
-        verdict=Verdict.UNSUPPORTED,
+        verdict=final_verdict,
         claimed_value=numeric_diff.claimed_value if numeric_diff.has_numeric else proposal.claimed_value,
         source_value=None,
         page_number=None,

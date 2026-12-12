@@ -42,6 +42,7 @@ export function buildMarkdownReport(audit: AuditResponse): string {
     `| Partial | ${audit.counts.partial} |`,
     `| Contradicted | ${audit.counts.contradicted} |`,
     `| Unsupported | ${audit.counts.unsupported} |`,
+    `| Needs review (Excluded) | ${audit.counts.needs_review ?? 0} |`,
     `| **Total Verifiable (Denominator)** | **${audit.counts.total_verifiable}** |`,
     `| Opinion (Excluded) | ${audit.counts.opinion} |`,
     ``,
@@ -57,7 +58,7 @@ export function buildMarkdownReport(audit: AuditResponse): string {
     const verificationLabel = claim.citation_verified
       ? `Quote Verified on Page ${claim.page_number} (${Math.round(claim.match_confidence * 100)}% match)`
       : claim.unverified_citation
-        ? `Unverified Citation (Downgraded to UNSUPPORTED)`
+        ? `Citation Unverified — Needs Review`
         : claim.verdict === "OPINION"
           ? `Non-Verifiable Opinion`
           : `No Supporting Source Quote`;

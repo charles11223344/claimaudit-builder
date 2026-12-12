@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import logging
 import re
 import threading
 import time
@@ -13,12 +14,12 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import AsyncGenerator, Optional
+from typing import Any, AsyncGenerator, Optional
 from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -70,6 +71,7 @@ from .schemas import (
     SummaryBattleResponse,
     VerifiedOmission,
 )
+from .shared_audit_sessions import SharedAuditSessionError, SharedAuditSessionStore
 from .verifier import (
     build_audit_response,
     compute_trust_score,
@@ -80,9 +82,10 @@ from .verifier import (
 )
 from .visitor_stats import VisitorStatsSnapshot, VisitorStatsStore
 
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Ephemeral Bounded LRU + TTL In-Memory Audit Cache (Stateless MVP)
+# Bounded LRU + TTL Audit Session Cache
 # ---------------------------------------------------------------------------
 
 
@@ -94,6 +97,7 @@ class CachedAuditEntry:
     claims_by_id: dict[str, AuditedClaim]
     omissions_by_id: dict[str, VerifiedOmission]
     created_at: float
+    created_at_epoch: float = field(default_factory=time.time)
     document: Optional[ExtractedDocument] = None
     was_zero_cost_demo: bool = False
     source_kind: str = "unknown"
@@ -107,17 +111,19 @@ class CachedAuditEntry:
 
 
 class AuditCache:
-    """Thread-safe bounded LRU cache with TTL & total-byte cap for ephemeral audit sessions."""
+    """Thread-safe local cache with an optional shared, expiring Redis backing store."""
 
     def __init__(
         self,
         max_size: int = 20,
         ttl_seconds: int = 3600,
         max_bytes: Optional[int] = None,
+        shared_store: Optional[SharedAuditSessionStore] = None,
     ) -> None:
         self.max_size = max(1, max_size)
         self.ttl_seconds = max(1, ttl_seconds)
         self.max_bytes = max(1, max_bytes) if max_bytes is not None else None
+        self._shared_store = shared_store
         self._store: OrderedDict[str, CachedAuditEntry] = OrderedDict()
         self._lock = threading.Lock()
 
@@ -165,6 +171,7 @@ class AuditCache:
             claims_by_id={c.id: c for c in response.claims},
             omissions_by_id={o.id: o for o in response.omissions},
             created_at=now,
+            created_at_epoch=time.time(),
             document=document,
             was_zero_cost_demo=was_zero_cost_demo,
             source_kind=source_kind,
@@ -173,6 +180,133 @@ class AuditCache:
         )
         with self._lock:
             self._evict_expired_locked(now)
+            self._store[audit_id] = entry
+            self._store.move_to_end(audit_id)
+            self._evict_over_budget_locked()
+        return entry
+
+    @staticmethod
+    def _serialize_entry(entry: CachedAuditEntry) -> bytes:
+        payload = {
+            "response": entry.response.model_dump(mode="json"),
+            "document": entry.document.model_dump(mode="json") if entry.document else None,
+            "was_zero_cost_demo": entry.was_zero_cost_demo,
+            "source_kind": entry.source_kind,
+            "sample_id": entry.sample_id,
+            "is_reaudit": entry.is_reaudit,
+            "cached_rewrite": (
+                entry.cached_rewrite.model_dump(mode="json")
+                if entry.cached_rewrite is not None
+                else None
+            ),
+            "ask_citations_by_id": {
+                key: citation.model_dump(mode="json")
+                for key, citation in entry.ask_citations_by_id.items()
+            },
+            "created_at_epoch": entry.created_at_epoch,
+        }
+        return json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+    @staticmethod
+    def _apply_serialized_entry(
+        entry: CachedAuditEntry, payload: dict[str, Any]
+    ) -> None:
+        response = AuditResponse.model_validate(payload["response"])
+        if response.audit_id != entry.audit_id:
+            raise ValueError("Stored audit ID does not match the cache key.")
+        entry.response = response
+        entry.claims_by_id = {claim.id: claim for claim in response.claims}
+        entry.omissions_by_id = {omission.id: omission for omission in response.omissions}
+        document = payload.get("document")
+        entry.document = (
+            ExtractedDocument.model_validate(document) if document is not None else None
+        )
+        entry.was_zero_cost_demo = bool(payload["was_zero_cost_demo"])
+        entry.source_kind = str(payload["source_kind"])
+        entry.sample_id = payload["sample_id"]
+        entry.is_reaudit = bool(payload["is_reaudit"])
+        cached_rewrite = payload.get("cached_rewrite")
+        entry.cached_rewrite = (
+            CorrectedSummaryResponse.model_validate(cached_rewrite)
+            if cached_rewrite is not None
+            else None
+        )
+        citations = payload.get("ask_citations_by_id", {})
+        if not isinstance(citations, dict):
+            raise ValueError("Audit session citations are malformed.")
+        entry.ask_citations_by_id = {
+            str(key): AskCitation.model_validate(value)
+            for key, value in citations.items()
+        }
+        entry.created_at_epoch = float(payload["created_at_epoch"])
+
+    async def persist_entry(
+        self, entry: CachedAuditEntry, *, include_pdf: bool = False
+    ) -> None:
+        if self._shared_store is None or not self._shared_store.enabled:
+            return
+        metadata = self._serialize_entry(entry)
+        try:
+            if include_pdf:
+                await self._shared_store.put(entry.audit_id, metadata, entry.pdf_bytes)
+            else:
+                await self._shared_store.update(entry.audit_id, metadata, entry.pdf_bytes)
+        except SharedAuditSessionError as exc:
+            logger.warning("Shared audit-session persistence failed for %s.", entry.audit_id)
+            raise AuditCacheUnavailable from exc
+
+    async def get_shared(self, audit_id: str) -> Optional[CachedAuditEntry]:
+        if self._shared_store is None or not self._shared_store.enabled:
+            return self.get(audit_id)
+
+        local_entry = self.get(audit_id)
+        try:
+            stored = await self._shared_store.get(
+                audit_id, include_pdf=local_entry is None
+            )
+        except SharedAuditSessionError as exc:
+            if local_entry is not None:
+                logger.warning(
+                    "Shared audit-session read failed for %s; using the local copy.",
+                    audit_id,
+                )
+                return local_entry
+            raise AuditCacheUnavailable from exc
+        if stored is None:
+            return None
+
+        metadata_bytes, pdf_bytes, created_at_epoch = stored
+        try:
+            payload = json.loads(metadata_bytes)
+            if not isinstance(payload, dict):
+                raise ValueError("Stored audit session is malformed.")
+            if local_entry is not None:
+                self._apply_serialized_entry(local_entry, payload)
+                return local_entry
+            if pdf_bytes is None:
+                raise ValueError("Stored audit PDF is missing.")
+
+            entry = CachedAuditEntry(
+                audit_id=audit_id,
+                pdf_bytes=pdf_bytes,
+                response=AuditResponse.model_validate(payload["response"]),
+                claims_by_id={},
+                omissions_by_id={},
+                created_at=time.monotonic() - max(0.0, time.time() - created_at_epoch),
+                created_at_epoch=created_at_epoch,
+            )
+            self._apply_serialized_entry(entry, payload)
+        except (ValueError, TypeError, KeyError) as exc:
+            if local_entry is not None:
+                logger.warning(
+                    "Shared audit-session metadata is invalid for %s; using the local copy.",
+                    audit_id,
+                )
+                return local_entry
+            raise AuditCacheUnavailable("Stored audit session is malformed.") from exc
+
+        with self._lock:
+            self._evict_expired_locked(time.monotonic())
             self._store[audit_id] = entry
             self._store.move_to_end(audit_id)
             self._evict_over_budget_locked()
@@ -214,6 +348,10 @@ class AuditCache:
         with self._lock:
             self._evict_expired_locked(time.monotonic())
             return len(self._store)
+
+
+class AuditCacheUnavailable(RuntimeError):
+    """The shared audit-session cache could not be read or written."""
 
 
 @dataclass
@@ -332,6 +470,13 @@ audit_cache = AuditCache(
     max_size=settings.audit_cache_max_size,
     ttl_seconds=settings.audit_cache_ttl_seconds,
     max_bytes=settings.audit_cache_max_bytes,
+    shared_store=SharedAuditSessionStore(
+        url=("" if settings.offline_privacy_mode else settings.upstash_redis_rest_url),
+        token=("" if settings.offline_privacy_mode else settings.upstash_redis_rest_token),
+        ttl_seconds=settings.audit_cache_ttl_seconds,
+        max_size=settings.audit_cache_max_size,
+        max_bytes=settings.audit_cache_max_bytes,
+    ),
 )
 compare_cache = CompareCache(
     max_size=10,
@@ -590,6 +735,19 @@ app = FastAPI(
     version="0.5.0",
     lifespan=lifespan,
 )
+
+
+@app.exception_handler(AuditCacheUnavailable)
+async def _audit_cache_unavailable_handler(
+    _: Request, __: AuditCacheUnavailable
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": "Shared audit-session storage is temporarily unavailable. Please retry."
+        },
+    )
+
 
 CANONICAL_SITE_URL = "https://claimaudit-builder.me"
 _CANONICAL_HTML_PATHS = {"/", "/privacy"}
@@ -1179,7 +1337,7 @@ async def run_audit(
         source_is_photo=source_is_photo,
         source_text=source_text,
     )
-    audit_cache.put(
+    entry = audit_cache.put(
         audit_id=audit_id,
         pdf_bytes=pdf_bytes,
         response=response,
@@ -1188,6 +1346,7 @@ async def run_audit(
         source_kind=source_kind,
         sample_id=resolved_sample_id,
     )
+    await audit_cache.persist_entry(entry, include_pdf=True)
     return response
 
 
@@ -1465,7 +1624,7 @@ async def run_audit_stream(
                 source_is_photo=source_is_photo,
                 source_text=source_text,
             )
-            audit_cache.put(
+            entry = audit_cache.put(
                 audit_id=audit_id,
                 pdf_bytes=pdf_bytes,
                 response=response,
@@ -1474,6 +1633,7 @@ async def run_audit_stream(
                 source_kind=stream_source_kind,
                 sample_id=stream_sample_id,
             )
+            await audit_cache.persist_entry(entry, include_pdf=True)
 
             yield _format_sse("complete", response.model_dump(mode="json"))
 
@@ -1483,6 +1643,15 @@ async def run_audit_stream(
         except LLMClientError as exc:
             _refund_once()
             yield _format_sse("error", {"status": 502, "detail": str(exc)})
+        except AuditCacheUnavailable:
+            _refund_once()
+            yield _format_sse(
+                "error",
+                {
+                    "status": 503,
+                    "detail": "Shared audit-session storage is temporarily unavailable. Please retry.",
+                },
+            )
         except Exception as exc:
             _refund_once()
             yield _format_sse("error", {"status": 500, "detail": f"Audit stream error: {exc}"})
@@ -1508,11 +1677,11 @@ async def rewrite_corrected_summary(
     llm: LLMClient = Depends(get_llm_client),
 ) -> CorrectedSummaryResponse:
     """Generate a verified corrected brief fixing contradictions, removing unsupported claims, and adding omissions."""
-    entry = audit_cache.get(audit_id)
+    entry = await audit_cache.get_shared(audit_id)
     if entry is None:
         raise HTTPException(
             status_code=404,
-            detail="Audit session not found or expired from in-memory cache. Please re-run the audit.",
+            detail="Audit session not found or expired from the shared cache. Please re-run the audit.",
         )
 
     has_byok = bool((x_llm_api_key or "").strip())
@@ -1540,17 +1709,18 @@ async def rewrite_corrected_summary(
 
     if not has_byok:
         entry.cached_rewrite = result
+        await audit_cache.persist_entry(entry)
     return result
 
 
 @app.get("/api/audit/{audit_id}/export/pdf")
 async def export_audit_annotated_pdf(audit_id: str) -> Response:
     """Export the original PDF with an Apple-style Trust Score cover page and native highlights/comments."""
-    entry = audit_cache.get(audit_id)
+    entry = await audit_cache.get_shared(audit_id)
     if entry is None:
         raise HTTPException(
             status_code=404,
-            detail="Audit session not found or expired from in-memory cache. Please re-run the audit.",
+            detail="Audit session not found or expired from the shared cache. Please re-run the audit.",
         )
     try:
         annotated_bytes = await asyncio.to_thread(
@@ -1591,11 +1761,11 @@ async def reaudit_cached_document(
     llm: LLMClient = Depends(get_llm_client),
 ) -> AuditResponse:
     """Re-verify an edited or corrected brief against the same cached source PDF (closed loop)."""
-    entry = audit_cache.get(audit_id)
+    entry = await audit_cache.get_shared(audit_id)
     if entry is None:
         raise HTTPException(
             status_code=404,
-            detail="Audit session not found or expired from in-memory cache. Please re-run the audit.",
+            detail="Audit session not found or expired from the shared cache. Please re-run the audit.",
         )
 
     summary_clean = payload.summary_text.strip()
@@ -1656,7 +1826,7 @@ async def reaudit_cached_document(
     )
     response.source_page_range = entry.response.source_page_range
     response.original_page_count = entry.response.original_page_count
-    audit_cache.put(
+    new_entry = audit_cache.put(
         audit_id=new_audit_id,
         pdf_bytes=entry.pdf_bytes,
         response=response,
@@ -1666,6 +1836,7 @@ async def reaudit_cached_document(
         sample_id=entry.sample_id,
         is_reaudit=True,
     )
+    await audit_cache.persist_entry(new_entry, include_pdf=True)
     return response
 
 
@@ -1677,11 +1848,11 @@ async def ask_cached_document(
     llm: LLMClient = Depends(get_llm_client),
 ) -> AskDocumentResponse:
     """Answer a document question with deterministically verified, highlightable PDF citations."""
-    entry = audit_cache.get(audit_id)
+    entry = await audit_cache.get_shared(audit_id)
     if entry is None:
         raise HTTPException(
             status_code=404,
-            detail="Audit session not found or expired from in-memory cache. Please re-run the audit.",
+            detail="Audit session not found or expired from the shared cache. Please re-run the audit.",
         )
 
     question = payload.question.strip()
@@ -1747,6 +1918,9 @@ async def ask_cached_document(
         )
         entry.ask_citations_by_id[cid] = cite
         verified_citations.append(cite)
+
+    if verified_citations:
+        await audit_cache.persist_entry(entry)
 
     return AskDocumentResponse(
         audit_id=audit_id,
@@ -1867,7 +2041,7 @@ async def _audit_single_summary(
     )
     res.source_page_range = applied_page_range
     res.original_page_count = original_page_count
-    audit_cache.put(
+    entry = audit_cache.put(
         audit_id=audit_id,
         pdf_bytes=pdf_bytes,
         response=res,
@@ -1876,6 +2050,7 @@ async def _audit_single_summary(
         source_kind=source_kind,
         sample_id=sample_id,
     )
+    await audit_cache.persist_entry(entry, include_pdf=True)
     return res
 
 
@@ -2355,11 +2530,11 @@ async def get_highlighted_page(
     citation_id: Optional[str] = Query(default=None),
 ) -> Response:
     """Render a 1-indexed PDF page PNG with color-coded PyMuPDF highlight annotations."""
-    entry = audit_cache.get(audit_id)
+    entry = await audit_cache.get_shared(audit_id)
     if entry is None:
         raise HTTPException(
             status_code=404,
-            detail="Audit session not found or expired from in-memory cache. Please re-run the audit.",
+            detail="Audit session not found or expired from the shared cache. Please re-run the audit.",
         )
 
     if page_num < 1 or page_num > entry.response.page_count:
@@ -2452,11 +2627,11 @@ async def submit_audit_feedback(
     No document content, summary text, quotes, filenames, URLs, IP addresses, or free-form
     comments are stored — only fixed enum labels and deterministic verifier signals.
     """
-    entry = audit_cache.get(audit_id)
+    entry = await audit_cache.get_shared(audit_id)
     if entry is None:
         raise HTTPException(
             status_code=404,
-            detail="Audit session not found or expired (sessions stay in memory for up to 60 minutes).",
+            detail="Audit session not found or expired (sessions are cached for up to 60 minutes).",
         )
 
     claim: Optional[AuditedClaim] = None
@@ -2537,7 +2712,7 @@ _PRIVACY_HTML = """<!doctype html>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Privacy Policy — ClaimAudit</title>
-  <meta name="description" content="ClaimAudit Privacy Policy: stateless, zero-login PDF and AI summary verification with zero document storage." />
+  <meta name="description" content="ClaimAudit Privacy Policy: zero-login PDF and AI summary verification with short-lived audit-session caching and no permanent document archive." />
   <link rel="canonical" href="https://claimaudit-builder.me/privacy" />
   <style>
     :root { color-scheme: light; }
@@ -2589,16 +2764,16 @@ _PRIVACY_HTML = """<!doctype html>
       <p class="updated">Last updated: December 2026</p>
 
       <p>
-        ClaimAudit is a stateless, zero-login document verification tool designed to minimize data collection.
+        ClaimAudit is a zero-login document verification tool designed to minimize data collection.
         This policy applies to both the ClaimAudit web application (<code>claimaudit-builder.me</code>) and the
         ClaimAudit Chrome extension.
       </p>
 
-      <h2>1. Zero Accounts &amp; Zero Database Storage</h2>
+      <h2>1. Zero Accounts &amp; No Permanent Document Archive</h2>
       <ul>
         <li>ClaimAudit does not require user registration, login, names, or email addresses.</li>
-        <li>Uploaded PDFs, Word (.docx) files, document photos, fetched webpage text, and submitted summaries are <strong>never</strong> written to a permanent database or disk archive.</li>
-        <li>Active audit and comparison sessions are held transiently in server RAM solely to render highlighted PDF pages, answer follow-up questions, and export annotated PDFs. Cached sessions automatically expire within 60 minutes (or sooner when evicted by the bounded LRU cache or on server restart).</li>
+        <li>Uploaded PDFs, Word (.docx) files, document photos, fetched webpage text, and submitted summaries are <strong>never</strong> written to a permanent database or disk archive. When shared session caching is configured, audit PDFs, extracted document data, and audit results are temporarily stored in an access-controlled Upstash Redis cache so follow-up requests can reach the same session across service restarts and instances.</li>
+        <li>Shared audit sessions expire within 60 minutes and may be evicted sooner when the bounded cache reaches its size or byte limit. If shared caching is not configured or offline privacy mode is enabled, sessions remain in server RAM and are lost on process restart. A Redis outage may temporarily interrupt new audits or follow-up requests. Comparison sessions are held in server RAM and expire within 60 minutes.</li>
       </ul>
 
       <h2>2. Local Browser Storage</h2>

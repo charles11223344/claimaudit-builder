@@ -41,10 +41,12 @@ export function ScoreHeader({
   const [showFormula, setShowFormula] = useState(false);
   const [showSummary, setShowSummary] = useState(false);
 
+  const needsReviewCount = audit.counts.needs_review ?? 0;
   const hasFixableIssues =
     audit.counts.contradicted > 0 ||
     audit.counts.partial > 0 ||
     audit.counts.unsupported > 0 ||
+    needsReviewCount > 0 ||
     (audit.omissions?.length ?? 0) > 0;
 
   const palette = getScorePalette(audit.trust_score);
@@ -70,6 +72,9 @@ export function ScoreHeader({
       : []),
     ...(counts.unsupported > 0
       ? [{ key: "UNSUPPORTED" as const, label: t("Unsupported", "无依据"), count: counts.unsupported, dot: "bg-[#8e8e93]" }]
+      : []),
+    ...(needsReviewCount > 0
+      ? [{ key: "NEEDS_REVIEW" as const, label: t("Needs review", "待复核"), count: needsReviewCount, dot: "bg-[#ff9500]" }]
       : []),
     ...(counts.partial > 0
       ? [{ key: "PARTIAL" as const, label: t("Partial", "部分一致"), count: counts.partial, dot: "bg-[#ff9500]" }]
@@ -156,8 +161,8 @@ export function ScoreHeader({
                     </p>
                     <p className="mt-1.5 text-[11px] text-white/55">
                       {t(
-                        `Opinions (${counts.opinion}) are excluded. Omitted risks (${omissionCount}) are listed separately.`,
-                        `主观观点（${counts.opinion}）不计入分母，遗漏风险（${omissionCount}）单独列出。`
+                        `Opinions (${counts.opinion}) and citation-review items (${needsReviewCount}) are excluded. Omitted risks (${omissionCount}) are listed separately.`,
+                        `主观观点（${counts.opinion}）和待复核引用（${needsReviewCount}）不计入分母，遗漏风险（${omissionCount}）单独列出。`
                       )}
                     </p>
                   </div>

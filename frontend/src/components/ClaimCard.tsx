@@ -68,6 +68,16 @@ const VERDICT_META: Record<
     selectedClass:
       "bg-white border-black/20 ring-2 ring-black/[0.06] shadow-[0_8px_24px_-14px_rgba(0,0,0,0.16)]",
   },
+  NEEDS_REVIEW: {
+    label: "Needs review",
+    labelZh: "待复核",
+    dot: "bg-[#ff9500]",
+    pillBg: "bg-[#ff9500]/12",
+    pillText: "text-[#b45309]",
+    bar: "bg-[#ff9500]",
+    selectedClass:
+      "bg-white border-[#ff9500]/45 ring-2 ring-[#ff9500]/16 shadow-[0_8px_24px_-12px_rgba(255,149,0,0.22)]",
+  },
   OPINION: {
     label: "Opinion",
     labelZh: "主观观点",
@@ -155,7 +165,7 @@ export function ClaimCard({
             </span>
           ) : claim.unverified_citation ? (
             <span className="text-[11px] font-medium text-[#b45309]">
-              {t("Unverified citation", "引文未核实")}
+              {t("Citation unverified · Needs review", "引用未核实 · 待复核")}
             </span>
           ) : (
             <span className="text-[11px] text-[#86868b]">

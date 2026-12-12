@@ -36,6 +36,7 @@ const VERDICT_OPTIONS: { key: Verdict; label: string; labelZh: string }[] = [
   { key: "PARTIAL", label: "Partial", labelZh: "部分一致" },
   { key: "CONTRADICTED", label: "Contradicted", labelZh: "矛盾" },
   { key: "UNSUPPORTED", label: "Unsupported", labelZh: "无依据" },
+  { key: "NEEDS_REVIEW", label: "Needs review", labelZh: "待复核" },
   { key: "OPINION", label: "Opinion", labelZh: "观点" },
 ];
 

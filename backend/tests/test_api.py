@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import fitz
 import pytest
@@ -33,6 +33,7 @@ from backend.app.verifier import compute_trust_score, verify_claim_proposal
 @pytest.fixture(autouse=True)
 def reset_runtime_state(monkeypatch):
     """Ensure clean cache, quota counters, and MOCK_LLM=true by default for API tests."""
+    monkeypatch.setattr(audit_cache, "_shared_store", None)
     audit_cache.clear()
     quota_tracker.reset()
     monkeypatch.setattr(settings, "mock_llm", True)
@@ -79,6 +80,20 @@ def _make_custom_pdf(pages_spec: list[tuple[str, list[list[str]] | None]]) -> by
         return doc.tobytes()
     finally:
         doc.close()
+
+
+def _retriever_with_initial_top_three(document: ExtractedDocument):
+    base_retriever = DocumentRetriever(document)
+
+    class _StagedRetriever:
+        def format_context_for_claim(self, claim_text: str, top_k: int = 3):
+            if top_k == 3:
+                return base_retriever.format_pages(document.pages[:3]), [
+                    page.page_number for page in document.pages[:3]
+                ]
+            return base_retriever.format_context_for_claim(claim_text, top_k=top_k)
+
+    return cast(DocumentRetriever, _StagedRetriever())
 
 
 # ---------------------------------------------------------------------------
@@ -563,8 +578,213 @@ def test_llm_client_rejects_unverifiable_citation_repair():
 
     assert len(fake_completions.calls) == 2
     assert proposal.evidence_quote == "Electronic requests must use secure encryption."
-    assert audited.verdict == Verdict.UNSUPPORTED
+    assert audited.verdict == Verdict.NEEDS_REVIEW
     assert audited.citation_verified is False
+    assert audited.unverified_citation is True
+
+
+def test_llm_client_retries_unsupported_claim_with_full_document_context():
+    target_quote = "Page 6: The study enrolled 412 participants across 18 clinics."
+    document = extract_pdf(
+        _make_custom_pdf(
+            [
+                ("Page 1: Corporate governance and board responsibilities.", None),
+                ("Page 2: Office locations and facilities overview.", None),
+                ("Page 3: Procurement policies and vendor onboarding.", None),
+                ("Page 4: Marketing plans and customer communication.", None),
+                ("Page 5: Information security and access controls.", None),
+                (target_quote, None),
+                ("Page 7: Glossary and definitions.", None),
+                ("Page 8: Appendix and acknowledgements.", None),
+            ]
+        )
+    )
+    staged_retriever = _retriever_with_initial_top_three(document)
+
+    claim = RawDecomposedClaim(
+        id="c_enrollment",
+        claim_text="The study enrolled 412 participants across 18 clinics.",
+        claim_type=ClaimType.NUMERIC,
+        claimed_value="412 participants / 18 clinics",
+    )
+    fake_completions = _FakeCompletions(
+        [
+            json.dumps(
+                {
+                    "verdict": "UNSUPPORTED",
+                    "page_number": None,
+                    "evidence_quote": None,
+                    "explanation": "No evidence found in the retrieved pages.",
+                }
+            ),
+            json.dumps(
+                {
+                    "verdict": "SUPPORTED",
+                    "page_number": 6,
+                    "evidence_quote": target_quote,
+                    "explanation": "The study enrolled 412 participants across 18 clinics.",
+                }
+            ),
+        ]
+    )
+    llm = LLMClient(
+        api_key="test-key",
+        model="gpt-4o-mini",
+        mock_llm=False,
+        openai_client=SimpleNamespace(
+            chat=SimpleNamespace(completions=fake_completions)
+        ),
+    )
+
+    proposal = asyncio.run(
+        llm.verify_single_claim(claim, document, staged_retriever)
+    )
+    audited = verify_claim_proposal(proposal, document, audit_id="audit-expanded-search")
+
+    assert len(fake_completions.calls) == 2
+    assert "Page 6" in fake_completions.calls[1]["messages"][1]["content"]
+    assert proposal.verdict == Verdict.SUPPORTED
+    assert audited.verdict == Verdict.SUPPORTED
+    assert audited.citation_verified is True
+
+
+def test_llm_client_retries_unanchored_evidence_with_full_document_context():
+    target_quote = "The study enrolled 412 participants across 18 clinics."
+    document = extract_pdf(
+        _make_custom_pdf(
+            [
+                ("Page 1: Corporate governance and board responsibilities.", None),
+                ("Page 2: Office locations and facilities overview.", None),
+                ("Page 3: Procurement policies and vendor onboarding.", None),
+                ("Page 4: Marketing plans and customer communication.", None),
+                ("Page 5: Information security and access controls.", None),
+                (target_quote, None),
+                ("Page 7: Glossary and definitions.", None),
+                ("Page 8: Appendix and acknowledgements.", None),
+            ]
+        )
+    )
+    claim = RawDecomposedClaim(
+        id="c_enrollment",
+        claim_text=target_quote,
+        claim_type=ClaimType.NUMERIC,
+        claimed_value="412 participants / 18 clinics",
+    )
+    fake_completions = _FakeCompletions(
+        [
+            json.dumps(
+                {
+                    "verdict": "SUPPORTED",
+                    "page_number": 6,
+                    "evidence_quote": (
+                        "The research included four hundred twelve individuals "
+                        "from eighteen medical centers."
+                    ),
+                    "explanation": "The study reports this enrollment figure.",
+                }
+            ),
+            json.dumps(
+                {
+                    "page_number": 1,
+                    "evidence_quote": "A fabricated sentence absent from the document.",
+                }
+            ),
+            json.dumps(
+                {
+                    "verdict": "SUPPORTED",
+                    "page_number": 6,
+                    "evidence_quote": target_quote,
+                    "explanation": "The study enrolled 412 participants across 18 clinics.",
+                }
+            ),
+        ]
+    )
+    llm = LLMClient(
+        api_key="test-key",
+        model="gpt-4o-mini",
+        mock_llm=False,
+        openai_client=SimpleNamespace(
+            chat=SimpleNamespace(completions=fake_completions)
+        ),
+    )
+
+    proposal = asyncio.run(
+        llm.verify_single_claim(
+            claim,
+            document,
+            _retriever_with_initial_top_three(document),
+        )
+    )
+    audited = verify_claim_proposal(
+        proposal, document, audit_id="audit-expanded-citation-repair"
+    )
+
+    assert len(fake_completions.calls) == 3
+    assert "=== PAGE 6 ===" in fake_completions.calls[2]["messages"][1]["content"]
+    assert proposal.verdict == Verdict.SUPPORTED
+    assert audited.citation_verified is True
+    assert audited.verdict == Verdict.SUPPORTED
+
+
+def test_llm_client_returns_unsupported_only_after_expanded_search():
+    document = extract_pdf(
+        _make_custom_pdf(
+            [
+                (f"Page {page}: Unrelated administrative content and procedures.", None)
+                for page in range(1, 9)
+            ]
+        )
+    )
+    claim = RawDecomposedClaim(
+        id="c_missing",
+        claim_text="The report states that the facility opened in 2042.",
+        claim_type=ClaimType.DATE,
+        claimed_value="2042",
+    )
+    fake_completions = _FakeCompletions(
+        [
+            json.dumps(
+                {
+                    "verdict": "UNSUPPORTED",
+                    "page_number": None,
+                    "evidence_quote": None,
+                    "explanation": "No evidence found in the retrieved pages.",
+                }
+            ),
+            json.dumps(
+                {
+                    "verdict": "UNSUPPORTED",
+                    "page_number": None,
+                    "evidence_quote": None,
+                    "explanation": "No evidence found after reviewing all pages.",
+                }
+            ),
+        ]
+    )
+    llm = LLMClient(
+        api_key="test-key",
+        model="gpt-4o-mini",
+        mock_llm=False,
+        openai_client=SimpleNamespace(
+            chat=SimpleNamespace(completions=fake_completions)
+        ),
+    )
+
+    proposal = asyncio.run(
+        llm.verify_single_claim(
+            claim,
+            document,
+            _retriever_with_initial_top_three(document),
+        )
+    )
+    audited = verify_claim_proposal(
+        proposal, document, audit_id="audit-expanded-unsupported"
+    )
+
+    assert len(fake_completions.calls) == 2
+    assert "Page 8" in fake_completions.calls[1]["messages"][1]["content"]
+    assert audited.verdict == Verdict.UNSUPPORTED
+    assert audited.unverified_citation is False
 
 
 def test_llm_client_verify_claims_respects_semaphore_concurrency_limit():
