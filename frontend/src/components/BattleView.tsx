@@ -46,6 +46,7 @@ function ContestantCard({
   const unsupported = audit.claims.filter(
     (c) => c.verdict === "UNSUPPORTED" || c.verdict === "PARTIAL"
   );
+  const needsReview = audit.claims.filter((c) => c.verdict === "NEEDS_REVIEW");
   const omissions = audit.omissions ?? [];
 
   return (
@@ -109,7 +110,7 @@ function ContestantCard({
       </div>
 
       {/* Stat Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center">
         <div className="rounded-2xl bg-[#34c759]/[0.1] py-2.5 px-2">
           <div className="font-mono text-[19px] font-bold text-[#15803d] tabular-nums">
             {audit.counts.supported}
@@ -142,11 +143,19 @@ function ContestantCard({
             {t("Unsupported", "存疑")}
           </div>
         </div>
+        <div className="rounded-2xl bg-[#ff9500]/[0.1] py-2.5 px-2">
+          <div className="font-mono text-[19px] font-bold text-[#b45309] tabular-nums">
+            {needsReview.length}
+          </div>
+          <div className="text-[10.5px] font-medium text-[#b45309]">
+            {t("Needs review", "待复核")}
+          </div>
+        </div>
       </div>
 
       {/* Flagged Issues */}
       <div className="space-y-2">
-        {contradictions.length === 0 && omissions.length === 0 && unsupported.length === 0 ? (
+        {contradictions.length === 0 && omissions.length === 0 && unsupported.length === 0 && needsReview.length === 0 ? (
           <div className="rounded-2xl bg-[#34c759]/[0.07] border border-[#34c759]/20 px-3.5 py-3 text-[12.5px] text-[#15803d]">
             {t(
               "All verifiable claims grounded with zero omissions.",
@@ -204,6 +213,17 @@ function ContestantCard({
                   {c.verdict === "PARTIAL"
                     ? t("Partial", "部分一致")
                     : t("Unsupported", "无依据")}
+                </span>
+                <p className="text-[#1d1d1f] leading-snug">{c.claim_text}</p>
+              </div>
+            ))}
+            {needsReview.map((c) => (
+              <div
+                key={c.id}
+                className="rounded-2xl bg-[#ff9500]/[0.06] border border-[#ff9500]/20 px-3.5 py-2.5 space-y-0.5 text-[12px]"
+              >
+                <span className="font-semibold text-[#b45309] text-[10.5px] uppercase">
+                  {t("Citation unverified · Needs review", "引用未核实 · 待复核")}
                 </span>
                 <p className="text-[#1d1d1f] leading-snug">{c.claim_text}</p>
               </div>

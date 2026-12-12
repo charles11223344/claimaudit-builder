@@ -35,7 +35,12 @@ export function buildAuditEmailDraft(
     ? audit.claims.filter((c) => c.verdict === "CONTRADICTED")
     : [];
   const otherIssues = includePartialUnsupported
-    ? audit.claims.filter((c) => c.verdict === "PARTIAL" || c.verdict === "UNSUPPORTED")
+    ? audit.claims.filter(
+        (c) =>
+          c.verdict === "PARTIAL" ||
+          c.verdict === "UNSUPPORTED" ||
+          c.verdict === "NEEDS_REVIEW"
+      )
     : [];
   const omissions = includeOmissions ? audit.omissions ?? [] : [];
 
@@ -108,7 +113,12 @@ export function buildAuditEmailDraft(
       lines.push("【三、原文未找到依据或表述不完整的部分】");
       for (const c of otherIssues) {
         const pageTag = c.page_number ? `（第 ${c.page_number} 页）` : "";
-        const label = c.verdict === "PARTIAL" ? "部分一致" : "缺少原文依据";
+        const label =
+          c.verdict === "PARTIAL"
+            ? "部分一致"
+            : c.verdict === "NEEDS_REVIEW"
+              ? "引用未核实，待复核"
+              : "缺少原文依据";
         lines.push(`${idx}. [${label}] ${c.claim_text}${pageTag}`);
         if (c.explanation) lines.push(`   说明：${c.explanation}`);
         idx += 1;
@@ -345,7 +355,12 @@ export function buildAuditEmailDraft(
     lines.push(`${secNum}. Items Needing Supporting Evidence / Clarification`);
     for (const c of otherIssues) {
       const pageTag = c.page_number ? ` (Page ${c.page_number})` : "";
-      const tag = c.verdict === "PARTIAL" ? "Partial" : "Unsupported";
+      const tag =
+        c.verdict === "PARTIAL"
+          ? "Partial"
+          : c.verdict === "NEEDS_REVIEW"
+            ? "Citation unverified — needs review"
+            : "Unsupported";
       lines.push(`   • ${idx}. [${tag}] ${c.claim_text}${pageTag}`);
       if (c.explanation) lines.push(`     Note: ${c.explanation}`);
       idx += 1;

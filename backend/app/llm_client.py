@@ -174,8 +174,9 @@ Strict Rules:
 2. Fix EVERY CONTRADICTED or PARTIAL claim using ONLY the verified source_value and verified evidence_quote.
 3. COMPLETELY REMOVE all UNSUPPORTED claims (never repeat fabricated figures or unverified events).
 4. Omit subjective OPINION hype unless needed for neutral framing.
-5. Explicitly disclose all verified OMITTED material risks/penalties/limitations in clear, concise prose.
-6. Return ONLY valid JSON matching:
+5. Do not present NEEDS_REVIEW claims as facts; omit them pending citation review.
+6. Explicitly disclose all verified OMITTED material risks/penalties/limitations in clear, concise prose.
+7. Return ONLY valid JSON matching:
 {
   "corrected_summary": "A crisp, publication-ready corrected summary paragraph (5-8 sentences).",
   "changes_applied": ["Short bullet describing each fix, removal, or added disclosure"]
@@ -827,14 +828,16 @@ class LLMClient:
         context_text, retrieved_pages = retriever.format_context_for_claim(
             claim.claim_text, top_k=3
         )
-        user_prompt = (
-            f"Document Title: {document.title}\n"
-            f"Pages Provided: {retrieved_pages}\n\n"
-            f"Claim ID: {claim.id}\n"
-            f"Claim Type: {claim.claim_type.value}\n"
-            f"Claim Text: {claim.claim_text}\n\n"
-            f"Source Context:\n{context_text}"
-        )
+
+        def _build_verify_prompt(source_context: str, page_numbers: list[int]) -> str:
+            return (
+                f"Document Title: {document.title}\n"
+                f"Pages Provided: {page_numbers}\n\n"
+                f"Claim ID: {claim.id}\n"
+                f"Claim Type: {claim.claim_type.value}\n"
+                f"Claim Text: {claim.claim_text}\n\n"
+                f"Source Context:\n{source_context}"
+            )
 
         def _parse(data: dict[str, Any]) -> RawLLMVerification:
             verdict = _parse_verdict(data.get("verdict"))
@@ -877,7 +880,10 @@ class LLMClient:
                 explanation=explanation,
             )
 
-        async def _verify_with_citation_repair() -> RawLLMVerification:
+        async def _verify_with_citation_repair(
+            source_context: str, page_numbers: list[int]
+        ) -> RawLLMVerification:
+            user_prompt = _build_verify_prompt(source_context, page_numbers)
             proposal = await self._call_json_with_retry(
                 _VERIFY_SYSTEM_PROMPT, user_prompt, _parse
             )
@@ -903,7 +909,7 @@ class LLMClient:
                 f"Existing verdict: {proposal.verdict.value}\n"
                 f"Existing explanation: {proposal.explanation}\n"
                 f"Unverified quote to repair: {proposal.evidence_quote or 'null'}\n\n"
-                f"Source Context:\n{context_text}"
+                f"Source Context:\n{source_context}"
             )
 
             def _parse_repair(
@@ -949,10 +955,47 @@ class LLMClient:
                 }
             )
 
+        async def _verify_with_expanded_context() -> RawLLMVerification:
+            proposal = await _verify_with_citation_repair(context_text, retrieved_pages)
+            proposal_anchor = verify_quote_against_document(
+                quote=proposal.evidence_quote,
+                claimed_page=proposal.page_number,
+                document=document,
+            )
+            has_unverified_quote = bool(
+                proposal.evidence_quote and not proposal_anchor.verified
+            )
+            needs_expansion = proposal.verdict == Verdict.UNSUPPORTED or (
+                proposal.verdict
+                in (Verdict.SUPPORTED, Verdict.PARTIAL, Verdict.CONTRADICTED)
+                and not proposal_anchor.verified
+            )
+            if not needs_expansion:
+                return proposal
+
+            expanded_context, expanded_pages = retriever.format_context_for_claim(
+                claim.claim_text, top_k=len(document.pages)
+            )
+            if set(expanded_pages) == set(retrieved_pages):
+                return proposal
+
+            expanded_proposal = await _verify_with_citation_repair(
+                expanded_context, expanded_pages
+            )
+            # Preserve an attempted but unanchored citation for manual review rather
+            # than turning a failed quote match into a document-level absence claim.
+            if (
+                has_unverified_quote
+                and expanded_proposal.verdict == Verdict.UNSUPPORTED
+                and not expanded_proposal.evidence_quote
+            ):
+                return proposal
+            return expanded_proposal
+
         if semaphore is not None:
             async with semaphore:
-                return await _verify_with_citation_repair()
-        return await _verify_with_citation_repair()
+                return await _verify_with_expanded_context()
+        return await _verify_with_expanded_context()
 
     async def verify_claims(
         self,
@@ -986,6 +1029,7 @@ class LLMClient:
             c for c in audit.claims if c.verdict in (Verdict.CONTRADICTED, Verdict.PARTIAL)
         ]
         unsupported = [c for c in audit.claims if c.verdict == Verdict.UNSUPPORTED]
+        needs_review = [c for c in audit.claims if c.verdict == Verdict.NEEDS_REVIEW]
         supported = [c for c in audit.claims if c.verdict == Verdict.SUPPORTED]
         omissions = list(audit.omissions or [])
 
@@ -1010,6 +1054,10 @@ class LLMClient:
 
         payload_lines.append("\nUNSUPPORTED CLAIMS (MUST REMOVE COMPLETELY):")
         for c in unsupported:
+            payload_lines.append(f"- [{c.id}] {c.claim_text}")
+
+        payload_lines.append("\nNEEDS REVIEW (DO NOT PRESENT AS FACT; OMIT PENDING CITATION REVIEW):")
+        for c in needs_review:
             payload_lines.append(f"- [{c.id}] {c.claim_text}")
 
         payload_lines.append("\nVERIFIED OMITTED MATERIAL RISKS (MUST DISCLOSE):")
@@ -2110,6 +2158,9 @@ def _deterministic_corrected_summary(audit: AuditResponse) -> CorrectedSummaryRe
             unsupported_removed += 1
             preview = claim.claim_text[:72].rstrip(".") + ("…" if len(claim.claim_text) > 72 else "")
             changes.append(f"Removed unsupported claim: \"{preview}\"")
+        elif claim.verdict == Verdict.NEEDS_REVIEW:
+            preview = claim.claim_text[:72].rstrip(".") + ("…" if len(claim.claim_text) > 72 else "")
+            changes.append(f"Omitted pending citation review: \"{preview}\"")
 
     omissions_added = 0
     for omission in audit.omissions:

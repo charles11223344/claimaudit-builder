@@ -249,15 +249,16 @@ export function downloadAuditShareCard(
   ctx.textAlign = "center";
   ctx.fillText("TRUST SCORE", 227, 468);
 
-  // Right: 4 metric boxes
+  // Right: five outcome counters
   const stats = [
     { label: "SUPPORTED", val: audit.counts.supported, color: "#15803d", bg: "rgba(52,199,89,0.11)" },
     { label: "CONTRADICTED", val: audit.counts.contradicted, color: "#c81e1e", bg: "rgba(255,59,48,0.10)" },
     { label: "OMITTED RISKS", val: audit.omissions.length, color: "#7e22ce", bg: "rgba(175,82,222,0.11)" },
     { label: "UNSUPPORTED", val: audit.counts.unsupported + audit.counts.partial, color: "#b45309", bg: "rgba(255,149,0,0.11)" },
+    { label: "NEEDS REVIEW", val: audit.counts.needs_review ?? 0, color: "#b45309", bg: "rgba(255,149,0,0.11)" },
   ];
-  const boxW = 171;
-  const gap = 12;
+  const boxW = 137;
+  const gap = 9;
   stats.forEach((st, i) => {
     const x = 398 + i * (boxW + gap);
     roundRect(ctx, x, 218, boxW, 92, 18);
@@ -427,16 +428,17 @@ export function downloadBattleShareCard(
     // Score Ring
     drawScoreRing(ctx, s.x + 110, cardY + 172, 68, 13, s.entry.audit.trust_score, 44);
 
-    // 4 clean verdict rows on right side of ring
+    // Compact verdict rows on right side of ring
     const a = s.entry.audit;
     const rows = [
       { k: "Supported", v: a.counts.supported, c: "#15803d" },
       { k: "Contradicted", v: a.counts.contradicted, c: "#c81e1e" },
       { k: "Omitted risks", v: a.omissions.length, c: "#7e22ce" },
       { k: "Unsupported", v: a.counts.unsupported + a.counts.partial, c: "#b45309" },
+      { k: "Needs review", v: a.counts.needs_review ?? 0, c: "#b45309" },
     ];
     rows.forEach((r, i) => {
-      const ry = cardY + 102 + i * 44;
+      const ry = cardY + 100 + i * 36;
       roundRect(ctx, s.x + 204, ry, 258, 34, 10);
       ctx.fillStyle = "rgba(255,255,255,0.9)";
       ctx.fill();

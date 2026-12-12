@@ -22,6 +22,7 @@ from backend.app.verifier import (
     build_audit_response,
     build_numeric_diff,
     compute_trust_score,
+    tally_claim_counts,
     verify_claim_proposal,
     verify_omission_proposals,
     verify_quote_against_document,
@@ -112,7 +113,7 @@ def test_table_quote_verifies_on_page_2(earnings_doc):
     assert res.match_confidence >= 0.85
 
 
-def test_hallucinated_quote_downgrades_verdict_to_unsupported(earnings_doc):
+def test_unverified_citation_is_needs_review_not_unsupported(earnings_doc):
     hallucinated_proposal = RawLLMVerification(
         id="c_hallucinated",
         claim_text="Management raised FY 2027 revenue guidance to $20.5 billion.",
@@ -128,10 +129,20 @@ def test_hallucinated_quote_downgrades_verdict_to_unsupported(earnings_doc):
 
     assert audited.citation_verified is False
     assert audited.unverified_citation is True
-    assert audited.verdict == Verdict.UNSUPPORTED
+    assert audited.verdict == Verdict.NEEDS_REVIEW
     assert audited.page_number is None
     assert audited.highlight_image_url is None
-    assert "downgraded to UNSUPPORTED" in audited.explanation
+    assert "manual review" in audited.explanation
+
+    counts = tally_claim_counts([audited])
+    assert counts.needs_review == 1
+    assert counts.unsupported == 0
+    assert counts.total_verifiable == 0
+
+    # Review items do not depress the score or count as unsupported evidence.
+    assert compute_trust_score(
+        ClaimCounts(supported=1, needs_review=1, total_verifiable=1)
+    ) == 100
 
 
 def test_reanchored_claim_updates_highlight_url_and_records_original_page(earnings_doc):

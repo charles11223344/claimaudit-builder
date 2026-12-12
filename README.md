@@ -13,7 +13,7 @@
 > **Live App:** **[https://claimaudit-builder.me](https://claimaudit-builder.me)** · Render mirror: **[https://claimaudit-builder.onrender.com](https://claimaudit-builder.onrender.com)**  
 > *(Hosted on Render Free Tier — first load after idle may take ~30s to wake up. Built-in sample demos are instant and free; custom uploads include free daily live AI audits or unlimited audits via access code / optional own API key.)*
 
-ClaimAudit is a stateless, zero-login web app, PWA, and Chrome Side Panel extension that verifies summaries against source documents (`.pdf`, `.docx`, multi-page camera photos, or public webpage URLs). It decomposes summaries into atomic claims, checks every cited quote deterministically in Python, highlights numeric mismatches (`Claimed` vs. `Source`), reverse-scans for omitted high-risk clauses, compares two document versions side by side, answers grounded follow-up questions with verified page citations, and exports the original PDF with native highlight annotations, hover comments, and a Trust Score cover page.
+ClaimAudit is a zero-login web app, PWA, and Chrome Side Panel extension that verifies summaries against source documents (`.pdf`, `.docx`, multi-page camera photos, or public webpage URLs). It decomposes summaries into atomic claims, checks every cited quote deterministically in Python, highlights numeric mismatches (`Claimed` vs. `Source`), reverse-scans for omitted high-risk clauses, compares two document versions side by side, answers grounded follow-up questions with verified page citations, and exports the original PDF with native highlight annotations, hover comments, and a Trust Score cover page.
 
 ![ClaimAudit Split-Screen Verification Demo](docs/screenshot.png)
 
@@ -135,8 +135,8 @@ LLM_FALLBACK_MODEL=openai/gpt-4o-mini
    Upload two versions of a lease, contract, policy, or earnings report (`POST /api/compare`)—or launch the built-in 1-click **Lease 2026 → 2027 Renewal** comparison—to catch rent/fee hikes, shortened grace periods, removed benefits, and newly added clauses with verified red (v1) and green (v2) page highlights.
 7. **Multi-Format Inputs, Bilingual OCR & Camera Capture**  
    Accepts **PDF** (`.pdf`), **Word** (`.docx` via pure-stdlib OOXML conversion), **public webpage or remote PDF URLs** (with strict SSRF IP/redirect protection), and **multi-page phone camera photos** (`.jpg`, `.png`, `.webp` with client-side compression and EXIF rotation). Combines **English + Simplified Chinese Tesseract OCR** (`eng+chi_sim` in `Dockerfile`) with automatic **Vision LLM OCR** fallback. Summary text is optional—leaving it blank automatically generates and audits a summary.
-8. **Stateless, Zero-Login Privacy & Client-Side History**  
-   No database and no login. Stores active audit and comparison sessions in bounded in-memory LRU/TTL caches (`60 min` TTL) and saves the 10 most recent audit summaries locally in your browser (`localStorage`). Includes per-visitor and global daily live-AI quotas, constant-time access passcodes (`X-Access-Code` / `/?code=...`), optional header-only BYOK (`X-LLM-API-Key`), and a hosted privacy policy at `/privacy`.
+8. **Short-Lived Sessions, Zero-Login Privacy & Client-Side History**
+   No login or permanent document archive. Active audit sessions use the configured shared Upstash Redis cache (`60 min` TTL) so follow-up requests survive service restarts; without Redis or in offline privacy mode, they stay in bounded server memory. Comparison sessions remain in memory. The 10 most recent audit summaries are saved locally in your browser (`localStorage`). Includes per-visitor and global daily live-AI quotas, constant-time access passcodes (`X-Access-Code` / `/?code=...`), optional header-only BYOK (`X-LLM-API-Key`), and a hosted privacy policy at `/privacy`.
 9. **Side-by-Side Numeric Diff & Deterministic Trust Score**  
    Currencies, percentages, sample sizes (`N=`), `p`-values, dates, and notice periods are extracted into explicit **Claimed vs. Source** diffs, while the Trust Score is computed strictly in Python (excluding `OPINION` statements):
    ```text
@@ -363,7 +363,7 @@ npm --prefix frontend run build
 - **OCR Speed & Complex Scans**: Scanned image-only PDFs automatically fall back to Tesseract OCR when installed (pre-installed in `Dockerfile`), though degraded photos or skewed multi-column tables can reduce extraction accuracy compared with native digital PDFs.
 - **Complex Cross-Page / Multi-Table Arithmetic**: Single-page factual, tabular, and numeric discrepancies are caught reliably, but derived multi-step calculations combining footnotes and distant appendices may still require human review.
 - **Citation Grounding vs. Semantic Judgment**: The Python verifier guarantees that every verified quote appears on the displayed page (>= 85% normalized match + numeric integrity). Subtle semantic entailment and causal nuance still depend on the configured LLM.
-- **Ephemeral In-Memory Cache**: Audits are stored in an in-memory LRU cache (`max 20` sessions, `120 MB` RAM cap, `60 min` TTL; compare cache `60 MB` cap) with upload limits (`30 MB`, `30 pages`, `25 claims`) and no persistent database. BYOK keys passed in request headers are never stored or logged.
+- **Short-Lived Session Cache**: Audits use the configured shared Upstash Redis cache (`max 20` sessions, `120 MB` encoded-data cap, `60 min` TTL) or a bounded in-memory fallback; comparison sessions use an in-memory cache (`60 MB` cap). Upload limits are `30 MB`, `30 pages`, and `25 claims`. BYOK keys passed in request headers are never stored or logged.
 
 ---
 

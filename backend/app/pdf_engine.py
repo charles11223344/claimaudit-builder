@@ -43,6 +43,7 @@ VERDICT_HIGHLIGHT_COLORS: dict[Verdict, tuple[float, float, float]] = {
     Verdict.CONTRADICTED: (0.94, 0.27, 0.27),   # Crimson red
     Verdict.PARTIAL: (0.96, 0.62, 0.04),        # Warm amber
     Verdict.UNSUPPORTED: (0.58, 0.64, 0.72),    # Neutral slate
+    Verdict.NEEDS_REVIEW: (0.96, 0.62, 0.04),    # Warm amber
     Verdict.OPINION: (0.58, 0.64, 0.72),        # Neutral slate
 }
 
@@ -1153,10 +1154,11 @@ def export_annotated_pdf(pdf_bytes: bytes, audit: AuditResponse) -> bytes:
             ("Contradicted", audit.counts.contradicted, VERDICT_HIGHLIGHT_COLORS[Verdict.CONTRADICTED]),
             ("Partial", audit.counts.partial, VERDICT_HIGHLIGHT_COLORS[Verdict.PARTIAL]),
             ("Unsupported", audit.counts.unsupported, VERDICT_HIGHLIGHT_COLORS[Verdict.UNSUPPORTED]),
+            ("Needs review", audit.counts.needs_review, VERDICT_HIGHLIGHT_COLORS[Verdict.NEEDS_REVIEW]),
             ("Omitted", len(audit.omissions), OMISSION_HIGHLIGHT_COLOR),
         ]
         lx = 42.0
-        card_w = (528.0 - 4 * 8.0) / 5.0
+        card_w = (528.0 - 5 * 8.0) / 6.0
         for label, count, rgb in legend_items:
             cover.draw_rect(
                 fitz.Rect(lx, 194, lx + card_w, 244),
@@ -1202,7 +1204,12 @@ def export_annotated_pdf(pdf_bytes: bytes, audit: AuditResponse) -> bytes:
 
         entries: list[tuple[str, tuple[float, float, float], str, str]] = []
         for c in audit.claims:
-            if c.verdict in (Verdict.CONTRADICTED, Verdict.PARTIAL, Verdict.UNSUPPORTED):
+            if c.verdict in (
+                Verdict.CONTRADICTED,
+                Verdict.PARTIAL,
+                Verdict.UNSUPPORTED,
+                Verdict.NEEDS_REVIEW,
+            ):
                 pg = f"p.{c.page_number}" if c.page_number else "-"
                 diff_note = (
                     f"  [{c.claimed_value} -> {c.source_value}]"

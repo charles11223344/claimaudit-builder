@@ -44,6 +44,7 @@ def _make_simple_pdf(text: str) -> bytes:
 
 @pytest.fixture()
 def isolated_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(main_mod.audit_cache, "_shared_store", None)
     monkeypatch.setattr(settings, "mock_llm", True)
     monkeypatch.setattr(settings, "owner_access_code", "secret-owner-pass")
     monkeypatch.setattr(settings, "access_codes", "")

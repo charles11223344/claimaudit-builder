@@ -5,6 +5,7 @@ export type Verdict =
   | "PARTIAL"
   | "CONTRADICTED"
   | "UNSUPPORTED"
+  | "NEEDS_REVIEW"
   | "OPINION";
 
 export type ClaimType =
@@ -78,6 +79,7 @@ export interface ClaimCounts {
   partial: number;
   contradicted: number;
   unsupported: number;
+  needs_review: number;
   opinion: number;
   total_verifiable: number;
 }
