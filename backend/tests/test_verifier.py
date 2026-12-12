@@ -247,6 +247,34 @@ def test_verified_numeric_mismatch_overrides_supported_verdict():
     assert correctly_supported.verdict == Verdict.SUPPORTED
 
 
+def test_numeric_discrepancy_overrides_supported_with_multiple_source_values():
+    quote = "The September unemployment rate was 4.2%, down from 4.4% in August."
+    document = ExtractedDocument(
+        title="Employment report",
+        page_count=1,
+        pages=[ExtractedPage(page_number=1, text=quote)],
+    )
+    proposal = RawLLMVerification(
+        id="c_unemployment_multiple_values",
+        claim_text="The September unemployment rate was 4.0%.",
+        claim_type=ClaimType.NUMERIC,
+        verdict=Verdict.SUPPORTED,
+        claimed_value="4.0%",
+        source_value="4.2%",
+        page_number=1,
+        evidence_quote=quote,
+        explanation="The cited sentence supports the claim.",
+    )
+
+    audited = verify_claim_proposal(
+        proposal, document, audit_id="audit-numeric-multiple-values"
+    )
+
+    assert audited.numeric_diff is not None
+    assert audited.numeric_diff.discrepancy_detected is True
+    assert audited.verdict == Verdict.CONTRADICTED
+
+
 def test_table_year_column_corrects_unsupported_and_wrongly_supported_claims():
     headers = ["Projection", "2026", "2027", "2028", "2029", "Longer run"]
     rows = [
