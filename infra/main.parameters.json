@@ -1,0 +1,24 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "environmentName": {
+      "value": "claimaudit-dev-5423"
+    },
+    "location": {
+      "value": "centralus"
+    },
+    "sessionId": {
+      "value": "542332ea-1b22-4c4e-92a9-07f18291202a"
+    },
+    "deployedBy": {
+      "value": "Chen, Junhui"
+    },
+    "createdAt": {
+      "value": "2026-12-12T22:15:20.0938376-05:00"
+    },
+    "deployerObjectId": {
+      "value": ""
+    }
+  }
+}

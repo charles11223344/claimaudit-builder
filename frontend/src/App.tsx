@@ -128,6 +128,8 @@ export default function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [samples, setSamples] = useState<SamplePackMetadata[]>([]);
   const [bootError, setBootError] = useState<string | null>(null);
+  const [isBootstrapping, setIsBootstrapping] = useState<boolean>(true);
+  const [showWakeupHint, setShowWakeupHint] = useState<boolean>(false);
 
   const [audit, setAudit] = useState<AuditResponse | null>(null);
   const [activeSampleId, setActiveSampleId] = useState<string | null>(null);
@@ -261,6 +263,12 @@ export default function App() {
 
   const loadBootstrap = useCallback(async () => {
     setBootError(null);
+    setIsBootstrapping(true);
+    setShowWakeupHint(false);
+    const wakeupHintTimer = window.setTimeout(
+      () => setShowWakeupHint(true),
+      2500
+    );
 
     // Support one-click magic links like https://claimaudit-builder.me/?code=alice88
     let urlCode: string | null = null;
@@ -315,8 +323,12 @@ export default function App() {
       setBootError(
         err instanceof ApiError
           ? err.detail
-          : "Unable to reach the server right now. If it is waking up, tap Retry in a moment."
+          : "Unable to reach the server. If the server is waking up after inactivity, wait 30–60 seconds and retry."
       );
+    } finally {
+      window.clearTimeout(wakeupHintTimer);
+      setIsBootstrapping(false);
+      setShowWakeupHint(false);
     }
   }, []);
 
@@ -848,14 +860,42 @@ export default function App() {
           </div>
         )}
 
+        {isBootstrapping && showWakeupHint && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex items-center gap-3 rounded-2xl border border-[#0071e3]/15 bg-white/90 px-4 py-3 text-[12.5px] text-[#424245] shadow-xs"
+          >
+            <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#0071e3]" />
+            <span>
+              {t(
+                "The free demo server may be waking up. After inactivity, the first response can take 30–60 seconds; keep this page open.",
+                "免费演示服务器可能正在唤醒。闲置后首次响应可能需要 30–60 秒，请保持页面打开。",
+                "Le serveur de démonstration gratuit est peut-être en cours de réveil. Après une période d'inactivité, la première réponse peut prendre 30 à 60 secondes ; gardez cette page ouverte.",
+                "El servidor de demostración gratuito puede estar despertando. Tras un periodo de inactividad, la primera respuesta puede tardar entre 30 y 60 segundos; mantén esta página abierta."
+              )}
+            </span>
+          </div>
+        )}
+
         {bootError && (
           <div
             role="alert"
             className="flex items-center justify-between gap-3 rounded-2xl border border-[#ff3b30]/18 bg-white/90 px-4 py-3 text-[12.5px] text-[#b91c1c] shadow-xs animate-apple-fade-up"
           >
-            <div className="flex items-center gap-2.5">
+            <div className="flex min-w-0 flex-1 items-start gap-2.5">
               <AlertCircle className="h-4 w-4 text-[#ff3b30] shrink-0" />
-              <span>{bootError}</span>
+              <div className="min-w-0 break-words">
+                <p>{bootError}</p>
+                <p className="mt-1 text-[11.5px] text-[#6e6e73]">
+                  {t(
+                    "If this is the first request after inactivity, wait up to 60 seconds and retry.",
+                    "如果这是服务闲置后的首次请求，请等待最多 60 秒后重试。",
+                    "S'il s'agit de la première requête après une période d'inactivité, patientez jusqu'à 60 secondes puis réessayez.",
+                    "Si es la primera solicitud tras un periodo de inactividad, espera hasta 60 segundos y vuelve a intentarlo."
+                  )}
+                </p>
+              </div>
             </div>
             <button
               type="button"
@@ -863,7 +903,7 @@ export default function App() {
               className="inline-flex items-center gap-1.5 rounded-full bg-[#ff3b30]/10 px-3 py-1 text-[12px] font-medium text-[#b91c1c] hover:bg-[#ff3b30]/16 transition-colors cursor-pointer shrink-0"
             >
               <RefreshCw className="h-3 w-3" />
-              Retry
+              {t("Retry", "重试", "Réessayer", "Reintentar")}
             </button>
           </div>
         )}
@@ -915,6 +955,16 @@ export default function App() {
                 style={{ width: `${auditProgress}%` }}
               />
             </div>
+            {loadingSampleId && auditProgress <= 12 && (
+              <p className="text-[11.5px] leading-relaxed text-[#6e6e73]">
+                {t(
+                  "Preparing the built-in sample PDF. If the server just woke up after inactivity, the first request may take a moment; keep this page open.",
+                  "正在准备内置示例 PDF。如果服务刚从休眠中唤醒，首次请求可能需要稍等片刻，请保持页面打开。",
+                  "Préparation du PDF d'exemple. Si le serveur vient de se réveiller après une période d'inactivité, la première requête peut prendre un instant ; gardez cette page ouverte.",
+                  "Preparando el PDF de ejemplo. Si el servidor acaba de despertar tras un periodo de inactividad, la primera solicitud puede tardar un momento; mantén esta página abierta."
+                )}
+              </p>
+            )}
             {streamedClaims.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                 {streamedClaims.slice(-5).map((c) => (
@@ -1119,9 +1169,25 @@ export default function App() {
                   {t("Try a sample document", "一键体验内置示例")}
                 </span>
                 <span className="text-[12px] text-[#86868b] hidden sm:inline">
-                  {t("Instant · Zero sign-in", "秒开 · 免登录")}
+                  {t(
+                    "Free demo · Zero sign-in",
+                    "免费示例 · 免登录",
+                    "Démo gratuite · Sans inscription",
+                    "Demo gratis · Sin iniciar sesión"
+                  )}
                 </span>
               </div>
+              <p
+                role="note"
+                className="rounded-xl border border-[#0071e3]/10 bg-white/70 px-3.5 py-2.5 text-[12px] leading-relaxed text-[#6e6e73]"
+              >
+                {t(
+                  "These synthetic demos intentionally include mistakes or omissions in their summaries so you can see ClaimAudit check them against the source.",
+                  "这些合成示例的摘要故意加入了错误或遗漏，方便你查看 ClaimAudit 如何对照原文核验。",
+                  "Ces exemples synthétiques contiennent volontairement des erreurs ou omissions dans leurs résumés afin de montrer comment ClaimAudit les vérifie par rapport à la source.",
+                  "Estos ejemplos sintéticos incluyen errores u omisiones deliberados en sus resúmenes para mostrar cómo ClaimAudit los verifica con la fuente."
+                )}
+              </p>
               <SampleSelector
                 samples={samples}
                 activeSampleId={activeSampleId}
@@ -1207,6 +1273,7 @@ export default function App() {
           <div className="space-y-5 animate-apple-fade-up">
             <ScoreHeader
               audit={audit}
+              isSampleDemo={activeSampleId !== null}
               activeTab={activeWorkspaceTab}
               onTabChange={(tab) => {
                 setActiveWorkspaceTab(tab);

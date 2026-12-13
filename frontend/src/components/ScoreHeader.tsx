@@ -6,6 +6,7 @@ import { downloadAuditShareCard } from "../utils/shareCard";
 
 interface ScoreHeaderProps {
   audit: AuditResponse;
+  isSampleDemo?: boolean;
   activeTab: "audit" | "ask";
   onTabChange: (tab: "audit" | "ask") => void;
   askCount?: number;
@@ -29,6 +30,7 @@ function getScorePalette(score: number): { stroke: string; track: string } {
 
 export function ScoreHeader({
   audit,
+  isSampleDemo = false,
   activeTab,
   onTabChange,
   askCount = 0,
@@ -308,6 +310,28 @@ export function ScoreHeader({
           </button>
         </div>
       </div>
+
+      {isSampleDemo && (
+        <div
+          role="note"
+          className={`flex items-center gap-2 border-t border-black/[0.05] bg-[#0071e3]/[0.045] px-6 py-2.5 text-[12px] leading-relaxed text-[#424245] ${
+            showSummary && audit.summary_text ? "" : "rounded-b-[22px]"
+          }`}
+        >
+          <span
+            className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#0071e3]"
+            aria-hidden="true"
+          />
+          <span>
+            {t(
+              "Sample demo · Synthetic source document with an intentionally flawed summary so you can see how ClaimAudit flags contradictions and omissions.",
+              "示例演示 · 内置合成原文搭配故意植入错误与遗漏的摘要，用于展示 ClaimAudit 如何标出矛盾与漏项。",
+              "Démo exemple · Document source synthétique associé à un résumé volontairement erroné pour montrer comment ClaimAudit signale contradictions et omissions.",
+              "Demo de ejemplo · Documento fuente sintético acompañado de un resumen con errores intencionados para mostrar cómo ClaimAudit señala contradicciones y omisiones."
+            )}
+          </span>
+        </div>
+      )}
 
       {showSummary && audit.summary_text && (
         <div className="border-t border-black/[0.05] bg-[#f5f5f7]/65 px-6 py-3.5 text-[13px] leading-relaxed text-[#424245] rounded-b-[22px]">
