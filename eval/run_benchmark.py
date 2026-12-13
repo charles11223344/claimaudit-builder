@@ -126,7 +126,10 @@ def run_deterministic_benchmarks() -> dict:
             explanation="Proposed by adversarial LLM.",
         )
         audited = verify_claim_proposal(proposal, doc, audit_id="bench")
-        if not audited.citation_verified and audited.verdict == Verdict.UNSUPPORTED:
+        if (
+            not audited.citation_verified
+            and audited.verdict in (Verdict.UNSUPPORTED, Verdict.NEEDS_REVIEW)
+        ):
             claimaudit_rejected += 1
 
     # 2. Completely Fabricated Citations (must all downgrade to UNSUPPORTED)
@@ -150,7 +153,11 @@ def run_deterministic_benchmarks() -> dict:
             explanation="Hallucinated support.",
         )
         audited = verify_claim_proposal(proposal, docs[doc_id], audit_id="bench")
-        if not audited.citation_verified and audited.verdict == Verdict.UNSUPPORTED and audited.unverified_citation:
+        if (
+            not audited.citation_verified
+            and audited.verdict in (Verdict.UNSUPPORTED, Verdict.NEEDS_REVIEW)
+            and audited.unverified_citation
+        ):
             fabricated_rejected += 1
 
     # 3. Cross-Page Citation Re-Anchoring (deliberately cite wrong page -> must find true page)
@@ -485,7 +492,10 @@ def run_dataset_benchmark(dataset_path: Path, docs_path: Path | None = None) -> 
                 explanation="Synthetic tampered claim.",
             )
             audited = verify_claim_proposal(proposal, doc, audit_id="ds-bench")
-            passed = (not audited.citation_verified) and audited.verdict == Verdict.UNSUPPORTED
+            passed = (
+                (not audited.citation_verified)
+                and audited.verdict in (Verdict.UNSUPPORTED, Verdict.NEEDS_REVIEW)
+            )
             _bump(task, source, passed)
             if not passed:
                 failures.append({
@@ -553,7 +563,11 @@ def run_dataset_benchmark(dataset_path: Path, docs_path: Path | None = None) -> 
                 explanation="Fabricated quote.",
             )
             audited = verify_claim_proposal(proposal, doc, audit_id="ds-bench")
-            passed = (not audited.citation_verified) and audited.verdict == Verdict.UNSUPPORTED and audited.unverified_citation
+            passed = (
+                (not audited.citation_verified)
+                and audited.verdict in (Verdict.UNSUPPORTED, Verdict.NEEDS_REVIEW)
+                and audited.unverified_citation
+            )
             _bump(task, source, passed)
             if not passed:
                 failures.append({

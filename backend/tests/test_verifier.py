@@ -572,3 +572,333 @@ def test_omission_verifier_anchors_reanchors_and_filters_hallucinations_and_fals
     assert verified[1].page_number == 2
     assert verified[1].reanchored_from_page == 1
     assert verified[1].highlight_image_url == "/api/audit/audit-lease-1/page/2?omission_id=o2"
+
+
+# ---------------------------------------------------------------------------
+# Runs 26-30 Regression Tests: Units, Paraphrases, Rounding, Hyphens, Labels
+# ---------------------------------------------------------------------------
+
+
+def test_run28_contract_paraphrases_and_unit_equivalences_do_not_false_contradict():
+    """Paraphrases, word numbers, legal parentheticals, and equivalent units stay SUPPORTED."""
+    cases = [
+        # (claim_text, claimed_val, source_val, quote)
+        (
+            "Employment may be terminated at-will by either party.",
+            "at-will",
+            "without cause",
+            "Either party may terminate employment without cause upon notice.",
+        ),
+        (
+            "The non-compete covenant lasts for 1 year following separation.",
+            "1 year",
+            "12 months",
+            "Executive agrees to a non-compete period of twelve (12) months after separation.",
+        ),
+        (
+            "Severance continues for two years after a change in control.",
+            "two years",
+            "24 months",
+            "Severance payments shall continue for 24 months following a change in control.",
+        ),
+        (
+            "Severance runs for 6 months after termination.",
+            "6 months",
+            "180 days",
+            "Severance benefits extend for 180 days following termination.",
+        ),
+        (
+            "Notice must be given within 30 days of the breach.",
+            "30 days",
+            "thirty (30) days",
+            "Written notice must be delivered within thirty (30) days of the breach.",
+        ),
+        (
+            "The cure period is 2 weeks.",
+            "2 weeks",
+            "14 days",
+            "The breaching party shall have 14 days to cure the default.",
+        ),
+        (
+            "Non-solicitation runs for nine months.",
+            "nine months",
+            "9 months",
+            "The non-solicitation obligation remains in effect for 9 months.",
+        ),
+        (
+            "Margin improved by 1.4% year-over-year.",
+            "1.4%",
+            "140 bps",
+            "Non-GAAP gross margin improved by 140 basis points year-over-year.",
+        ),
+        (
+            "Base salary is $250000 per year under Section 4(b) and Section 409A.",
+            "Section 4(b): $250000",
+            "$250,000",
+            "Company shall pay Executive an annual base salary of $250,000.",
+        ),
+        (
+            "The agreement expires on Dec. 31, 2026.",
+            "Dec. 31, 2026",
+            "2026-12-31",
+            "The initial term expires on 2026-12-31 unless renewed.",
+        ),
+    ]
+
+    for idx, (claim_text, claimed_val, source_val, quote) in enumerate(cases):
+        doc = ExtractedDocument(
+            title="Employment Contract",
+            page_count=1,
+            pages=[ExtractedPage(page_number=1, text=quote)],
+        )
+        proposal = RawLLMVerification(
+            id=f"c_r28_{idx}",
+            claim_text=claim_text,
+            claim_type=ClaimType.DATE if "expires" in claim_text else ClaimType.NUMERIC,
+            verdict=Verdict.SUPPORTED,
+            claimed_value=claimed_val,
+            source_value=source_val,
+            page_number=1,
+            evidence_quote=quote,
+            explanation="Confirmed by contract text.",
+        )
+        audited = verify_claim_proposal(proposal, doc, audit_id=f"audit-r28-{idx}")
+        assert audited.citation_verified is True
+        assert audited.verdict == Verdict.SUPPORTED, (
+            f"Case {idx} falsely overridden: {claimed_val!r} vs {source_val!r} -> {audited.explanation}"
+        )
+
+
+def test_run28_real_contract_duration_and_currency_conflicts_still_contradicted():
+    """Real duration and currency conflicts (e.g. 6 vs 9 months) still override SUPPORTED."""
+    conflict_cases = [
+        ("Severance lasts 6 months.", "6 months", "9 months", "Severance lasts nine months."),
+        ("Notice period is 14 days.", "14 days", "60 days", "Notice period is sixty (60) days."),
+        ("Severance runs for 1 year.", "1 year", "6 months", "Severance runs for 6 months."),
+        ("Base salary is $100,000.", "$100,000", "$250,000", "Annual base salary is $250,000."),
+    ]
+    for idx, (claim_text, claimed_val, source_val, quote) in enumerate(conflict_cases):
+        doc = ExtractedDocument(
+            title="Employment Contract",
+            page_count=1,
+            pages=[ExtractedPage(page_number=1, text=quote)],
+        )
+        proposal = RawLLMVerification(
+            id=f"c_r28_bad_{idx}",
+            claim_text=claim_text,
+            claim_type=ClaimType.NUMERIC,
+            verdict=Verdict.SUPPORTED,
+            claimed_value=claimed_val,
+            source_value=source_val,
+            page_number=1,
+            evidence_quote=quote,
+            explanation="Matched.",
+        )
+        audited = verify_claim_proposal(proposal, doc, audit_id=f"audit-r28-bad-{idx}")
+        assert audited.verdict == Verdict.CONTRADICTED
+
+
+def test_run27_and_run29_precision_aware_rounding_vs_planted_errors():
+    """Legitimate coarser-precision rounding stays SUPPORTED; equal-precision errors stay CONTRADICTED."""
+    rounding_ok_cases = [
+        ("About 18% of respondents reported symptoms.", "18%", "18.3%", "A total of 18.3% of respondents reported symptoms."),
+        ("25% of adults met criteria.", "25%", "24.6%", "Exactly 24.6% of adults met screening criteria."),
+        ("Top-5 error was 6.7%.", "6.7%", "6.67%", "GoogLeNet achieved a top-5 error rate of 6.67%."),
+        ("Total arrivals reached 3.5M visitors.", "3.5M", "3,484,053", "Total international arrivals reached 3,484,053 visitors."),
+        ("Total arrivals reached 3.5 million visitors.", "3.5 million", "3,484,053", "Total international arrivals reached 3,484,053 visitors."),
+        ("Total arrivals reached 3,500,000 visitors.", "3,500,000", "3,484,053", "Total international arrivals reached 3,484,053 visitors."),
+    ]
+    for idx, (claim_text, claimed_val, source_val, quote) in enumerate(rounding_ok_cases):
+        doc = ExtractedDocument(
+            title="StatCan Release",
+            page_count=1,
+            pages=[ExtractedPage(page_number=1, text=quote)],
+        )
+        proposal = RawLLMVerification(
+            id=f"c_round_ok_{idx}",
+            claim_text=claim_text,
+            claim_type=ClaimType.NUMERIC,
+            verdict=Verdict.SUPPORTED,
+            claimed_value=claimed_val,
+            source_value=source_val,
+            page_number=1,
+            evidence_quote=quote,
+            explanation="Matches within standard rounding.",
+        )
+        audited = verify_claim_proposal(proposal, doc, audit_id=f"audit-round-ok-{idx}")
+        assert audited.verdict == Verdict.SUPPORTED, (
+            f"Rounding case {idx} falsely penalized: {claimed_val!r} vs {source_val!r}"
+        )
+
+    # Planted errors and out-of-range rounding MUST still be flagged CONTRADICTED
+    error_cases = [
+        ("GoogLeNet achieved 7.32% top-5 error.", "7.32%", "6.67%", "GoogLeNet achieved 6.67% top-5 error."),
+        ("Overseas arrivals rose +3.2%.", "+3.2%", "+6.3%", "Overseas arrivals rose +6.3% year over year."),
+        ("Overseas arrivals fell -3.2%.", "-3.2%", "+3.2%", "Overseas arrivals rose +3.2% year over year."),
+        ("25% of adults met criteria.", "25%", "24.4%", "Exactly 24.4% of adults met screening criteria."),
+        ("Total arrivals reached 3.2M visitors.", "3.2M", "3,484,053", "Total international arrivals reached 3,484,053 visitors."),
+    ]
+    for idx, (claim_text, claimed_val, source_val, quote) in enumerate(error_cases):
+        doc = ExtractedDocument(
+            title="StatCan Release",
+            page_count=1,
+            pages=[ExtractedPage(page_number=1, text=quote)],
+        )
+        proposal = RawLLMVerification(
+            id=f"c_round_bad_{idx}",
+            claim_text=claim_text,
+            claim_type=ClaimType.NUMERIC,
+            verdict=Verdict.SUPPORTED,
+            claimed_value=claimed_val,
+            source_value=source_val,
+            page_number=1,
+            evidence_quote=quote,
+            explanation="Claimed match.",
+        )
+        audited = verify_claim_proposal(proposal, doc, audit_id=f"audit-round-bad-{idx}")
+        assert audited.verdict == Verdict.CONTRADICTED, (
+            f"Planted error {idx} missed: {claimed_val!r} vs {source_val!r}"
+        )
+
+    # Verbatim quote tampering with rounded value must STILL be rejected by quote integrity guard
+    tamper_doc = ExtractedDocument(
+        title="StatCan Release",
+        page_count=1,
+        pages=[ExtractedPage(page_number=1, text="A total of 18.3% of respondents reported symptoms in 2024.")],
+    )
+    tampered_anchor = verify_quote_against_document(
+        "A total of 18% of respondents reported symptoms in 2024.",
+        claimed_page=1,
+        document=tamper_doc,
+    )
+    assert tampered_anchor.verified is False
+
+
+def test_run27_table_numeric_evidence_accepts_whole_percent_rounding():
+    headers = ["Indicator", "2024", "2025"]
+    rows = [["Mental health distress rate", "18.3%", "19.1%"]]
+    searchable = "Mental health distress rate 18.3% 19.1%; Indicator: Mental health distress rate; 2024: 18.3%; 2025: 19.1%"
+    page = ExtractedPage(
+        page_number=1,
+        text="",
+        tables=[ExtractedTable(page_number=1, table_index=0, headers=headers, rows=rows)],
+        combined_text=searchable,
+    )
+    doc = ExtractedDocument(title="Mental Health Survey", page_count=1, pages=[page])
+    proposal = RawLLMVerification(
+        id="c_tbl_round",
+        claim_text="The mental health distress rate was 18% in 2024.",
+        claim_type=ClaimType.NUMERIC,
+        verdict=Verdict.SUPPORTED,
+        claimed_value="18%",
+        page_number=1,
+        evidence_quote=None,
+    )
+    audited = verify_claim_proposal(proposal, doc, audit_id="audit-tbl-round")
+    assert audited.verdict == Verdict.SUPPORTED
+    assert audited.source_value == "18.3%"
+
+
+def test_run30_googlenet_labels_and_two_column_hyphenated_quotes():
+    """Identifier labels (top-5, 1x1) do not trigger false numeric overrides; hyphenated PDF lines anchor cleanly."""
+    two_col_page = (
+        "Our deep convolu-\ntional neural network archi-\ntecture uses 1×1 convolutions for "
+        "dimensi-\nonality reduction before expensive 3×3 and 5×5 convolutions, achieving a "
+        "top-5 error of 6.67% on ILSVRC 2014."
+    )
+    doc = ExtractedDocument(
+        title="Going Deeper with Convolutions (GoogLeNet)",
+        page_count=1,
+        pages=[ExtractedPage(page_number=1, text=two_col_page)],
+    )
+
+    clean_quote = (
+        "Our deep convolutional neural network architecture uses 1x1 convolutions for "
+        "dimensionality reduction before expensive 3x3 and 5x5 convolutions, achieving a "
+        "top-5 error of 6.67% on ILSVRC 2014."
+    )
+    anchor = verify_quote_against_document(clean_quote, claimed_page=1, document=doc)
+    assert anchor.verified is True
+    assert anchor.match_confidence == 1.0
+
+    # top-5 label in claimed_value alongside matching 6.67% must stay SUPPORTED
+    good_proposal = RawLLMVerification(
+        id="c_gnet_ok",
+        claim_text="GoogLeNet achieves 6.67% top-5 error using 1x1 convolutions.",
+        claim_type=ClaimType.NUMERIC,
+        verdict=Verdict.SUPPORTED,
+        claimed_value="top-5 error 6.67%",
+        source_value="6.67%",
+        page_number=1,
+        evidence_quote=clean_quote,
+        explanation="Confirmed in Section 4.",
+    )
+    audited_ok = verify_claim_proposal(good_proposal, doc, audit_id="audit-gnet-ok")
+    assert audited_ok.citation_verified is True
+    assert audited_ok.verdict == Verdict.SUPPORTED
+
+    # Planted 7.32% vs 6.67% must still be overridden to CONTRADICTED
+    bad_proposal = good_proposal.model_copy(
+        update={
+            "id": "c_gnet_bad",
+            "claim_text": "GoogLeNet achieves 7.32% top-5 error.",
+            "claimed_value": "top-5 error 7.32%",
+        }
+    )
+    audited_bad = verify_claim_proposal(bad_proposal, doc, audit_id="audit-gnet-bad")
+    assert audited_bad.verdict == Verdict.CONTRADICTED
+
+
+def test_run30_omission_verifier_drops_placeholder_and_rounded_covered_items():
+    page_text = "Total international arrivals reached 3,484,053 visitors in Q3."
+    doc = ExtractedDocument(
+        title="Travel Statistics",
+        page_count=1,
+        pages=[ExtractedPage(page_number=1, text=page_text)],
+    )
+    summary = "International arrivals reached 3.5M visitors in Q3."
+
+    proposals = [
+        # Template placeholder leak -> must be dropped
+        RawLLMOmission(
+            id="o_tpl",
+            title="<concise specific title grounded in the source>",
+            category=OmissionCategory.MATERIAL_TERM,
+            severity=OmissionSeverity.MEDIUM,
+            omitted_detail="Template artifact.",
+            key_value=None,
+            page_number=1,
+            evidence_quote=page_text,
+            why_it_matters="Placeholder.",
+        ),
+        # Already covered in summary via standard rounding (3.5M <-> 3,484,053) -> must be dropped
+        RawLLMOmission(
+            id="o_covered",
+            title="International Arrivals Count (3,484,053)",
+            category=OmissionCategory.MATERIAL_TERM,
+            severity=OmissionSeverity.MEDIUM,
+            omitted_detail="Total international arrivals were 3,484,053.",
+            key_value="3,484,053",
+            page_number=1,
+            evidence_quote=page_text,
+            why_it_matters="Already summarized as 3.5M.",
+        ),
+    ]
+    verified = verify_omission_proposals(
+        proposals=proposals,
+        document=doc,
+        summary_text=summary,
+        audit_id="audit-r30-om",
+    )
+    assert verified == []
+
+
+def test_prompt_guardrails_for_runs_26_to_30():
+    from backend.app.llm_client import _OMISSIONS_SYSTEM_PROMPT, _VERIFY_SYSTEM_PROMPT
+
+    assert "Omission Is NOT Contradiction" in _VERIFY_SYSTEM_PROMPT
+    assert "Rounding & Unit Equivalence" in _VERIFY_SYSTEM_PROMPT
+    assert "Strict Subject, Series & Qualifier Binding" in _VERIFY_SYSTEM_PROMPT
+    assert "Zero External Knowledge" in _VERIFY_SYSTEM_PROMPT
+    assert "$2,700" not in _OMISSIONS_SYSTEM_PROMPT
+    assert '{"omissions": []}' in _OMISSIONS_SYSTEM_PROMPT
