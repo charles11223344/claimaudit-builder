@@ -13,9 +13,6 @@ param managedIdentityId string
 @description('Login server of the Azure Container Registry.')
 param acrLoginServer string
 
-@description('Name of the Key Vault holding application secrets.')
-param keyVaultName string
-
 @description('Application Insights connection string (non-secret telemetry endpoint).')
 param appInsightsConnectionString string
 
@@ -38,23 +35,29 @@ param llmFallbackModel string = 'openai/gpt-4o-mini'
 @allowed(['', 'true', 'false'])
 param mockLlm string = ''
 
-@description('Bind Key Vault secret llm-api-key to LLM_API_KEY in Phase 2.')
-param bindLlmApiKey bool = false
+@description('Optional primary LLM API key resolved server-side from Key Vault via ARM parameter reference.')
+@secure()
+param llmApiKey string = ''
 
-@description('Bind Key Vault secret llm-fallback-api-key to LLM_FALLBACK_API_KEY in Phase 2.')
-param bindLlmFallbackApiKey bool = false
+@description('Optional fallback LLM API key resolved server-side from Key Vault via ARM parameter reference.')
+@secure()
+param llmFallbackApiKey string = ''
 
-@description('Bind Key Vault secret upstash-redis-rest-url to UPSTASH_REDIS_REST_URL in Phase 2.')
-param bindUpstashRedisRestUrl bool = false
+@description('Optional Upstash Redis REST URL resolved server-side from Key Vault via ARM parameter reference.')
+@secure()
+param upstashRedisRestUrl string = ''
 
-@description('Bind Key Vault secret upstash-redis-rest-token to UPSTASH_REDIS_REST_TOKEN in Phase 2.')
-param bindUpstashRedisRestToken bool = false
+@description('Optional Upstash Redis REST token resolved server-side from Key Vault via ARM parameter reference.')
+@secure()
+param upstashRedisRestToken string = ''
 
-@description('Bind Key Vault secret owner-access-code to OWNER_ACCESS_CODE in Phase 2.')
-param bindOwnerAccessCode bool = false
+@description('Optional owner access code resolved server-side from Key Vault via ARM parameter reference.')
+@secure()
+param ownerAccessCode string = ''
 
-@description('Bind Key Vault secret access-codes to ACCESS_CODES in Phase 2.')
-param bindAccessCodes bool = false
+@description('Optional comma-separated access codes resolved server-side from Key Vault via ARM parameter reference.')
+@secure()
+param accessCodes string = ''
 
 @description('Resource tags applied to all resources.')
 param tags object
@@ -62,55 +65,45 @@ param tags object
 var appPort = 8000
 var isPlaceholder = containerImage == 'mcr.microsoft.com/azuredocs/containerapps-helloworld:latest'
 var effectivePort = isPlaceholder ? 80 : appPort
-var effectiveMockLlm = !empty(mockLlm) ? mockLlm : (bindLlmApiKey ? 'false' : 'true')
+var effectiveMockLlm = !empty(mockLlm) ? mockLlm : (!empty(llmApiKey) ? 'false' : 'true')
 
-var kvSecrets = isPlaceholder ? [] : concat(
-  bindLlmApiKey ? [
+// Azure Container Apps Express environments do not support properties.configuration.secrets[].keyVaultUrl;
+// secrets are resolved server-side from Azure Key Vault via ARM parameter references and stored encrypted on the app.
+var appSecrets = isPlaceholder ? [] : concat(
+  !empty(llmApiKey) ? [
     {
       name: 'llm-api-key'
-      #disable-next-line no-hardcoded-env-urls
-      keyVaultUrl: 'https://${keyVaultName}.vault.azure.net/secrets/llm-api-key'
-      identity: managedIdentityId
+      value: llmApiKey
     }
   ] : [],
-  bindLlmFallbackApiKey ? [
+  !empty(llmFallbackApiKey) ? [
     {
       name: 'llm-fallback-api-key'
-      #disable-next-line no-hardcoded-env-urls
-      keyVaultUrl: 'https://${keyVaultName}.vault.azure.net/secrets/llm-fallback-api-key'
-      identity: managedIdentityId
+      value: llmFallbackApiKey
     }
   ] : [],
-  bindUpstashRedisRestUrl ? [
+  !empty(upstashRedisRestUrl) ? [
     {
       name: 'upstash-redis-rest-url'
-      #disable-next-line no-hardcoded-env-urls
-      keyVaultUrl: 'https://${keyVaultName}.vault.azure.net/secrets/upstash-redis-rest-url'
-      identity: managedIdentityId
+      value: upstashRedisRestUrl
     }
   ] : [],
-  bindUpstashRedisRestToken ? [
+  !empty(upstashRedisRestToken) ? [
     {
       name: 'upstash-redis-rest-token'
-      #disable-next-line no-hardcoded-env-urls
-      keyVaultUrl: 'https://${keyVaultName}.vault.azure.net/secrets/upstash-redis-rest-token'
-      identity: managedIdentityId
+      value: upstashRedisRestToken
     }
   ] : [],
-  bindOwnerAccessCode ? [
+  !empty(ownerAccessCode) ? [
     {
       name: 'owner-access-code'
-      #disable-next-line no-hardcoded-env-urls
-      keyVaultUrl: 'https://${keyVaultName}.vault.azure.net/secrets/owner-access-code'
-      identity: managedIdentityId
+      value: ownerAccessCode
     }
   ] : [],
-  bindAccessCodes ? [
+  !empty(accessCodes) ? [
     {
       name: 'access-codes'
-      #disable-next-line no-hardcoded-env-urls
-      keyVaultUrl: 'https://${keyVaultName}.vault.azure.net/secrets/access-codes'
-      identity: managedIdentityId
+      value: accessCodes
     }
   ] : []
 )
@@ -139,12 +132,12 @@ var plainEnvVars = [
 ]
 
 var secretEnvVars = isPlaceholder ? [] : concat(
-  bindLlmApiKey ? [{ name: 'LLM_API_KEY', secretRef: 'llm-api-key' }] : [],
-  bindLlmFallbackApiKey ? [{ name: 'LLM_FALLBACK_API_KEY', secretRef: 'llm-fallback-api-key' }] : [],
-  bindUpstashRedisRestUrl ? [{ name: 'UPSTASH_REDIS_REST_URL', secretRef: 'upstash-redis-rest-url' }] : [],
-  bindUpstashRedisRestToken ? [{ name: 'UPSTASH_REDIS_REST_TOKEN', secretRef: 'upstash-redis-rest-token' }] : [],
-  bindOwnerAccessCode ? [{ name: 'OWNER_ACCESS_CODE', secretRef: 'owner-access-code' }] : [],
-  bindAccessCodes ? [{ name: 'ACCESS_CODES', secretRef: 'access-codes' }] : []
+  !empty(llmApiKey) ? [{ name: 'LLM_API_KEY', secretRef: 'llm-api-key' }] : [],
+  !empty(llmFallbackApiKey) ? [{ name: 'LLM_FALLBACK_API_KEY', secretRef: 'llm-fallback-api-key' }] : [],
+  !empty(upstashRedisRestUrl) ? [{ name: 'UPSTASH_REDIS_REST_URL', secretRef: 'upstash-redis-rest-url' }] : [],
+  !empty(upstashRedisRestToken) ? [{ name: 'UPSTASH_REDIS_REST_TOKEN', secretRef: 'upstash-redis-rest-token' }] : [],
+  !empty(ownerAccessCode) ? [{ name: 'OWNER_ACCESS_CODE', secretRef: 'owner-access-code' }] : [],
+  !empty(accessCodes) ? [{ name: 'ACCESS_CODES', secretRef: 'access-codes' }] : []
 )
 
 resource containerApp 'Microsoft.App/containerApps@2026-07-01' = {
@@ -174,7 +167,7 @@ resource containerApp 'Microsoft.App/containerApps@2026-07-01' = {
           identity: managedIdentityId
         }
       ]
-      secrets: kvSecrets
+      secrets: appSecrets
     }
     template: {
       containers: [

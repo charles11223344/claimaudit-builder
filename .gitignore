@@ -18,6 +18,7 @@ frontend/dist/
 .env
 .env.local
 *.local
+infra/main.phase2.parameters.json
 
 # OS / IDE
 .DS_Store
