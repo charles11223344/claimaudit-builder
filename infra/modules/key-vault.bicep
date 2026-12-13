@@ -7,6 +7,9 @@ param kvName string
 @description('Resource tags applied to all resources.')
 param tags object
 
+@description('Set true only when seeding secrets directly via Bicep parameters instead of reading existing Key Vault secrets via ARM parameter references.')
+param writeSecretsToKeyVault bool = false
+
 @description('Optional primary LLM API key stored as Key Vault secret llm-api-key. Leave empty to skip or preserve existing secret.')
 @secure()
 param llmApiKey string = ''
@@ -42,6 +45,7 @@ resource kv 'Microsoft.KeyVault/vaults@2026-05-15' = {
     }
     tenantId: subscription().tenantId
     enableRbacAuthorization: true
+    enabledForTemplateDeployment: true
     enableSoftDelete: true
     softDeleteRetentionInDays: 7
     networkAcls: {
@@ -51,7 +55,7 @@ resource kv 'Microsoft.KeyVault/vaults@2026-05-15' = {
   }
 }
 
-resource llmApiKeySecret 'Microsoft.KeyVault/vaults/secrets@2026-05-15' = if (!empty(llmApiKey)) {
+resource llmApiKeySecret 'Microsoft.KeyVault/vaults/secrets@2026-05-15' = if (writeSecretsToKeyVault && !empty(llmApiKey)) {
   parent: kv
   name: 'llm-api-key'
   tags: tags
@@ -60,7 +64,7 @@ resource llmApiKeySecret 'Microsoft.KeyVault/vaults/secrets@2026-05-15' = if (!e
   }
 }
 
-resource llmFallbackApiKeySecret 'Microsoft.KeyVault/vaults/secrets@2026-05-15' = if (!empty(llmFallbackApiKey)) {
+resource llmFallbackApiKeySecret 'Microsoft.KeyVault/vaults/secrets@2026-05-15' = if (writeSecretsToKeyVault && !empty(llmFallbackApiKey)) {
   parent: kv
   name: 'llm-fallback-api-key'
   tags: tags
@@ -69,7 +73,7 @@ resource llmFallbackApiKeySecret 'Microsoft.KeyVault/vaults/secrets@2026-05-15' 
   }
 }
 
-resource upstashRedisRestUrlSecret 'Microsoft.KeyVault/vaults/secrets@2026-05-15' = if (!empty(upstashRedisRestUrl)) {
+resource upstashRedisRestUrlSecret 'Microsoft.KeyVault/vaults/secrets@2026-05-15' = if (writeSecretsToKeyVault && !empty(upstashRedisRestUrl)) {
   parent: kv
   name: 'upstash-redis-rest-url'
   tags: tags
@@ -78,7 +82,7 @@ resource upstashRedisRestUrlSecret 'Microsoft.KeyVault/vaults/secrets@2026-05-15
   }
 }
 
-resource upstashRedisRestTokenSecret 'Microsoft.KeyVault/vaults/secrets@2026-05-15' = if (!empty(upstashRedisRestToken)) {
+resource upstashRedisRestTokenSecret 'Microsoft.KeyVault/vaults/secrets@2026-05-15' = if (writeSecretsToKeyVault && !empty(upstashRedisRestToken)) {
   parent: kv
   name: 'upstash-redis-rest-token'
   tags: tags
@@ -87,7 +91,7 @@ resource upstashRedisRestTokenSecret 'Microsoft.KeyVault/vaults/secrets@2026-05-
   }
 }
 
-resource ownerAccessCodeSecret 'Microsoft.KeyVault/vaults/secrets@2026-05-15' = if (!empty(ownerAccessCode)) {
+resource ownerAccessCodeSecret 'Microsoft.KeyVault/vaults/secrets@2026-05-15' = if (writeSecretsToKeyVault && !empty(ownerAccessCode)) {
   parent: kv
   name: 'owner-access-code'
   tags: tags
@@ -96,7 +100,7 @@ resource ownerAccessCodeSecret 'Microsoft.KeyVault/vaults/secrets@2026-05-15' = 
   }
 }
 
-resource accessCodesSecret 'Microsoft.KeyVault/vaults/secrets@2026-05-15' = if (!empty(accessCodes)) {
+resource accessCodesSecret 'Microsoft.KeyVault/vaults/secrets@2026-05-15' = if (writeSecretsToKeyVault && !empty(accessCodes)) {
   parent: kv
   name: 'access-codes'
   tags: tags

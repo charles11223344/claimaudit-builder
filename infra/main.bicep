@@ -64,23 +64,8 @@ param ownerAccessCode string = ''
 @secure()
 param accessCodes string = ''
 
-@description('Explicitly bind Key Vault secret llm-api-key in Phase 2 when seeded out-of-band via az keyvault secret set.')
-param enableLlmApiKeySecret bool = false
-
-@description('Explicitly bind Key Vault secret llm-fallback-api-key in Phase 2 when seeded out-of-band via az keyvault secret set.')
-param enableLlmFallbackApiKeySecret bool = false
-
-@description('Explicitly bind Key Vault secret upstash-redis-rest-url in Phase 2 when seeded out-of-band via az keyvault secret set.')
-param enableUpstashRedisRestUrlSecret bool = false
-
-@description('Explicitly bind Key Vault secret upstash-redis-rest-token in Phase 2 when seeded out-of-band via az keyvault secret set.')
-param enableUpstashRedisRestTokenSecret bool = false
-
-@description('Explicitly bind Key Vault secret owner-access-code in Phase 2 when seeded out-of-band via az keyvault secret set.')
-param enableOwnerAccessCodeSecret bool = false
-
-@description('Explicitly bind Key Vault secret access-codes in Phase 2 when seeded out-of-band via az keyvault secret set.')
-param enableAccessCodesSecret bool = false
+@description('Set true only when writing secrets into Key Vault via Bicep parameters instead of resolving existing Key Vault secrets via ARM parameter references.')
+param writeSecretsToKeyVault bool = false
 
 var tags = {
   'app-onboard-skill': 'true'
@@ -144,6 +129,7 @@ module keyVault './modules/key-vault.bicep' = {
     location: location
     kvName: keyVaultName
     tags: tags
+    writeSecretsToKeyVault: writeSecretsToKeyVault
     llmApiKey: llmApiKey
     llmFallbackApiKey: llmFallbackApiKey
     upstashRedisRestUrl: upstashRedisRestUrl
@@ -197,7 +183,6 @@ module containerApp './modules/container-app.bicep' = {
     containerAppsEnvironmentId: containerAppsEnvironment.outputs.id
     managedIdentityId: managedIdentity.outputs.id
     acrLoginServer: containerRegistry.outputs.loginServer
-    keyVaultName: keyVault.outputs.name
     appInsightsConnectionString: appInsights.outputs.connectionString
     containerImage: containerImage
     llmBaseUrl: llmBaseUrl
@@ -205,12 +190,12 @@ module containerApp './modules/container-app.bicep' = {
     llmFallbackBaseUrl: llmFallbackBaseUrl
     llmFallbackModel: llmFallbackModel
     mockLlm: mockLlm
-    bindLlmApiKey: enableLlmApiKeySecret || !empty(llmApiKey)
-    bindLlmFallbackApiKey: enableLlmFallbackApiKeySecret || !empty(llmFallbackApiKey)
-    bindUpstashRedisRestUrl: enableUpstashRedisRestUrlSecret || !empty(upstashRedisRestUrl)
-    bindUpstashRedisRestToken: enableUpstashRedisRestTokenSecret || !empty(upstashRedisRestToken)
-    bindOwnerAccessCode: enableOwnerAccessCodeSecret || !empty(ownerAccessCode)
-    bindAccessCodes: enableAccessCodesSecret || !empty(accessCodes)
+    llmApiKey: llmApiKey
+    llmFallbackApiKey: llmFallbackApiKey
+    upstashRedisRestUrl: upstashRedisRestUrl
+    upstashRedisRestToken: upstashRedisRestToken
+    ownerAccessCode: ownerAccessCode
+    accessCodes: accessCodes
     tags: tags
   }
 }
