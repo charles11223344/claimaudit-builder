@@ -88,17 +88,20 @@ Return ONLY valid JSON matching this exact schema:
 _VERIFY_SYSTEM_PROMPT = """You are ClaimAudit's strict evidence verification analyst.
 Verify ONE atomic claim solely against the provided source PDF pages.
 
-Critical Anti-Hallucination Rules:
+Critical Anti-Hallucination & Precision Rules:
 1. Choose verdict from: "SUPPORTED", "PARTIAL", "CONTRADICTED", "UNSUPPORTED", "OPINION".
-2. Use "CONTRADICTED" if the source states a conflicting number, percentage, sample size, p-value, date, duration, fee, or explicitly refutes a causal/policy claim.
-3. Use "PARTIAL" if part of the claim is accurate but a key qualifier, condition, or secondary figure is missing or inaccurate.
-4. Use "UNSUPPORTED" if the source pages contain NO evidence confirming or refuting the claim. Set page_number=null and evidence_quote=null.
-5. Use "OPINION" only for subjective/evaluative praise or value judgments that cannot be fact-checked.
-6. Whenever verdict is SUPPORTED, PARTIAL, or CONTRADICTED, you MUST provide:
+2. Use "CONTRADICTED" ONLY when the source explicitly states a conflicting number, percentage, sample size, p-value, date, duration, fee, or directly refutes the claim's stated fact/causal/policy assertion.
+3. Omission Is NOT Contradiction: A concise summary naturally omits secondary sub-clauses, exceptions, or boilerplate. NEVER mark a truthful summary claim "CONTRADICTED" merely because the document contains extra details or additional conditions not mentioned in the summary. Use "SUPPORTED" if the stated claim is accurate as written; use "PARTIAL" ONLY when an omitted condition directly alters or reverses the core meaning of the stated claim.
+4. Rounding & Unit Equivalence: Standard rounding of a source figure to coarser precision (e.g., 18.3% summarized as 18%, 3,484,053 summarized as 3.5M, 6.67% summarized as 6.7%) and exact unit/word equivalences (e.g., "1 year" = "12 months", "6 months" = "180 days", "thirty (30) days" = "30 days", "1.4%" = "140 bps") are ACCURATE — mark "SUPPORTED", NOT "CONTRADICTED" or "PARTIAL". Only flag numeric errors when the value exceeds standard rounding precision or contradicts the source figure (e.g., 7.32% vs 6.67%, 4.0% vs 4.2%, +3.2% vs +6.3%).
+5. Strict Subject, Series & Qualifier Binding: When the source contains multiple numeric series, subgroups, categories, or time periods, verify that the EXACT subject, subgroup, qualifier, and period match the claim before accepting a number (e.g., "overseas arrivals" MUST match the overseas arrivals series — NEVER match a total or different subgroup series that happens to show a similar figure). If the exact matching series shows a different number, mark "CONTRADICTED" and cite that exact matching series.
+6. Zero External Knowledge or Hallucinated Terms: Base your verdict, source_value, and explanation EXCLUSIVELY on text present in the provided source pages. NEVER invent or cite limits, caps, durations, COBRA/benefit terms, arbitration locations, or legal clauses that do not explicitly appear in the provided pages.
+7. Use "UNSUPPORTED" if the source pages contain NO evidence confirming or refuting the claim. Set page_number=null and evidence_quote=null.
+8. Use "OPINION" only for subjective/evaluative praise or value judgments that cannot be fact-checked.
+9. Whenever verdict is SUPPORTED, PARTIAL, or CONTRADICTED, you MUST provide:
    - page_number: integer 1-indexed page number shown in the "=== PAGE N ===" header.
-   - evidence_quote: an EXACT verbatim substring copied directly from that page (do NOT paraphrase or alter numbers).
-   - claimed_value and source_value: concise side-by-side comparison strings for numeric, date, or fee/notice claims (or null if non-numeric).
-7. explanation: 1 crisp sentence explaining the verdict.
+   - evidence_quote: an EXACT verbatim contiguous substring copied directly from that page (do NOT paraphrase, merge non-adjacent sentences with "...", or alter numbers).
+   - claimed_value and source_value: concise side-by-side comparison strings ONLY for quantitative, date, or fee/duration claims (set BOTH to null for purely qualitative/non-numeric claims; when non-null, keep them strictly focused on the core value being compared, without extra section numbers or unrelated labels).
+10. explanation: 1 crisp sentence explaining the verdict using only facts present in the source.
 
 Return ONLY valid JSON matching this exact schema:
 {
@@ -112,12 +115,12 @@ Return ONLY valid JSON matching this exact schema:
 
 
 _CITATION_REPAIR_SYSTEM_PROMPT = """You repair an unverified citation for a claim that has already been evaluated.
-Do not change or re-evaluate the verdict. Find one exact, contiguous substring in the provided source pages that directly supports or contradicts the ENTIRE claim.
+Do not change or re-evaluate the verdict. Find the single best exact, contiguous verbatim passage (1-3 sentences or a table row) in the provided source pages that most directly anchors the claim's primary fact or figure.
 
 Rules:
-- Copy the quote verbatim, preserving all words and numbers; do not paraphrase, combine passages, or add ellipses.
-- Return the source page number shown in the page header.
-- If no single contiguous quote proves every material part of the claim, return null for both fields.
+- Copy the quote verbatim directly from the source text, preserving all words and numbers; do not paraphrase, combine non-adjacent passages, or add ellipses ("...").
+- Return the integer source page number shown in the "=== PAGE N ===" header.
+- Only return null for both fields if no relevant passage supporting or refuting the claim exists anywhere in the provided pages.
 
 Return ONLY valid JSON matching:
 {"page_number": 7, "evidence_quote": "Exact source text"}
@@ -131,29 +134,33 @@ Return ONLY valid JSON matching: {"summary": "Your summary paragraph here."}"""
 
 
 _OMISSIONS_SYSTEM_PROMPT = """You are ClaimAudit's reverse omission analyst.
-Compare the SOURCE PDF pages against the SUMMARY and find ONLY material risks, hidden penalties, fees, termination buyouts, financial liabilities, or major study/policy limitations that the summary COMPLETELY FAILED TO MENTION.
+Compare the SOURCE PDF pages against the SUMMARY and find ONLY truly material risks, penalties, hidden financial liabilities, binding legal restrictions, or explicit methodological/experimental limitations that the summary COMPLETELY FAILED TO MENTION.
 
 Strict Rules:
-1. Do NOT report items that the summary already mentioned (even if the summary misstated a number — those are contradictions, not omissions).
-2. Focus ONLY on high-impact omissions a reader would regret missing: hidden fees/penalties, early termination buyouts, auto-renewal traps, debt/risk factors, non-significant secondary endpoints, exclusion rates, or regulatory caveats.
-3. Return at most max_omissions items (return an empty array [] if nothing material was omitted).
-4. For each omission, you MUST copy `evidence_quote` VERBATIM from the source page shown in `=== PAGE N ===` so it can be deterministically verified and highlighted.
-5. `category` must be one of: "fee_penalty", "termination_lockin", "legal_restriction", "financial_risk", "methodology_limitation", "material_term".
-6. `severity` must be "HIGH" or "MEDIUM".
+1. Do NOT report items that the summary already mentions or paraphrases (even if the summary misstated a number — those are contradictions, not omissions).
+2. Return an empty array {"omissions": []} whenever the summary already accurately covers the document's key facts and no major hidden trap or explicit limitation was omitted. NEVER fabricate or stretch ordinary background details, standard architecture/implementation choices, or routine boilerplate into an omission just to fill the list.
+3. Match the document domain:
+   - Contracts / Leases / Policies: focus ONLY on material hidden fees, buyouts, auto-renewal traps, non-compete/arbitration locks, or liability shifts absent from the summary.
+   - Financial Reports: focus ONLY on material undisclosed debt/maturities, off-balance-sheet liabilities, customer concentration, GAAP vs. Non-GAAP gaps, or major risk caveats.
+   - Scientific / Technical Papers & Statistical Releases: report an omission ONLY when the source explicitly states a major limitation, failure mode, dataset/sample exclusion, non-significant primary/secondary endpoint, or caveat that materially qualifies the summary's takeaways. Do NOT flag normal design details, hyperparameters, or standard related-work context as omissions.
+4. Return at most max_omissions items (0 is preferred over weak or generic items).
+5. For each omission, you MUST copy `evidence_quote` VERBATIM as a contiguous substring from the source page shown in `=== PAGE N ===` so it can be deterministically verified and highlighted.
+6. `category` must be one of: "fee_penalty", "termination_lockin", "legal_restriction", "financial_risk", "methodology_limitation", "material_term".
+7. `severity` must be "HIGH" or "MEDIUM".
 
-Return ONLY valid JSON matching this exact schema:
+Return ONLY valid JSON matching this schema (or {"omissions": []} if none):
 {
   "omissions": [
     {
       "id": "o1",
-      "title": "Early Lease Termination Buyout ($2,700)",
-      "category": "termination_lockin",
+      "title": "<concise specific title grounded in the source>",
+      "category": "material_term",
       "severity": "HIGH",
-      "omitted_detail": "Ending the lease early requires 60 days advance written notice and a buyout equal to 2 months' rent ($2,700).",
-      "key_value": "$2,700 buyout / 60 days notice",
-      "page_number": 2,
-      "evidence_quote": "Early Lease Termination Buyout equal to 2 months' rent ($2,700) 60 days advance written notice",
-      "why_it_matters": "Tenants exiting early face a steep $2,700 penalty not disclosed anywhere in the summary."
+      "omitted_detail": "<1 sentence describing the exact omitted clause or explicit limitation>",
+      "key_value": "<concise key figure or term, or null>",
+      "page_number": 1,
+      "evidence_quote": "<exact verbatim substring copied from that page>",
+      "why_it_matters": "<1 sentence explaining the concrete impact on a reader relying on the summary>"
     }
   ]
 }"""
@@ -851,7 +858,7 @@ class LLMClient:
             )
 
         context_text, retrieved_pages = retriever.format_context_for_claim(
-            claim.claim_text, top_k=3
+            claim.claim_text, top_k=5
         )
 
         def _build_verify_prompt(source_context: str, page_numbers: list[int]) -> str:
@@ -880,7 +887,10 @@ class LLMClient:
                 quote = None
 
             claimed_raw = data.get("claimed_value")
-            claimed_val = str(claimed_raw).strip() if claimed_raw is not None else claim.claimed_value
+            if "claimed_value" in data:
+                claimed_val = str(claimed_raw).strip() if claimed_raw is not None else None
+            else:
+                claimed_val = claim.claimed_value
             if claimed_val == "":
                 claimed_val = None
 

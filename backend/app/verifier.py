@@ -36,26 +36,34 @@ MIN_QUOTE_NORMALIZED_CHARS = 6
 # ---------------------------------------------------------------------------
 
 
+_CHAR_REPLACEMENTS: dict[str, str] = {
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201c": '"',
+    "\u201d": '"',
+    "\u2010": "-",
+    "\u2011": "-",
+    "\u2012": "-",
+    "\u2013": "-",
+    "\u2014": "-",
+    "\u2212": "-",
+    "\u00d7": "x",
+    "\u00a0": " ",
+    "|": " ",
+}
+
+_HYPHEN_LINEBREAK_RE = re.compile(r"(?<=\w)[-\u00ad\u2010\u2011]\s*\r?\n\s*(?=\w)")
+
+
 def normalize_text(text: str) -> str:
     """Normalize text for deterministic quote verification while preserving numbers."""
     if not text:
         return ""
     s = unicodedata.normalize("NFKC", text)
-    # Remove soft hyphens and fix hyphenated line breaks
+    # Join hyphenated line breaks (common in 2-column academic PDFs) and strip soft hyphens
+    s = _HYPHEN_LINEBREAK_RE.sub("", s)
     s = s.replace("\u00ad", "")
-    s = re.sub(r"(\w)-\s*\n\s*(\w)", r"\1\2", s)
-    replacements = {
-        "\u2018": "'",
-        "\u2019": "'",
-        "\u201c": '"',
-        "\u201d": '"',
-        "\u2013": "-",
-        "\u2014": "-",
-        "\u2212": "-",
-        "\u00a0": " ",
-        "|": " ",
-    }
-    for src, dst in replacements.items():
+    for src, dst in _CHAR_REPLACEMENTS.items():
         s = s.replace(src, dst)
     s = s.lower()
     s = re.sub(r"\s+", " ", s).strip()
@@ -67,28 +75,21 @@ def _normalize_with_char_map(text: str) -> tuple[str, list[int]]:
     if not text:
         return "", []
 
-    char_map_replacements = {
-        "\u2018": "'",
-        "\u2019": "'",
-        "\u201c": '"',
-        "\u201d": '"',
-        "\u2013": "-",
-        "\u2014": "-",
-        "\u2212": "-",
-        "\u00a0": " ",
-        "|": " ",
-    }
+    # Skip hyphen + newline spans so 2-column PDF line-break hyphens match clean quotes
+    skip_indices: set[int] = set()
+    for m in _HYPHEN_LINEBREAK_RE.finditer(text):
+        skip_indices.update(range(m.start(), m.end()))
 
     out_chars: list[str] = []
     index_map: list[int] = []
     prev_was_space = True  # strips leading whitespace
 
     for idx, ch in enumerate(text):
-        if ch == "\u00ad":
+        if idx in skip_indices or ch == "\u00ad":
             continue
         norm_ch = unicodedata.normalize("NFKC", ch)
         for piece in norm_ch:
-            piece = char_map_replacements.get(piece, piece)
+            piece = _CHAR_REPLACEMENTS.get(piece, piece)
             if piece.isspace():
                 if not prev_was_space:
                     out_chars.append(" ")
@@ -115,7 +116,13 @@ def _normalize_with_char_map(text: str) -> tuple[str, list[int]]:
 class ParsedNumber:
     raw: str
     value: float
-    kind: str  # currency, percent, sample_size, pvalue, duration, date_year, generic
+    kind: str  # currency, percent, sample_size, pvalue, duration, multiplier, date, generic
+    precision_step: Optional[float] = None
+    unit_kind: Optional[str] = None  # hour, day, week, month, year, bps, %
+    is_bps: bool = False
+    approximate: bool = False
+    is_identifier: bool = False
+    trailing_zero_step: Optional[float] = None
 
 
 _SCALE_MULTIPLIERS: dict[str, float] = {
@@ -132,20 +139,170 @@ _SCALE_MULTIPLIERS: dict[str, float] = {
     "trillion": 1e12,
 }
 
+_WORD_UNITS: dict[str, int] = {
+    "zero": 0,
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+}
+
+_WORD_TENS: dict[str, int] = {
+    "twenty": 20,
+    "thirty": 30,
+    "forty": 40,
+    "fifty": 50,
+    "sixty": 60,
+    "seventy": 70,
+    "eighty": 80,
+    "ninety": 90,
+}
+
+_MONTH_MAP: dict[str, int] = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
+
+_WORD_NUM_CORE = (
+    r"(?:(?:one|two|three|four|five|six|seven|eight|nine)\s+hundred(?:\s+(?:and\s+)?)?)?"
+    r"(?:(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[\s-]+(?:one|two|three|four|five|six|seven|eight|nine))?"
+    r"|zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)"
+)
+
+_LEGAL_PAREN_NUM_RE = re.compile(
+    rf"\b(?:{_WORD_NUM_CORE})\s*\(\s*(\d+(?:,\d{{3}})*(?:\.\d+)?)\s*\)",
+    re.IGNORECASE,
+)
+
+_APPROX_PREFIX_RE = re.compile(
+    r"(?:~|≈|\b(?:approx\.?|approximately|about|around|nearly|roughly|almost|circa)\s*)$",
+    re.IGNORECASE,
+)
+
+_IDENTIFIER_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(?:section|sec\.?|article|art\.?|clause|paragraph|para\.?|subparagraph|subsection|"
+        r"item|part|schedule|exhibit|appendix|annex|addendum|rule|regulation|reg\.?|form|"
+        r"table|figure|fig\.?|equation|eq\.?|chapter|ch\.?|page|pp?\.?|step|phase|stage|"
+        r"tier|level|version|ver\.?|class|grade|layer|block|module|branch|fold|run)\s*#?\s*"
+        r"\d+[a-z]?(?:[.\-]\d+[a-z]?)*(?:\([a-z0-9]+\))*",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\btop[\s-]+\d+\b", re.IGNORECASE),
+    re.compile(r"\b\d+\s*[x×]\s*\d+(?:\s*[x×]\s*\d+)?\b", re.IGNORECASE),
+    re.compile(r"\b(?:401\s*\(k\)|409a|280g|162\s*\(m\)|501\s*\(c\)(?:\(\d+\))?|10b-5)\b", re.IGNORECASE),
+    re.compile(r"\b\d+(?:st|nd|rd|th)\b", re.IGNORECASE),
+    re.compile(r"\bv\d+(?:\.\d+)*\b", re.IGNORECASE),
+    re.compile(r"\b(?:ilsvrc|cifar|mnist|resnet|vgg|gpt|llama|inception)[\s-]?\d+[a-z]?\b", re.IGNORECASE),
+)
+
+_NUM_CORE = r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?"
+
 _NUMERIC_PATTERN = re.compile(
-    r"""
+    rf"""
     (?P<pvalue>\bp\s*(?:<=|>=|<|>|=)\s*0?\.\d+(?:e-?\d+)?)
-    | (?P<sample_size>\bn\s*=\s*\d{1,3}(?:,\d{3})*(?:\.\d+)?)
-    | (?P<currency>[$€£]\s*\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:\s*(?:trillion|billion|million|thousand|bn|mn|mm|t|b|m|k)\b)?)
-    | (?P<percent>[+-]?\d{1,3}(?:,\d{3})*(?:\.\d+)?\s*(?:%|percent\b|percentage\s+points?\b|bps\b))
-    | (?P<duration>\b\d+(?:\.\d+)?\s*(?:business\s+days?|calendar\s+days?|days?|weeks?|months?|years?|hours?)\b)
-    | (?P<quarter>\bQ[1-4]\s*(?:20\d{2}|19\d{2})\b)
-    | (?P<date_iso>\b(?:19|20)\d{2}-\d{2}-\d{2}\b)
-    | (?P<date_named>\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:,\s*(?:19|20)\d{2})?\b)
-    | (?P<generic>\b[+-]?\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:\s*(?:trillion|billion|million|thousand|bn|mn|mm)\b)?)
+    | (?P<sample_size>\bn\s*=\s*{_NUM_CORE})
+    | (?P<currency>[$€£]\s*{_NUM_CORE}(?:\s*(?:trillion|billion|million|thousand|bn|mn|mm|t|b|m|k)\b)?)
+    | (?P<percent>(?:(?<!\w)[+-])?{_NUM_CORE}\s*(?:%|percent\b|percentage\s+points?\b|basis\s+points?\b|bps\b))
+    | (?P<duration>\b{_NUM_CORE}(?:\s*|-)(?:business\s+days?|calendar\s+days?|days?|weeks?|months?|years?|hours?)\b)
+    | (?P<word_duration>\b(?P<wd_num>{_WORD_NUM_CORE})(?:\s+|-)(?P<wd_unit>business\s+days?|calendar\s+days?|days?|weeks?|months?|years?|hours?)\b)
+    | (?P<word_percent>\b(?P<wp_num>{_WORD_NUM_CORE})\s*(?:percent\b|percentage\s+points?\b))
+    | (?P<multiplier>\b(?:{_NUM_CORE}\s*(?:x\b|times\b)|twice\b|(?:one|two|three|four|five|six|seven|eight|nine|ten)\s+times\b))
+    | (?P<quarter>\bQ[1-4]\s*(?:20\d{{2}}|19\d{{2}})\b)
+    | (?P<date_iso>\b(?:19|20)\d{{2}}-\d{{2}}-\d{{2}}\b)
+    | (?P<date_named>\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{{1,2}}(?:,\s*(?:19|20)\d{{2}})?\b)
+    | (?P<date_dmy>\b\d{{1,2}}\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?,?\s*(?:19|20)\d{{2}}\b)
+    | (?P<generic>(?:(?<!\w)[+-])?\b{_NUM_CORE}(?:\s*(?:trillion|billion|million|thousand|bn|mn|mm)\b|(?-i:[KMBT])\b|k\b)?)
     """,
     re.IGNORECASE | re.VERBOSE,
 )
+
+
+def _word_number_to_float(phrase: str) -> Optional[float]:
+    """Convert common English number words (zero..nine hundred ninety-nine) to float."""
+    cleaned = re.sub(r"[-]+", " ", phrase.lower()).strip()
+    if cleaned == "twice":
+        return 2.0
+    tokens = [t for t in cleaned.split() if t != "and"]
+    if not tokens:
+        return None
+    total = 0
+    current = 0
+    for tok in tokens:
+        if tok in _WORD_UNITS:
+            current += _WORD_UNITS[tok]
+        elif tok in _WORD_TENS:
+            current += _WORD_TENS[tok]
+        elif tok == "hundred":
+            current = max(1, current) * 100
+        else:
+            return None
+    total += current
+    return float(total)
+
+
+def _canonical_duration_unit(raw_unit: str) -> str:
+    u = raw_unit.lower().strip()
+    if "hour" in u:
+        return "hour"
+    if "day" in u:
+        return "day"
+    if "week" in u:
+        return "week"
+    if "month" in u:
+        return "month"
+    return "year"
+
+
+def _compute_precision_step(
+    num_str: str,
+    scale: Optional[str] = None,
+    is_bps: bool = False,
+) -> tuple[float, Optional[float]]:
+    """Return (display_ulp_step, optional_trailing_zero_step) in normalized value space."""
+    cleaned = num_str.replace(",", "").lstrip("+-").strip()
+    mult = _SCALE_MULTIPLIERS.get(scale.lower().strip(), 1.0) if scale else 1.0
+    trailing_step: Optional[float] = None
+    if "." in cleaned:
+        decimals = len(cleaned.split(".", 1)[1])
+        step = (10.0 ** (-decimals)) * mult
+    else:
+        step = 1.0 * mult
+        if not scale and len(cleaned) >= 5:
+            stripped = cleaned.rstrip("0")
+            tz = len(cleaned) - len(stripped)
+            if tz >= 3 and stripped:
+                trailing_step = 10.0 ** tz
+    if is_bps:
+        step /= 100.0
+        if trailing_step is not None:
+            trailing_step /= 100.0
+    return step, trailing_step
 
 
 def _parse_number_float(num_str: str, scale: Optional[str] = None) -> Optional[float]:
@@ -161,75 +318,399 @@ def _parse_number_float(num_str: str, scale: Optional[str] = None) -> Optional[f
     return val
 
 
+def _collapse_word_parenthetical_numbers(text: str) -> str:
+    """Collapse legal patterns like 'thirty (30) days' -> '30 days' before numeric extraction."""
+    return _LEGAL_PAREN_NUM_RE.sub(lambda m: m.group(1), text)
+
+
+def _find_identifier_spans(text: str) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    for pat in _IDENTIFIER_PATTERNS:
+        for m in pat.finditer(text):
+            spans.append((m.start(), m.end()))
+    return spans
+
+
+def _is_inside_any_span(start: int, end: int, spans: list[tuple[int, int]]) -> bool:
+    return any(s <= start and end <= e for s, e in spans)
+
+
+def _is_bare_year(num: ParsedNumber) -> bool:
+    """True for standalone 4-digit calendar years like '2026' or '2029' parsed as generic."""
+    return num.kind == "generic" and bool(re.fullmatch(r"(?:19|20)\d{2}", num.raw.strip()))
+
+
+def _canonical_date_tuple(raw: str) -> Optional[tuple[str, ...]]:
+    """Normalize ISO, named, DMY, and quarter date tokens for format-agnostic comparison."""
+    s = re.sub(r"\s+", " ", raw.strip().lower()).replace(",", "").replace(".", "")
+    m_q = re.fullmatch(r"q([1-4])\s*((?:19|20)\d{2})", s)
+    if m_q:
+        return ("quarter", m_q.group(2), m_q.group(1))
+    m_iso = re.fullmatch(r"((?:19|20)\d{2})-(\d{2})-(\d{2})", s)
+    if m_iso:
+        return ("ymd", m_iso.group(1), str(int(m_iso.group(2))), str(int(m_iso.group(3))))
+    m_mdy = re.fullmatch(r"([a-z]+)\s+(\d{1,2})(?:\s+((?:19|20)\d{2}))?", s)
+    if m_mdy and m_mdy.group(1) in _MONTH_MAP:
+        month = str(_MONTH_MAP[m_mdy.group(1)])
+        day = str(int(m_mdy.group(2)))
+        if m_mdy.group(3):
+            return ("ymd", m_mdy.group(3), month, day)
+        return ("md", month, day)
+    m_dmy = re.fullmatch(r"(\d{1,2})\s+([a-z]+)\s+((?:19|20)\d{2})", s)
+    if m_dmy and m_dmy.group(2) in _MONTH_MAP:
+        return ("ymd", m_dmy.group(3), str(_MONTH_MAP[m_dmy.group(2)]), str(int(m_dmy.group(1))))
+    if re.fullmatch(r"(?:19|20)\d{2}", s):
+        return ("year", s)
+    return None
+
+
 def extract_parsed_numbers(text: str) -> list[ParsedNumber]:
-    """Extract normalized numeric tokens (currencies, %, p-values, N=, durations, dates)."""
+    """Extract normalized numeric tokens (currencies, %, bps, p-values, N=, durations, dates)."""
     if not text:
         return []
+    prepared = _collapse_word_parenthetical_numbers(text)
+    id_spans = _find_identifier_spans(prepared)
     results: list[ParsedNumber] = []
-    for match in _NUMERIC_PATTERN.finditer(text):
+    for match in _NUMERIC_PATTERN.finditer(prepared):
         raw = re.sub(r"\s+", " ", match.group(0)).strip()
+        prefix = prepared[max(0, match.start() - 18) : match.start()]
+        is_approx = bool(_APPROX_PREFIX_RE.search(prefix))
+        is_ident = _is_inside_any_span(match.start(), match.end(), id_spans)
+
         if match.group("pvalue"):
             num_m = re.search(r"0?\.\d+(?:e-?\d+)?", raw, re.IGNORECASE)
             val = float(num_m.group(0)) if num_m else 0.0
-            results.append(ParsedNumber(raw=raw, value=val, kind="pvalue"))
+            results.append(
+                ParsedNumber(
+                    raw=raw,
+                    value=val,
+                    kind="pvalue",
+                    precision_step=None,
+                    approximate=is_approx,
+                    is_identifier=False,
+                )
+            )
         elif match.group("sample_size"):
-            num_m = re.search(r"\d{1,3}(?:,\d{3})*(?:\.\d+)?", raw)
-            val = _parse_number_float(num_m.group(0)) if num_m else 0.0
-            if val is not None:
-                results.append(ParsedNumber(raw=raw, value=val, kind="sample_size"))
+            num_m = re.search(_NUM_CORE, raw)
+            if num_m:
+                val = _parse_number_float(num_m.group(0))
+                step, tz_step = _compute_precision_step(num_m.group(0))
+                if val is not None:
+                    results.append(
+                        ParsedNumber(
+                            raw=raw,
+                            value=val,
+                            kind="sample_size",
+                            precision_step=step,
+                            approximate=is_approx,
+                            is_identifier=False,
+                            trailing_zero_step=tz_step,
+                        )
+                    )
         elif match.group("currency"):
             m = re.search(
-                r"(\d{1,3}(?:,\d{3})*(?:\.\d+)?)(?:\s*(trillion|billion|million|thousand|bn|mn|mm|t|b|m|k))?",
+                rf"({_NUM_CORE})(?:\s*(trillion|billion|million|thousand|bn|mn|mm|t|b|m|k))?",
                 raw,
                 re.IGNORECASE,
             )
             if m:
                 val = _parse_number_float(m.group(1), m.group(2))
+                step, tz_step = _compute_precision_step(m.group(1), m.group(2))
                 if val is not None:
-                    results.append(ParsedNumber(raw=raw, value=val, kind="currency"))
+                    results.append(
+                        ParsedNumber(
+                            raw=raw,
+                            value=val,
+                            kind="currency",
+                            precision_step=step,
+                            approximate=is_approx,
+                            is_identifier=False,
+                            trailing_zero_step=tz_step,
+                        )
+                    )
         elif match.group("percent"):
-            m = re.search(r"([+-]?\d{1,3}(?:,\d{3})*(?:\.\d+)?)", raw)
+            m = re.search(rf"([+-]?{_NUM_CORE})", raw)
             if m:
+                is_bps = bool(re.search(r"\b(?:bps|basis\s+points?)\b", raw, re.IGNORECASE))
                 val = _parse_number_float(m.group(1))
+                step, tz_step = _compute_precision_step(m.group(1), is_bps=is_bps)
                 if val is not None:
-                    results.append(ParsedNumber(raw=raw, value=val, kind="percent"))
+                    if is_bps:
+                        val /= 100.0
+                    results.append(
+                        ParsedNumber(
+                            raw=raw,
+                            value=val,
+                            kind="percent",
+                            precision_step=step,
+                            unit_kind="bps" if is_bps else "%",
+                            is_bps=is_bps,
+                            approximate=is_approx,
+                            is_identifier=False,
+                            trailing_zero_step=tz_step,
+                        )
+                    )
+        elif match.group("word_percent"):
+            wp_val = _word_number_to_float(match.group("wp_num") or "")
+            if wp_val is not None:
+                results.append(
+                    ParsedNumber(
+                        raw=raw,
+                        value=wp_val,
+                        kind="percent",
+                        precision_step=1.0,
+                        unit_kind="%",
+                        approximate=is_approx,
+                        is_identifier=False,
+                    )
+                )
         elif match.group("duration"):
-            m = re.search(r"(\d+(?:\.\d+)?)", raw)
+            m = re.search(rf"({_NUM_CORE})(?:\s*|-)([a-z\s]+)", raw, re.IGNORECASE)
             if m:
                 val = _parse_number_float(m.group(1))
+                step, tz_step = _compute_precision_step(m.group(1))
                 if val is not None:
-                    results.append(ParsedNumber(raw=raw, value=val, kind="duration"))
-        elif match.group("quarter") or match.group("date_iso") or match.group("date_named"):
+                    results.append(
+                        ParsedNumber(
+                            raw=raw,
+                            value=val,
+                            kind="duration",
+                            precision_step=step,
+                            unit_kind=_canonical_duration_unit(m.group(2)),
+                            approximate=is_approx,
+                            is_identifier=False,
+                            trailing_zero_step=tz_step,
+                        )
+                    )
+        elif match.group("word_duration"):
+            wd_val = _word_number_to_float(match.group("wd_num") or "")
+            if wd_val is not None:
+                results.append(
+                    ParsedNumber(
+                        raw=raw,
+                        value=wd_val,
+                        kind="duration",
+                        precision_step=1.0,
+                        unit_kind=_canonical_duration_unit(match.group("wd_unit") or "day"),
+                        approximate=is_approx,
+                        is_identifier=False,
+                    )
+                )
+        elif match.group("multiplier"):
+            num_m = re.search(_NUM_CORE, raw)
+            if num_m:
+                val = _parse_number_float(num_m.group(0))
+                step, _ = _compute_precision_step(num_m.group(0))
+            else:
+                word_part = re.sub(r"\s+times$", "", raw, flags=re.IGNORECASE).strip()
+                val = _word_number_to_float(word_part)
+                step = 1.0
+            if val is not None:
+                results.append(
+                    ParsedNumber(
+                        raw=raw,
+                        value=val,
+                        kind="multiplier",
+                        precision_step=step,
+                        approximate=is_approx,
+                        is_identifier=is_ident,
+                    )
+                )
+        elif (
+            match.group("quarter")
+            or match.group("date_iso")
+            or match.group("date_named")
+            or match.group("date_dmy")
+        ):
             nums = re.findall(r"\d+", raw)
             val = float(nums[-1]) if nums else 0.0
-            results.append(ParsedNumber(raw=raw, value=val, kind="date"))
+            results.append(
+                ParsedNumber(
+                    raw=raw,
+                    value=val,
+                    kind="date",
+                    approximate=is_approx,
+                    is_identifier=False,
+                )
+            )
         elif match.group("generic"):
             m = re.search(
-                r"([+-]?\d{1,3}(?:,\d{3})*(?:\.\d+)?)(?:\s*(trillion|billion|million|thousand|bn|mn|mm))?",
+                rf"([+-]?{_NUM_CORE})(?:\s*(trillion|billion|million|thousand|bn|mn|mm)|(?-i:([KMBT]))|(k))?",
                 raw,
                 re.IGNORECASE,
             )
             if m:
-                val = _parse_number_float(m.group(1), m.group(2))
+                scale = m.group(2) or m.group(3) or m.group(4)
+                val = _parse_number_float(m.group(1), scale)
+                step, tz_step = _compute_precision_step(m.group(1), scale)
                 if val is not None:
-                    results.append(ParsedNumber(raw=raw, value=val, kind="generic"))
+                    results.append(
+                        ParsedNumber(
+                            raw=raw,
+                            value=val,
+                            kind="generic",
+                            precision_step=step,
+                            approximate=is_approx,
+                            is_identifier=is_ident,
+                            trailing_zero_step=tz_step,
+                        )
+                    )
     return results
 
 
-def _numbers_numerically_match(a: ParsedNumber, b: ParsedNumber) -> bool:
-    """Return True if two parsed numeric tokens represent the same value."""
-    if a.kind == "date" and b.kind == "date":
-        return normalize_text(a.raw) == normalize_text(b.raw)
-    # Match exact or tiny float tolerance (e.g., 18.0% == 18%, $4.2B == $4.2 billion)
-    if math.isclose(abs(a.value), abs(b.value), rel_tol=1e-4, abs_tol=1e-6):
-        # Prevent equating incompatible units when both have explicit non-generic kinds
-        if a.kind != "generic" and b.kind != "generic" and a.kind != b.kind:
-            return False
-        # For percentages, sign matters if explicitly signed negative vs positive
-        if a.kind == "percent" and b.kind == "percent":
-            if (a.value < 0) != (b.value < 0):
-                return False
+def _kinds_comparable(a: ParsedNumber, b: ParsedNumber) -> bool:
+    """Return True if two parsed tokens belong to compatible quantitative domains."""
+    a_is_date = a.kind == "date" or _is_bare_year(a)
+    b_is_date = b.kind == "date" or _is_bare_year(b)
+    if a_is_date or b_is_date:
+        return a_is_date and b_is_date
+    if a.kind == b.kind:
         return True
+    if a.kind == "generic" or b.kind == "generic":
+        return True
+    return False
+
+
+def _durations_match(a: ParsedNumber, b: ParsedNumber, allow_rounding: bool = False) -> bool:
+    """Compare two duration tokens with exact same-unit and calendar cross-unit equivalence."""
+    ua = a.unit_kind or "day"
+    ub = b.unit_kind or "day"
+    va, vb = abs(a.value), abs(b.value)
+
+    if ua == ub:
+        if math.isclose(va, vb, rel_tol=1e-4, abs_tol=1e-6):
+            return True
+        if allow_rounding:
+            return _rounding_values_match(a, b)
+        return False
+
+    # Order pair canonically as (smaller_unit, larger_unit)
+    order = {"hour": 0, "day": 1, "week": 2, "month": 3, "year": 4}
+    if order.get(ua, 1) > order.get(ub, 1):
+        ua, ub = ub, ua
+        va, vb = vb, va
+
+    # Exact calendar conversions
+    if (ua, ub) == ("hour", "day"):
+        return math.isclose(va, vb * 24.0, rel_tol=1e-3, abs_tol=1e-4)
+    if (ua, ub) == ("day", "week"):
+        return math.isclose(va, vb * 7.0, rel_tol=1e-3, abs_tol=1e-4)
+    if (ua, ub) == ("month", "year"):
+        return math.isclose(va, vb * 12.0, rel_tol=1e-3, abs_tol=1e-4)
+    if (ua, ub) == ("hour", "week"):
+        return math.isclose(va, vb * 168.0, rel_tol=1e-3, abs_tol=1e-4)
+
+    # Calendar month/year-to-day/week ranges (e.g., 1 month = 28..31 days, 6 months = 180..184 days, 1 year = 360..366 days)
+    if (ua, ub) == ("day", "month"):
+        return (28.0 * vb - 0.5) <= va <= (31.0 * vb + 0.5)
+    if (ua, ub) == ("day", "year"):
+        return (360.0 * vb - 0.5) <= va <= (366.0 * vb + 0.5)
+    if (ua, ub) == ("week", "year"):
+        return (51.5 * vb) <= va <= (52.5 * vb)
+    if (ua, ub) == ("week", "month"):
+        return (3.9 * vb) <= va <= (4.45 * vb)
+    if (ua, ub) == ("hour", "month"):
+        return (28.0 * 24.0 * vb) <= va <= (31.0 * 24.0 * vb)
+    if (ua, ub) == ("hour", "year"):
+        return (360.0 * 24.0 * vb) <= va <= (366.0 * 24.0 * vb)
+
+    return False
+
+
+def _rounding_values_match(a: ParsedNumber, b: ParsedNumber) -> bool:
+    """Return True if the coarser-precision number is a valid standard rounding of the finer number."""
+    if a.kind == "pvalue" or b.kind == "pvalue":
+        return False
+    if a.precision_step is None or b.precision_step is None:
+        return False
+
+    diff = abs(a.value - b.value)
+    max_mag = max(abs(a.value), abs(b.value), 1e-9)
+
+    # 1. Explicit decimal / scale rounding (e.g., 18% vs 18.3%, 3.5M vs 3,484,053, 6.7% vs 6.67%)
+    coarser = max(a.precision_step, b.precision_step)
+    finer = min(a.precision_step, b.precision_step)
+    if coarser > finer * 1.5:
+        if diff <= 0.5 * coarser + 1e-6:
+            return True
+        if (a.approximate or b.approximate) and diff <= coarser + 1e-6:
+            return True
+
+    # 2. Large rounded integers with >=3 trailing zeros (e.g., 3,500,000 vs 3,484,053)
+    tz_steps = [s for s in (a.trailing_zero_step, b.trailing_zero_step) if s is not None]
+    if tz_steps:
+        tz_coarser = max(tz_steps)
+        if tz_coarser > finer * 1.5 and diff <= 0.5 * tz_coarser + 1e-6 and (diff / max_mag) <= 0.02:
+            return True
+
+    # 3. Explicit approximation words (~, about, nearly, roughly) with small relative delta
+    if (a.approximate or b.approximate) and (diff / max_mag) <= 0.015:
+        return True
+
+    return False
+
+
+def _dates_match(a: ParsedNumber, b: ParsedNumber) -> bool:
+    """Compare date tokens cleanly across formatting variations (e.g. Jan 15, 2026 == 2026-01-15)."""
+    ca = _canonical_date_tuple(a.raw)
+    cb = _canonical_date_tuple(b.raw)
+    if ca is None or cb is None:
+        return normalize_text(a.raw) == normalize_text(b.raw)
+    if ca == cb:
+        return True
+    # Bare year matches a more specific date in the same year (e.g. "2026" matches "Q3 2026" or "Jan 15, 2026")
+    if ca[0] == "year" and len(cb) >= 2 and cb[0] in ("ymd", "quarter"):
+        return ca[1] == cb[1]
+    if cb[0] == "year" and len(ca) >= 2 and ca[0] in ("ymd", "quarter"):
+        return cb[1] == ca[1]
+    # Month+day matches full ymd with same month & day
+    if ca[0] == "md" and cb[0] == "ymd":
+        return ca[1] == cb[2] and ca[2] == cb[3]
+    if cb[0] == "md" and ca[0] == "ymd":
+        return cb[1] == ca[2] and cb[2] == ca[3]
+    return False
+
+
+def _numbers_numerically_match(
+    a: ParsedNumber,
+    b: ParsedNumber,
+    *,
+    allow_rounding: bool = False,
+) -> bool:
+    """Return True if two parsed numeric tokens represent the same value."""
+    a_is_date = a.kind == "date" or _is_bare_year(a)
+    b_is_date = b.kind == "date" or _is_bare_year(b)
+    if a_is_date or b_is_date:
+        if not (a_is_date and b_is_date):
+            return False
+        return _dates_match(a, b)
+
+    if not _kinds_comparable(a, b):
+        return False
+
+    # Sign mismatch check (except near zero)
+    if (a.value < 0) != (b.value < 0) and max(abs(a.value), abs(b.value)) > 1e-6:
+        return False
+
+    # Duration unit normalization (e.g., 1 year == 12 months, 6 months == 180 days)
+    if a.kind == "duration" and b.kind == "duration":
+        return _durations_match(a, b, allow_rounding=allow_rounding)
+
+    # Basis-points table cell fallback (e.g., "+140 bps" vs generic table cell "+140")
+    if (a.is_bps and b.kind == "generic") or (b.is_bps and a.kind == "generic"):
+        bps_val = a.value * 100.0 if a.is_bps else b.value * 100.0
+        gen_val = b.value if a.is_bps else a.value
+        if math.isclose(abs(bps_val), abs(gen_val), rel_tol=1e-4, abs_tol=1e-6):
+            return True
+
+    # Exact or tiny float tolerance (e.g., 18.0% == 18%, $4.2B == $4.2 billion, 1.4% == 140 bps)
+    if math.isclose(abs(a.value), abs(b.value), rel_tol=1e-4, abs_tol=1e-6):
+        return True
+
+    # Precision-aware rounding tolerance (enabled for claim-vs-source, disabled for verbatim quote integrity)
+    if allow_rounding:
+        return _rounding_values_match(a, b)
+
     return False
 
 
@@ -243,7 +724,7 @@ def _quote_numeric_integrity_ok(quote_text: str, matched_source_text: str) -> bo
         return False
 
     for qn in quote_nums:
-        if not any(_numbers_numerically_match(qn, sn) for sn in source_nums):
+        if not any(_numbers_numerically_match(qn, sn, allow_rounding=False) for sn in source_nums):
             return False
     return True
 
@@ -485,20 +966,33 @@ def build_numeric_diff(
     unmatched_claimed: list[ParsedNumber] = []
 
     if llm_claimed_value and llm_source_value:
-        lc_nums = extract_parsed_numbers(llm_claimed_value)
-        ls_nums = extract_parsed_numbers(llm_source_value)
+        lc_nums = [n for n in extract_parsed_numbers(llm_claimed_value) if not n.is_identifier]
+        ls_nums = [n for n in extract_parsed_numbers(llm_source_value) if not n.is_identifier]
         if lc_nums and ls_nums:
             for cn in lc_nums:
-                if not any(_numbers_numerically_match(cn, sn) for sn in ls_nums):
+                if (cn.kind == "date" or _is_bare_year(cn)) and claim_type != ClaimType.DATE:
+                    if not any(sn.kind == "date" or _is_bare_year(sn) for sn in ls_nums):
+                        continue
+                if not any(_kinds_comparable(cn, sn) for sn in ls_nums):
+                    continue
+                if not any(_numbers_numerically_match(cn, sn, allow_rounding=True) for sn in ls_nums):
                     unmatched_claimed.append(cn)
                     discrepancy = True
-        elif normalize_text(llm_claimed_value) != normalize_text(llm_source_value):
-            discrepancy = True
+        # Never treat non-numeric paraphrase strings (e.g. "at-will" vs "without cause")
+        # as a deterministic numeric discrepancy.
     elif claimed_parsed and source_parsed:
-        for cn in claimed_parsed:
-            if cn.kind == "date":
+        claimed_quant = [
+            n for n in claimed_parsed
+            if not n.is_identifier and n.kind != "date" and not _is_bare_year(n)
+        ]
+        source_quant = [
+            n for n in source_parsed
+            if not n.is_identifier and n.kind != "date" and not _is_bare_year(n)
+        ]
+        for cn in claimed_quant:
+            if not any(_kinds_comparable(cn, sn) for sn in source_quant):
                 continue
-            if not any(_numbers_numerically_match(cn, sn) for sn in source_parsed):
+            if not any(_numbers_numerically_match(cn, sn, allow_rounding=True) for sn in source_quant):
                 unmatched_claimed.append(cn)
         discrepancy = bool(unmatched_claimed)
 
@@ -616,8 +1110,67 @@ def _table_numeric_evidence(
 
     _, _, quote, cell_value = best_matches[0]
     cell_number = extract_parsed_numbers(cell_value)[0]
-    agrees = _numbers_numerically_match(claim_numbers[0], cell_number)
+    agrees = _numbers_numerically_match(claim_numbers[0], cell_number, allow_rounding=True)
     return page.page_number, quote, cell_value, agrees
+
+
+def _pair_has_unambiguous_numeric_conflict(
+    claimed_nums: list[ParsedNumber],
+    source_nums: list[ParsedNumber],
+    claim_type: ClaimType,
+) -> bool:
+    """Return True only when two value lists contain an unambiguous quantitative conflict."""
+    c_quant = [
+        n for n in claimed_nums
+        if not n.is_identifier and n.kind != "date" and not _is_bare_year(n)
+    ]
+    s_quant = [
+        n for n in source_nums
+        if not n.is_identifier and n.kind != "date" and not _is_bare_year(n)
+    ]
+
+    if len(c_quant) == 1 and len(s_quant) == 1:
+        if _kinds_comparable(c_quant[0], s_quant[0]):
+            return not _numbers_numerically_match(c_quant[0], s_quant[0], allow_rounding=True)
+
+    # Check unambiguous 1-to-1 same-kind quantitative pair (e.g. "28% YoY / $4.2B" vs "18% YoY / $4.2B")
+    for kind in ("currency", "percent", "duration", "sample_size", "pvalue", "multiplier"):
+        ck = [n for n in c_quant if n.kind == kind]
+        sk = [n for n in s_quant if n.kind == kind]
+        if len(ck) == 1 and len(sk) == 1:
+            if not _numbers_numerically_match(ck[0], sk[0], allow_rounding=True):
+                return True
+
+    # For explicit DATE claims, check unambiguous single-date conflict
+    if claim_type == ClaimType.DATE:
+        c_dates = [n for n in claimed_nums if n.kind == "date" or _is_bare_year(n)]
+        s_dates = [n for n in source_nums if n.kind == "date" or _is_bare_year(n)]
+        if len(c_dates) == 1 and len(s_dates) == 1:
+            return not _dates_match(c_dates[0], s_dates[0])
+
+    return False
+
+
+def _has_unambiguous_numeric_mismatch(
+    proposal: RawLLMVerification,
+    verified_quote: str,
+) -> bool:
+    """Guard SUPPORTED -> CONTRADICTED override against paraphrases, labels, and multi-value ambiguity."""
+    if proposal.claimed_value and proposal.source_value:
+        return _pair_has_unambiguous_numeric_conflict(
+            extract_parsed_numbers(proposal.claimed_value),
+            extract_parsed_numbers(proposal.source_value),
+            proposal.claim_type,
+        )
+
+    if proposal.claim_type == ClaimType.NUMERIC:
+        return _pair_has_unambiguous_numeric_conflict(
+            extract_parsed_numbers(proposal.claimed_value or proposal.claim_text),
+            extract_parsed_numbers(verified_quote),
+            proposal.claim_type,
+        )
+
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -774,7 +1327,11 @@ def verify_claim_proposal(
             claim_type=proposal.claim_type,
         )
 
-        if final_verdict == Verdict.SUPPORTED and numeric_diff.discrepancy_detected:
+        if (
+            final_verdict == Verdict.SUPPORTED
+            and numeric_diff.discrepancy_detected
+            and _has_unambiguous_numeric_mismatch(proposal, verified_quote)
+        ):
             final_verdict = Verdict.CONTRADICTED
             explanation = (
                 f"Numeric mismatch: claimed {numeric_diff.claimed_value or 'value'} "
@@ -940,7 +1497,7 @@ def _is_omission_already_covered_in_summary(
     # Case 1: Omission specifies key numeric terms (e.g. $2,700, $1.1B, 56.5%)
     if key_nums:
         all_nums_present = all(
-            any(_numbers_numerically_match(kn, sn) for sn in summary_nums)
+            any(_numbers_numerically_match(kn, sn, allow_rounding=True) for sn in summary_nums)
             for kn in key_nums
         )
         if not all_nums_present:
@@ -973,6 +1530,10 @@ def verify_omission_proposal(
     - The summary already covers the clause's key figures and topic.
     """
     if not proposal.evidence_quote or not proposal.evidence_quote.strip():
+        return None
+    if re.search(r"<[^>]{3,}>", proposal.title or "") or re.search(
+        r"<[^>]{3,}>", proposal.evidence_quote
+    ):
         return None
 
     if _is_omission_already_covered_in_summary(proposal, summary_text):
