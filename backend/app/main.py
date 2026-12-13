@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import re
+import socket
 import threading
 import time
 import uuid
@@ -32,6 +34,7 @@ from .doc_converters import (
     export_compare_pdf,
     fetch_url_as_pdf_bytes,
     is_docx_filename,
+    is_non_public_ip,
     plain_text_to_pdf_bytes,
 )
 from .feedback import FeedbackStore, build_feedback_record, summarize_feedback
@@ -48,7 +51,7 @@ from .pdf_engine import (
     render_highlighted_page,
     slice_pdf_pages,
 )
-from .quota import DailyQuotaTracker, VISITOR_COOKIE_NAME, extract_client_ip
+from .quota import DailyQuotaTracker, SlidingWindowRateLimiter, VISITOR_COOKIE_NAME, extract_client_ip
 from .retriever import DocumentRetriever
 from .samples import ensure_sample_pdfs, list_sample_metadata, load_sample_pack
 from .schemas import (
@@ -486,6 +489,9 @@ compare_cache = CompareCache(
     max_bytes=settings.compare_cache_max_bytes,
 )
 quota_tracker = DailyQuotaTracker()
+ask_quota_tracker = DailyQuotaTracker()
+heavy_rate_limiter = SlidingWindowRateLimiter(window_seconds=600.0)
+MAX_SUMMARY_CHARS = 20_000
 feedback_store = FeedbackStore(
     log_path=Path(settings.feedback_log_path).expanduser()
     if settings.feedback_log_path.strip()
@@ -633,6 +639,29 @@ def _quota_enabled() -> bool:
     )
 
 
+def _ask_quota_enabled() -> bool:
+    return (
+        (not settings.mock_llm)
+        and bool(settings.llm_api_key.strip())
+        and (
+            settings.daily_ask_limit_per_visitor > 0
+            or settings.daily_global_ask_limit > 0
+        )
+    )
+
+
+def _enforce_heavy_rate_limit(request: Request, is_owner: bool) -> None:
+    """Apply per-IP sliding-window rate limit to protect CPU/OCR endpoints against flooding."""
+    if is_owner or settings.offline_privacy_mode or settings.heavy_op_rate_limit_per_10m <= 0:
+        return
+    client_ip = extract_client_ip(request)
+    if not heavy_rate_limiter.allow(client_ip, settings.heavy_op_rate_limit_per_10m):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many audit requests in a short window. Please wait a few minutes and try again.",
+        )
+
+
 def _should_use_zero_cost_demo(
     file: Optional[UploadFile],
     sample_id: Optional[str],
@@ -680,20 +709,80 @@ def _attach_visitor_cookie(response: Response, visitor_id: str, request: Request
 
 
 def _validate_custom_base_url(url: str) -> str:
-    """Reject unsafe schemes or cloud metadata endpoints for BYOK base URLs."""
+    """Reject unsafe schemes, private/internal IPs, or cloud metadata endpoints for BYOK base URLs (SSRF guard)."""
     cleaned = url.strip()
     parsed = urlparse(cleaned)
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme == "https" and host:
-        if host.startswith("169.254.") or host in {"metadata.google.internal", "100.100.100.200"}:
+    host = (parsed.hostname or "").lower().strip(".")
+    if not host:
+        raise HTTPException(status_code=400, detail="Custom X-LLM-Base-Url must include a valid hostname.")
+    if parsed.username or parsed.password:
+        raise HTTPException(status_code=400, detail="Custom X-LLM-Base-Url must not contain embedded credentials.")
+
+    # Localhost HTTP is permitted ONLY in explicit offline/local privacy mode (e.g. local Ollama)
+    if parsed.scheme == "http" and host in {"localhost", "127.0.0.1"}:
+        if settings.offline_privacy_mode:
+            return cleaned
+        raise HTTPException(
+            status_code=400,
+            detail="Localhost X-LLM-Base-Url is disabled on cloud deployments. Use a public https:// endpoint.",
+        )
+
+    if parsed.scheme != "https":
+        raise HTTPException(
+            status_code=400,
+            detail="Custom X-LLM-Base-Url must use https://.",
+        )
+
+    if parsed.port is not None and parsed.port != 443:
+        raise HTTPException(
+            status_code=400,
+            detail="Custom X-LLM-Base-Url must use standard HTTPS port 443.",
+        )
+
+    blocked_hosts = {
+        "localhost",
+        "metadata.google.internal",
+        "metadata",
+        "169.254.169.254",
+        "100.100.100.200",
+    }
+    if (
+        host in blocked_hosts
+        or host.startswith("169.254.")
+        or host.endswith(".local")
+        or host.endswith(".internal")
+        or host.endswith(".localhost")
+        or host.endswith(".home.arpa")
+    ):
+        raise HTTPException(status_code=400, detail="Disallowed LLM base URL host.")
+
+    # Direct IP literal validation (including IPv4-mapped IPv6)
+    try:
+        literal_ip = ipaddress.ip_address(host)
+    except ValueError:
+        literal_ip = None
+    if literal_ip is not None:
+        if is_non_public_ip(literal_ip):
             raise HTTPException(status_code=400, detail="Disallowed LLM base URL host.")
         return cleaned
-    if parsed.scheme == "http" and host in {"localhost", "127.0.0.1"}:
+
+    # DNS resolution check: reject any domain resolving to private/loopback/link-local/metadata IPs
+    try:
+        addr_infos = socket.getaddrinfo(host, 443)
+    except socket.gaierror:
+        # Unresolvable host cannot reach any internal IP; allow client creation (fails cleanly on connect if offline)
         return cleaned
-    raise HTTPException(
-        status_code=400,
-        detail="Custom X-LLM-Base-Url must use https:// (or http://localhost for local models).",
-    )
+
+    for info in addr_infos:
+        ip_str = info[4][0]
+        try:
+            ip_obj = ipaddress.ip_address(ip_str)
+        except ValueError:
+            continue
+        if is_non_public_ip(ip_obj):
+            raise HTTPException(status_code=400, detail="Disallowed LLM base URL host.")
+
+    return cleaned
 
 
 def get_llm_client(
@@ -872,6 +961,87 @@ class _MirrorNoindexMiddleware:
         await self.app(scope, receive, send_with_noindex)
 
 
+_HTML_CSP_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com data:; "
+    "img-src 'self' blob: data:; "
+    "connect-src 'self'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'; "
+    "object-src 'none'"
+)
+
+
+class _SecurityHeadersMiddleware:
+    """Pure ASGI middleware attaching standard HTTP security headers and HTML CSP."""
+
+    def __init__(self, asgi_app) -> None:
+        self.app = asgi_app
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        req_headers = scope.get("headers") or []
+        xfp = ""
+        for raw_k, raw_v in req_headers:
+            if raw_k.lower() == b"x-forwarded-proto":
+                xfp = raw_v.decode("latin-1", errors="ignore").split(",")[0].strip().lower()
+                break
+        is_https = scope.get("scheme") == "https" or xfp == "https"
+
+        async def send_with_security_headers(message) -> None:
+            if message.get("type") == "http.response.start":
+                raw_headers = list(message.get("headers") or [])
+                existing_keys = {k.lower() for k, _ in raw_headers}
+                content_type = ""
+                for k, v in raw_headers:
+                    if k.lower() == b"content-type":
+                        content_type = v.decode("latin-1", errors="ignore").lower()
+                        break
+
+                if b"x-content-type-options" not in existing_keys:
+                    raw_headers.append((b"x-content-type-options", b"nosniff"))
+                if b"x-frame-options" not in existing_keys:
+                    raw_headers.append((b"x-frame-options", b"DENY"))
+                if b"referrer-policy" not in existing_keys:
+                    raw_headers.append((b"referrer-policy", b"strict-origin-when-cross-origin"))
+                if b"permissions-policy" not in existing_keys:
+                    raw_headers.append(
+                        (b"permissions-policy", b"camera=(self), microphone=(), geolocation=()")
+                    )
+                if is_https and b"strict-transport-security" not in existing_keys:
+                    raw_headers.append(
+                        (b"strict-transport-security", b"max-age=31536000; includeSubDomains")
+                    )
+                if "text/html" in content_type and b"content-security-policy" not in existing_keys:
+                    raw_headers.append(
+                        (b"content-security-policy", _HTML_CSP_POLICY.encode("ascii"))
+                    )
+                message = {**message, "headers": raw_headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_security_headers)
+
+
+def _build_extension_origin_regex() -> str:
+    raw = (settings.allowed_chrome_extension_ids or "").strip()
+    if raw:
+        valid_ids = [
+            re.escape(part.strip().lower())
+            for part in raw.split(",")
+            if re.fullmatch(r"[a-z]{32}", part.strip().lower())
+        ]
+        if valid_ids:
+            return r"^chrome-extension://(?:" + "|".join(valid_ids) + r")$"
+    return r"^chrome-extension://[a-z]{32}$"
+
+
+app.add_middleware(_SecurityHeadersMiddleware)
 app.add_middleware(_MirrorNoindexMiddleware)
 app.add_middleware(
     CORSMiddleware,
@@ -883,11 +1053,19 @@ app.add_middleware(
         "https://claimaudit-builder.me",
         "https://www.claimaudit-builder.me",
         "https://claimaudit-builder.onrender.com",
+        "https://ca-claimaudit-dev-5423.purpleground-cd7a74e4.centralus.azurecontainerapps.io",
     ],
-    allow_origin_regex=r"^chrome-extension://[a-z]{32}$",
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origin_regex=_build_extension_origin_regex(),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=[
+        "Content-Type",
+        "X-LLM-API-Key",
+        "X-LLM-Base-Url",
+        "X-LLM-Model",
+        "X-Access-Code",
+        "X-Owner-Code",
+    ],
     expose_headers=[
         "X-Highlight-Applied",
         "X-Highlight-Method",
@@ -1138,6 +1316,11 @@ async def _resolve_audit_inputs(
             status_code=400,
             detail="Provide 'summary_text' to audit or set 'auto_generate_summary=true'.",
         )
+    if summary_clean and len(summary_clean) > MAX_SUMMARY_CHARS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Summary text exceeds the {MAX_SUMMARY_CHARS:,}-character limit.",
+        )
 
     return pdf_bytes, fallback_title, summary_clean, source_is_photo
 
@@ -1349,6 +1532,7 @@ async def run_audit(
     active_lens = AuditLens.coerce(lens).value
     has_byok = bool((x_llm_api_key or "").strip())
     is_owner = _is_owner_request(x_owner_code, x_access_code)
+    _enforce_heavy_rate_limit(request, is_owner)
     has_files = bool(files)
     zero_cost_demo = (not has_files) and _should_use_zero_cost_demo(
         file=file,
@@ -1370,6 +1554,24 @@ async def run_audit(
         if zero_cost_demo
         else llm
     )
+
+    client_ip = extract_client_ip(request)
+    charge_quota = (
+        (not active_llm.mock_llm)
+        and (not has_byok)
+        and (not is_owner)
+        and _quota_enabled()
+    )
+    if charge_quota:
+        # Reject already-exhausted callers BEFORE running expensive OCR or outbound URL fetches
+        available, reason, _ = quota_tracker.check_available(
+            ip=client_ip,
+            visitor_id=visitor_id,
+            per_visitor_limit=settings.daily_live_limit_per_visitor,
+            global_limit=settings.daily_global_live_limit,
+        )
+        if not available:
+            raise HTTPException(status_code=429, detail=reason)
 
     pdf_bytes, fallback_title, summary_clean, source_is_photo = await _resolve_audit_inputs(
         file=file,
@@ -1409,13 +1611,6 @@ async def run_audit(
         status_code = 413 if "maximum allowed size" in msg.lower() else 400
         raise HTTPException(status_code=status_code, detail=msg) from exc
 
-    client_ip = extract_client_ip(request)
-    charge_quota = (
-        (not active_llm.mock_llm)
-        and (not has_byok)
-        and (not is_owner)
-        and _quota_enabled()
-    )
     if charge_quota:
         allowed, reason, _ = quota_tracker.check_and_consume(
             ip=client_ip,
@@ -1523,6 +1718,7 @@ async def run_audit_stream(
     active_lens = AuditLens.coerce(lens).value
     has_byok = bool((x_llm_api_key or "").strip())
     is_owner = _is_owner_request(x_owner_code, x_access_code)
+    _enforce_heavy_rate_limit(request, is_owner)
     has_files = bool(files)
     zero_cost_demo = (not has_files) and _should_use_zero_cost_demo(
         file=file,
@@ -1544,6 +1740,23 @@ async def run_audit_stream(
         if zero_cost_demo
         else llm
     )
+
+    client_ip = extract_client_ip(request)
+    charge_quota = (
+        (not active_llm.mock_llm)
+        and (not has_byok)
+        and (not is_owner)
+        and _quota_enabled()
+    )
+    if charge_quota:
+        available, reason, _ = quota_tracker.check_available(
+            ip=client_ip,
+            visitor_id=visitor_id,
+            per_visitor_limit=settings.daily_live_limit_per_visitor,
+            global_limit=settings.daily_global_live_limit,
+        )
+        if not available:
+            raise HTTPException(status_code=429, detail=reason)
 
     pdf_bytes, fallback_title, summary_clean, source_is_photo = await _resolve_audit_inputs(
         file=file,
@@ -1569,13 +1782,6 @@ async def run_audit_stream(
         status_code = 413 if "maximum allowed size" in msg.lower() else 400
         raise HTTPException(status_code=status_code, detail=msg) from exc
 
-    client_ip = extract_client_ip(request)
-    charge_quota = (
-        (not active_llm.mock_llm)
-        and (not has_byok)
-        and (not is_owner)
-        and _quota_enabled()
-    )
     if charge_quota:
         allowed, reason, _ = quota_tracker.check_and_consume(
             ip=client_ip,
@@ -1816,9 +2022,13 @@ async def run_audit_stream(
                     "detail": "Shared audit-session storage is temporarily unavailable. Please retry.",
                 },
             )
-        except Exception as exc:
+        except Exception:
             _refund_once()
-            yield _format_sse("error", {"status": 500, "detail": f"Audit stream error: {exc}"})
+            logger.exception("Unexpected error during audit SSE stream.")
+            yield _format_sse(
+                "error",
+                {"status": 500, "detail": "An unexpected internal error occurred during audit. Please retry."},
+            )
 
     streaming_resp = StreamingResponse(
         event_stream(),
@@ -1837,10 +2047,21 @@ async def run_audit_stream(
 @app.post("/api/audit/{audit_id}/rewrite", response_model=CorrectedSummaryResponse)
 async def rewrite_corrected_summary(
     audit_id: str,
+    request: Request,
+    http_response: Response,
     x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
+    x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
+    x_access_code: Optional[str] = Header(default=None, alias="X-Access-Code"),
     llm: LLMClient = Depends(get_llm_client),
 ) -> CorrectedSummaryResponse:
     """Generate a verified corrected brief fixing contradictions, removing unsupported claims, and adding omissions."""
+    visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
+    if is_new_cookie:
+        _attach_visitor_cookie(http_response, visitor_id, request)
+
+    is_owner = _is_owner_request(x_owner_code, x_access_code)
+    _enforce_heavy_rate_limit(request, is_owner)
+
     entry = await audit_cache.get_shared(audit_id)
     if entry is None:
         raise HTTPException(
@@ -1864,11 +2085,32 @@ async def rewrite_corrected_summary(
         else llm
     )
 
+    client_ip = extract_client_ip(request)
+    charge_quota = (
+        (not active_llm.mock_llm)
+        and (not has_byok)
+        and (not is_owner)
+        and _quota_enabled()
+    )
+    if charge_quota:
+        allowed, reason, _ = quota_tracker.check_and_consume(
+            ip=client_ip,
+            visitor_id=visitor_id,
+            per_visitor_limit=settings.daily_live_limit_per_visitor,
+            global_limit=settings.daily_global_live_limit,
+        )
+        if not allowed:
+            raise HTTPException(status_code=429, detail=reason)
+
     try:
         result = await active_llm.generate_corrected_summary(entry.response)
     except LLMConfigurationError as exc:
+        if charge_quota:
+            quota_tracker.refund(client_ip, visitor_id)
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except LLMClientError as exc:
+        if charge_quota:
+            quota_tracker.refund(client_ip, visitor_id)
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     if not has_byok:
@@ -1921,10 +2163,21 @@ def _get_or_extract_document(entry: CachedAuditEntry) -> ExtractedDocument:
 async def reaudit_cached_document(
     audit_id: str,
     payload: ReauditSummaryRequest,
+    request: Request,
+    http_response: Response,
     x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
+    x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
+    x_access_code: Optional[str] = Header(default=None, alias="X-Access-Code"),
     llm: LLMClient = Depends(get_llm_client),
 ) -> AuditResponse:
     """Re-verify an edited or corrected brief against the same cached source PDF (closed loop)."""
+    visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
+    if is_new_cookie:
+        _attach_visitor_cookie(http_response, visitor_id, request)
+
+    is_owner = _is_owner_request(x_owner_code, x_access_code)
+    _enforce_heavy_rate_limit(request, is_owner)
+
     entry = await audit_cache.get_shared(audit_id)
     if entry is None:
         raise HTTPException(
@@ -1950,6 +2203,23 @@ async def reaudit_cached_document(
         else llm
     )
 
+    client_ip = extract_client_ip(request)
+    charge_quota = (
+        (not active_llm.mock_llm)
+        and (not has_byok)
+        and (not is_owner)
+        and _quota_enabled()
+    )
+    if charge_quota:
+        allowed, reason, _ = quota_tracker.check_and_consume(
+            ip=client_ip,
+            visitor_id=visitor_id,
+            per_visitor_limit=settings.daily_live_limit_per_visitor,
+            global_limit=settings.daily_global_live_limit,
+        )
+        if not allowed:
+            raise HTTPException(status_code=429, detail=reason)
+
     document = await asyncio.to_thread(_get_or_extract_document, entry)
     retriever = DocumentRetriever(document, full_doc_page_limit=5)
 
@@ -1973,8 +2243,12 @@ async def reaudit_cached_document(
             ),
         )
     except LLMConfigurationError as exc:
+        if charge_quota:
+            quota_tracker.refund(client_ip, visitor_id)
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except LLMClientError as exc:
+        if charge_quota:
+            quota_tracker.refund(client_ip, visitor_id)
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     new_audit_id = str(uuid.uuid4())
@@ -2008,10 +2282,21 @@ async def reaudit_cached_document(
 async def ask_cached_document(
     audit_id: str,
     payload: AskDocumentRequest,
+    request: Request,
+    http_response: Response,
     x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
+    x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
+    x_access_code: Optional[str] = Header(default=None, alias="X-Access-Code"),
     llm: LLMClient = Depends(get_llm_client),
 ) -> AskDocumentResponse:
     """Answer a document question with deterministically verified, highlightable PDF citations."""
+    visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
+    if is_new_cookie:
+        _attach_visitor_cookie(http_response, visitor_id, request)
+
+    is_owner = _is_owner_request(x_owner_code, x_access_code)
+    _enforce_heavy_rate_limit(request, is_owner)
+
     entry = await audit_cache.get_shared(audit_id)
     if entry is None:
         raise HTTPException(
@@ -2036,6 +2321,24 @@ async def ask_cached_document(
         else llm
     )
 
+    client_ip = extract_client_ip(request)
+    charge_ask_quota = (
+        (not active_llm.mock_llm)
+        and (not has_byok)
+        and (not is_owner)
+        and _ask_quota_enabled()
+    )
+    if charge_ask_quota:
+        allowed, reason, _ = ask_quota_tracker.check_and_consume(
+            ip=client_ip,
+            visitor_id=visitor_id,
+            per_visitor_limit=settings.daily_ask_limit_per_visitor,
+            global_limit=settings.daily_global_ask_limit,
+            action_label="live AI document questions",
+        )
+        if not allowed:
+            raise HTTPException(status_code=429, detail=reason)
+
     document = await asyncio.to_thread(_get_or_extract_document, entry)
     retriever = DocumentRetriever(document, full_doc_page_limit=5)
 
@@ -2046,8 +2349,12 @@ async def ask_cached_document(
             retriever=retriever,
         )
     except LLMConfigurationError as exc:
+        if charge_ask_quota:
+            ask_quota_tracker.refund(client_ip, visitor_id)
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except LLMClientError as exc:
+        if charge_ask_quota:
+            ask_quota_tracker.refund(client_ip, visitor_id)
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     verified_citations: list[AskCitation] = []
@@ -2248,6 +2555,7 @@ async def battle_two_summaries(
     active_lens = AuditLens.coerce(lens).value
     has_byok = bool((x_llm_api_key or "").strip())
     is_owner = _is_owner_request(x_owner_code, x_access_code)
+    _enforce_heavy_rate_limit(request, is_owner)
 
     use_sample_demo = bool(
         sample_battle
@@ -2256,6 +2564,40 @@ async def battle_two_summaries(
         and not (source_url or "").strip()
         and not (source_text or "").strip()
     )
+    zero_cost_demo = (
+        use_sample_demo
+        and settings.demo_samples_use_mock
+        and not settings.mock_llm
+        and bool(settings.llm_api_key.strip())
+        and not has_byok
+    )
+    active_llm = (
+        LLMClient(
+            api_key=llm.api_key,
+            base_url=llm.base_url,
+            model=llm.model,
+            mock_llm=True,
+            max_concurrency=llm.max_concurrency,
+        )
+        if zero_cost_demo
+        else llm
+    )
+    client_ip = extract_client_ip(request)
+    charge_quota = (
+        (not active_llm.mock_llm)
+        and (not has_byok)
+        and (not is_owner)
+        and _quota_enabled()
+    )
+    if charge_quota:
+        available, reason, _ = quota_tracker.check_available(
+            ip=client_ip,
+            visitor_id=visitor_id,
+            per_visitor_limit=settings.daily_live_limit_per_visitor,
+            global_limit=settings.daily_global_live_limit,
+        )
+        if not available:
+            raise HTTPException(status_code=429, detail=reason)
 
     if use_sample_demo:
         meta, pdf_bytes = load_sample_pack("student_lease")
@@ -2274,6 +2616,11 @@ async def battle_two_summaries(
             raise HTTPException(
                 status_code=400,
                 detail="Provide both 'summary_a' and 'summary_b' (at least 10 characters each), or set 'sample_battle=true'.",
+            )
+        if len(clean_sum_a) > MAX_SUMMARY_CHARS or len(clean_sum_b) > MAX_SUMMARY_CHARS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Each battle summary must be at most {MAX_SUMMARY_CHARS:,} characters.",
             )
         clean_label_a = (label_a or "Model A").strip()[:48] or "Model A"
         clean_label_b = (label_b or "Model B").strip()[:48] or "Model B"
@@ -2316,32 +2663,6 @@ async def battle_two_summaries(
         status_code = 413 if "maximum allowed size" in msg.lower() else 400
         raise HTTPException(status_code=status_code, detail=msg) from exc
 
-    zero_cost_demo = (
-        use_sample_demo
-        and settings.demo_samples_use_mock
-        and not settings.mock_llm
-        and bool(settings.llm_api_key.strip())
-        and not has_byok
-    )
-    active_llm = (
-        LLMClient(
-            api_key=llm.api_key,
-            base_url=llm.base_url,
-            model=llm.model,
-            mock_llm=True,
-            max_concurrency=llm.max_concurrency,
-        )
-        if zero_cost_demo
-        else llm
-    )
-
-    client_ip = extract_client_ip(request)
-    charge_quota = (
-        (not active_llm.mock_llm)
-        and (not has_byok)
-        and (not is_owner)
-        and _quota_enabled()
-    )
     if charge_quota:
         allowed, reason, _ = quota_tracker.check_and_consume(
             ip=client_ip,
@@ -2437,7 +2758,42 @@ async def compare_two_documents(
 
     has_byok = bool((x_llm_api_key or "").strip())
     is_owner = _is_owner_request(x_owner_code, x_access_code)
+    _enforce_heavy_rate_limit(request, is_owner)
     use_sample_demo = bool(sample_compare and file_v1 is None and file_v2 is None)
+    zero_cost_demo = (
+        use_sample_demo
+        and settings.demo_samples_use_mock
+        and not settings.mock_llm
+        and bool(settings.llm_api_key.strip())
+        and not has_byok
+    )
+    active_llm = (
+        LLMClient(
+            api_key=llm.api_key,
+            base_url=llm.base_url,
+            model=llm.model,
+            mock_llm=True,
+            max_concurrency=llm.max_concurrency,
+        )
+        if zero_cost_demo
+        else llm
+    )
+    client_ip = extract_client_ip(request)
+    charge_quota = (
+        (not active_llm.mock_llm)
+        and (not has_byok)
+        and (not is_owner)
+        and _quota_enabled()
+    )
+    if charge_quota:
+        available, reason, _ = quota_tracker.check_available(
+            ip=client_ip,
+            visitor_id=visitor_id,
+            per_visitor_limit=settings.daily_live_limit_per_visitor,
+            global_limit=settings.daily_global_live_limit,
+        )
+        if not available:
+            raise HTTPException(status_code=429, detail=reason)
 
     if use_sample_demo:
         sample_meta, v1_bytes = load_sample_pack("student_lease")
@@ -2474,32 +2830,6 @@ async def compare_two_documents(
         status_code = 413 if "maximum allowed size" in msg.lower() else 400
         raise HTTPException(status_code=status_code, detail=msg) from exc
 
-    zero_cost_demo = (
-        use_sample_demo
-        and settings.demo_samples_use_mock
-        and not settings.mock_llm
-        and bool(settings.llm_api_key.strip())
-        and not has_byok
-    )
-    active_llm = (
-        LLMClient(
-            api_key=llm.api_key,
-            base_url=llm.base_url,
-            model=llm.model,
-            mock_llm=True,
-            max_concurrency=llm.max_concurrency,
-        )
-        if zero_cost_demo
-        else llm
-    )
-
-    client_ip = extract_client_ip(request)
-    charge_quota = (
-        (not active_llm.mock_llm)
-        and (not has_byok)
-        and (not is_owner)
-        and _quota_enabled()
-    )
     if charge_quota:
         allowed, reason, _ = quota_tracker.check_and_consume(
             ip=client_ip,
@@ -2600,8 +2930,9 @@ async def export_compare_diff_pdf(compare_id: str) -> Response:
     try:
         pdf_bytes = await asyncio.to_thread(export_compare_pdf, entry.response)
     except Exception as exc:
+        logger.exception("Failed to generate comparison PDF report for %s.", compare_id)
         raise HTTPException(
-            status_code=500, detail=f"Failed to generate comparison PDF report: {exc}"
+            status_code=500, detail="Failed to generate comparison PDF report. Please retry."
         ) from exc
 
     slug = _safe_filename_slug(

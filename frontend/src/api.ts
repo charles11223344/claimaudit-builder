@@ -27,8 +27,16 @@ let visitStatsInFlight: Promise<VisitorStatsResponse> | null = null;
 
 export function getStoredAccessCode(): string | null {
   try {
-    const val = window.localStorage.getItem(ACCESS_CODE_STORAGE_KEY);
-    return val && val.trim() ? val.trim() : null;
+    const val = window.sessionStorage.getItem(ACCESS_CODE_STORAGE_KEY);
+    if (val && val.trim()) return val.trim();
+    // Migrate away from legacy persistent localStorage if present
+    const legacy = window.localStorage.getItem(ACCESS_CODE_STORAGE_KEY);
+    if (legacy && legacy.trim()) {
+      window.sessionStorage.setItem(ACCESS_CODE_STORAGE_KEY, legacy.trim());
+      window.localStorage.removeItem(ACCESS_CODE_STORAGE_KEY);
+      return legacy.trim();
+    }
+    return null;
   } catch {
     return null;
   }
@@ -37,10 +45,11 @@ export function getStoredAccessCode(): string | null {
 export function setStoredAccessCode(code: string): void {
   try {
     const cleaned = code.trim();
+    window.localStorage.removeItem(ACCESS_CODE_STORAGE_KEY);
     if (cleaned) {
-      window.localStorage.setItem(ACCESS_CODE_STORAGE_KEY, cleaned);
+      window.sessionStorage.setItem(ACCESS_CODE_STORAGE_KEY, cleaned);
     } else {
-      window.localStorage.removeItem(ACCESS_CODE_STORAGE_KEY);
+      window.sessionStorage.removeItem(ACCESS_CODE_STORAGE_KEY);
     }
   } catch {
     // ignore private mode storage restrictions
@@ -49,6 +58,7 @@ export function setStoredAccessCode(code: string): void {
 
 export function clearStoredAccessCode(): void {
   try {
+    window.sessionStorage.removeItem(ACCESS_CODE_STORAGE_KEY);
     window.localStorage.removeItem(ACCESS_CODE_STORAGE_KEY);
   } catch {
     // ignore

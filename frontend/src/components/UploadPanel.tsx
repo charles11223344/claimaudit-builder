@@ -47,7 +47,16 @@ export const BYOK_STORAGE_KEY = "claimaudit_byok_v1";
 
 export function loadSavedByok(): ByokConfig | null {
   try {
-    const raw = window.localStorage.getItem(BYOK_STORAGE_KEY);
+    let raw = window.sessionStorage.getItem(BYOK_STORAGE_KEY);
+    if (!raw) {
+      // Clear any legacy persistent localStorage entry so API keys are tab-scoped only
+      const legacy = window.localStorage.getItem(BYOK_STORAGE_KEY);
+      if (legacy) {
+        window.sessionStorage.setItem(BYOK_STORAGE_KEY, legacy);
+        window.localStorage.removeItem(BYOK_STORAGE_KEY);
+        raw = legacy;
+      }
+    }
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<ByokConfig>;
     if (typeof parsed.apiKey === "string" && parsed.apiKey.trim()) {
@@ -254,10 +263,11 @@ export function UploadPanel({
       : null;
 
     try {
+      window.localStorage.removeItem(BYOK_STORAGE_KEY);
       if (rememberKey && nextByok) {
-        window.localStorage.setItem(BYOK_STORAGE_KEY, JSON.stringify(nextByok));
+        window.sessionStorage.setItem(BYOK_STORAGE_KEY, JSON.stringify(nextByok));
       } else {
-        window.localStorage.removeItem(BYOK_STORAGE_KEY);
+        window.sessionStorage.removeItem(BYOK_STORAGE_KEY);
       }
     } catch {
       // Ignore storage access errors in private browsing contexts
@@ -1303,6 +1313,7 @@ export function UploadPanel({
                           setRememberKey(checked);
                           if (!checked) {
                             try {
+                              window.sessionStorage.removeItem(BYOK_STORAGE_KEY);
                               window.localStorage.removeItem(BYOK_STORAGE_KEY);
                             } catch {
                               // ignore
@@ -1311,7 +1322,7 @@ export function UploadPanel({
                         }}
                         className="h-3.5 w-3.5 rounded border-black/25 accent-[#1d1d1f]"
                       />
-                      <span>Remember key on this device</span>
+                      <span>Remember key for this browser tab</span>
                     </label>
                     {apiKey.trim() && (
                       <button
@@ -1323,6 +1334,7 @@ export function UploadPanel({
                             setByokOpen(false);
                           }
                           try {
+                            window.sessionStorage.removeItem(BYOK_STORAGE_KEY);
                             window.localStorage.removeItem(BYOK_STORAGE_KEY);
                           } catch {
                             // ignore

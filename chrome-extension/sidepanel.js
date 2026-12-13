@@ -43,7 +43,22 @@ function escapeHtml(text) {
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+const SAFE_VERDICTS = new Set([
+  "SUPPORTED",
+  "PARTIAL",
+  "CONTRADICTED",
+  "UNSUPPORTED",
+  "NEEDS_REVIEW",
+  "OPINION",
+]);
+
+function safeVerdictClass(verdict) {
+  const upper = String(verdict || "").trim().toUpperCase();
+  return SAFE_VERDICTS.has(upper) ? upper : "UNSUPPORTED";
 }
 
 function buildHeaders(extra = {}) {
@@ -307,8 +322,15 @@ function renderFilterBar() {
 async function togglePagePreview(container, pathUrl, btn) {
   const existing = container.querySelector("img.preview-img");
   if (existing) {
+    if (existing.src && existing.src.startsWith("blob:")) {
+      URL.revokeObjectURL(existing.src);
+    }
     existing.remove();
     btn.textContent = "Preview highlight";
+    return;
+  }
+  if (typeof pathUrl !== "string" || !pathUrl.startsWith("/api/")) {
+    btn.textContent = "Preview unavailable";
     return;
   }
   btn.textContent = "Loading page…";
@@ -506,14 +528,18 @@ function renderFindings() {
       : [];
 
   for (const c of claims) {
+    const verdictSafe = safeVerdictClass(c.verdict);
     const el = document.createElement("article");
-    el.className = `finding ${c.verdict}`;
+    el.className = `finding ${verdictSafe}`;
     const hasDiff =
-      c.verdict !== "SUPPORTED" && c.claimed_value && c.source_value;
+      verdictSafe !== "SUPPORTED" && c.claimed_value && c.source_value;
+    const safePage = Number.isInteger(Number(c.page_number)) && Number(c.page_number) > 0
+      ? `p.${Number(c.page_number)}`
+      : "no page";
     el.innerHTML = `
       <div class="finding-head">
-        <span class="badge ${c.verdict}">${escapeHtml(c.verdict)}</span>
-        <span class="page-tag">${c.page_number ? `p.${c.page_number}` : "no page"}</span>
+        <span class="badge ${verdictSafe}">${escapeHtml(verdictSafe)}</span>
+        <span class="page-tag">${escapeHtml(safePage)}</span>
       </div>
       <p class="finding-text">${escapeHtml(c.claim_text)}</p>
       ${
@@ -658,6 +684,9 @@ async function handleAskSubmit(e) {
         chip.className = "cite-chip";
         chip.textContent = `Page ${cite.page_number} ✓`;
         chip.addEventListener("click", () => {
+          previewSlot.querySelectorAll("img.preview-img").forEach((img) => {
+            if (img.src && img.src.startsWith("blob:")) URL.revokeObjectURL(img.src);
+          });
           previewSlot.innerHTML = "";
           const dummy = document.createElement("button");
           void togglePagePreview(previewSlot, cite.highlight_image_url, dummy);

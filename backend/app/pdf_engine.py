@@ -17,6 +17,9 @@ import pymupdf as fitz  # PyMuPDF
 from PIL import Image, ImageOps, UnidentifiedImageError
 from rapidfuzz import fuzz
 
+# Guard against decompression-bomb images exhausting 1 GiB container RAM (36 MP ceiling)
+Image.MAX_IMAGE_PIXELS = 36_000_000
+
 from .config import settings
 from .schemas import (
     AuditResponse,
@@ -403,7 +406,11 @@ def images_to_pdf_bytes(
                         rgb = img.convert("RGB")
                     else:
                         rgb = img.copy()
-            except (UnidentifiedImageError, OSError, ValueError) as exc:
+            except (Image.DecompressionBombError, UnidentifiedImageError, OSError, ValueError) as exc:
+                if isinstance(exc, Image.DecompressionBombError):
+                    raise PDFValidationError(
+                        f"Photo page {idx} resolution is too large to process safely (max 36 megapixels)."
+                    ) from exc
                 raise PDFValidationError(
                     f"Photo page {idx} is not a valid JPG, PNG, or WebP image."
                 ) from exc
@@ -555,6 +562,7 @@ def extract_pdf(
     max_file_bytes: Optional[int] = None,
     max_pages: Optional[int] = None,
     enable_ocr: bool = True,
+    max_ocr_pages: int = MAX_PHOTO_PAGES,
 ) -> ExtractedDocument:
     """Extract per-page text and structured tables from a PDF using PyMuPDF (with optional OCR)."""
     doc = validate_pdf_bytes(
@@ -566,6 +574,7 @@ def extract_pdf(
         pages: list[ExtractedPage] = []
         total_chars = 0
         ocr_used = False
+        ocr_pages_run = 0
 
         for idx in range(doc.page_count):
             page = doc.load_page(idx)
@@ -578,7 +587,9 @@ def extract_pdf(
             page_ocr_applied = False
 
             # Automatic OCR fallback for scanned / image-only pages when Tesseract is available
-            if enable_ocr and char_count < 15 and not tables:
+            # Capped at max_ocr_pages to prevent CPU DoS on crafted multi-page blank-image PDFs
+            if enable_ocr and char_count < 15 and not tables and ocr_pages_run < max_ocr_pages:
+                ocr_pages_run += 1
                 ocr_text = _ocr_page_text(page)
                 ocr_chars = len(re.sub(r"\s+", "", ocr_text))
                 if ocr_chars >= 15:
