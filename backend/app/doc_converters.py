@@ -27,8 +27,10 @@ from .pdf_engine import PDFValidationError
 
 _WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _MAX_URL_HTML_BYTES = 2 * 1024 * 1024  # 2 MB HTML cap
+_MAX_DOCX_XML_BYTES = 15 * 1024 * 1024  # 15 MB decompressed DOCX XML cap
 _MAX_CONVERTED_PAGES = 25
 _MAX_REDIRECTS = 4
+_ALLOWED_PUBLIC_PORTS = frozenset({80, 443})
 
 
 def _has_cjk(text: str) -> bool:
@@ -304,11 +306,14 @@ def docx_to_pdf_bytes(docx_bytes: bytes, fallback_title: Optional[str] = None) -
         with zipfile.ZipFile(BytesIO(docx_bytes)) as zf:
             if "word/document.xml" not in zf.namelist():
                 raise PDFValidationError("Uploaded .docx file is missing word/document.xml.")
-            # Guard against zip bombs (cap decompressed XML at 15 MB)
+            # Guard against zip bombs (check header AND enforce real decompressed byte read cap)
             info = zf.getinfo("word/document.xml")
-            if info.file_size > 15 * 1024 * 1024:
+            if info.file_size > _MAX_DOCX_XML_BYTES:
                 raise PDFValidationError("Uploaded .docx content is too large to process safely.")
-            xml_bytes = zf.read("word/document.xml")
+            with zf.open(info, "r") as xml_stream:
+                xml_bytes = xml_stream.read(_MAX_DOCX_XML_BYTES + 1)
+            if len(xml_bytes) > _MAX_DOCX_XML_BYTES:
+                raise PDFValidationError("Uploaded .docx content is too large to process safely.")
     except zipfile.BadZipFile as exc:
         raise PDFValidationError("Uploaded file is not a valid Word (.docx) document.") from exc
 
@@ -379,14 +384,33 @@ def docx_to_pdf_bytes(docx_bytes: bytes, fallback_title: Optional[str] = None) -
 # ---------------------------------------------------------------------------
 
 
+def is_non_public_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return True if an IP (including IPv4-mapped IPv6) is non-public / restricted."""
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    return bool(
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+        or not ip_obj.is_global
+    )
+
+
 def validate_public_fetch_url(url: str) -> str:
-    """Validate http(s) URL and block loopback, private, link-local, or metadata hosts (SSRF guard)."""
+    """Validate http(s) URL and block loopback, private, link-local, metadata, or non-standard port targets (SSRF guard)."""
     cleaned = (url or "").strip()
     if not cleaned:
         raise PDFValidationError("Please enter a webpage URL to audit.")
     parsed = urlparse(cleaned)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise PDFValidationError("URL must start with https:// or http:// and include a valid domain.")
+    if parsed.username or parsed.password:
+        raise PDFValidationError("URLs containing embedded credentials are not allowed.")
+    if parsed.port is not None and parsed.port not in _ALLOWED_PUBLIC_PORTS:
+        raise PDFValidationError("Only standard HTTP (80) and HTTPS (443) ports are allowed.")
 
     host = parsed.hostname.lower().strip(".")
     blocked_hosts = {
@@ -396,8 +420,22 @@ def validate_public_fetch_url(url: str) -> str:
         "169.254.169.254",
         "100.100.100.200",
     }
-    if host in blocked_hosts or host.endswith(".local") or host.endswith(".internal"):
+    if (
+        host in blocked_hosts
+        or host.endswith(".local")
+        or host.endswith(".internal")
+        or host.endswith(".localhost")
+        or host.endswith(".home.arpa")
+    ):
         raise PDFValidationError("Private or internal hostnames are not allowed.")
+
+    # Direct IP literal check before DNS lookup
+    try:
+        literal_ip = ipaddress.ip_address(host)
+    except ValueError:
+        literal_ip = None
+    if literal_ip is not None and is_non_public_ip(literal_ip):
+        raise PDFValidationError("URL resolves to a restricted private or local IP address.")
 
     # Resolve all IP addresses and reject non-public targets
     try:
@@ -411,14 +449,7 @@ def validate_public_fetch_url(url: str) -> str:
             ip_obj = ipaddress.ip_address(ip_str)
         except ValueError:
             continue
-        if (
-            ip_obj.is_private
-            or ip_obj.is_loopback
-            or ip_obj.is_link_local
-            or ip_obj.is_multicast
-            or ip_obj.is_reserved
-            or ip_obj.is_unspecified
-        ):
+        if is_non_public_ip(ip_obj):
             raise PDFValidationError("URL resolves to a restricted private or local IP address.")
 
     return cleaned
@@ -568,39 +599,74 @@ def html_to_pdf_bytes(html_text: str, source_url: str) -> tuple[bytes, str]:
 
 
 async def fetch_url_as_pdf_bytes(url: str, max_pdf_bytes: int = 30 * 1024 * 1024) -> tuple[bytes, str]:
-    """Fetch a public webpage (or direct remote .pdf URL) safely and return (pdf_bytes, title)."""
+    """Fetch a public webpage (or direct remote .pdf URL) safely via bounded streaming and return (pdf_bytes, title)."""
     current_url = validate_public_fetch_url(url)
     headers = {
         "User-Agent": "Mozilla/5.0 (compatible; ClaimAuditBot/1.0; +https://claimaudit-builder.me)",
         "Accept": "text/html,application/xhtml+xml,application/pdf;q=0.9,text/plain;q=0.8",
     }
 
+    raw = b""
+    ctype = ""
+    encoding: Optional[str] = None
+    status_code = 0
+
     async with httpx.AsyncClient(timeout=12.0, follow_redirects=False) as client:
-        response: Optional[httpx.Response] = None
         for _ in range(_MAX_REDIRECTS + 1):
             try:
-                response = await client.get(current_url, headers=headers)
-            except httpx.HTTPError as exc:
-                raise PDFValidationError(f"Could not fetch URL: {exc}") from exc
+                async with client.stream("GET", current_url, headers=headers) as response:
+                    status_code = response.status_code
+                    if status_code in (301, 302, 303, 307, 308):
+                        loc = response.headers.get("location")
+                        if not loc:
+                            break
+                        next_url = urljoin(current_url, loc.strip())
+                        current_url = validate_public_fetch_url(next_url)
+                        continue
 
-            if response.status_code in (301, 302, 303, 307, 308):
-                loc = response.headers.get("location")
-                if not loc:
+                    if status_code >= 400:
+                        raise PDFValidationError(
+                            f"Webpage returned HTTP {status_code}. The site may block automated access—save it as PDF and upload directly."
+                        )
+
+                    ctype = (response.headers.get("content-type") or "").lower()
+                    encoding = response.encoding
+                    is_pdf_header = "application/pdf" in ctype or urlparse(current_url).path.lower().endswith(".pdf")
+
+                    # Fail fast before buffering if Content-Length exceeds PDF ceiling
+                    cl_header = (response.headers.get("content-length") or "").strip()
+                    if is_pdf_header and cl_header.isdigit() and int(cl_header) > max_pdf_bytes:
+                        raise PDFValidationError("Remote PDF exceeds the maximum allowed file size.")
+
+                    buf = bytearray()
+                    is_pdf_body = is_pdf_header
+                    checked_magic = False
+                    async for chunk in response.aiter_bytes(65536):
+                        if not chunk:
+                            continue
+                        buf.extend(chunk)
+                        if not checked_magic and len(buf) >= 16:
+                            checked_magic = True
+                            if bytes(buf).lstrip().startswith(b"%PDF-"):
+                                is_pdf_body = True
+                        if is_pdf_body:
+                            if len(buf) > max_pdf_bytes:
+                                raise PDFValidationError("Remote PDF exceeds the maximum allowed file size.")
+                        else:
+                            if len(buf) >= _MAX_URL_HTML_BYTES:
+                                del buf[_MAX_URL_HTML_BYTES:]
+                                break
+                    raw = bytes(buf)
                     break
-                next_url = urljoin(current_url, loc.strip())
-                current_url = validate_public_fetch_url(next_url)
-                continue
-            break
+            except PDFValidationError:
+                raise
+            except httpx.HTTPError as exc:
+                raise PDFValidationError(f"Could not fetch URL ({type(exc).__name__}).") from exc
 
-    if response is None:
+    if status_code == 0:
         raise PDFValidationError("Failed to retrieve the webpage.")
-    if response.status_code >= 400:
-        raise PDFValidationError(
-            f"Webpage returned HTTP {response.status_code}. The site may block automated access—save it as PDF and upload directly."
-        )
-
-    ctype = (response.headers.get("content-type") or "").lower()
-    raw = response.content
+    if status_code in (301, 302, 303, 307, 308):
+        raise PDFValidationError("URL redirected too many times without returning content.")
 
     if "application/pdf" in ctype or raw.lstrip().startswith(b"%PDF-"):
         if len(raw) > max_pdf_bytes:
@@ -611,7 +677,7 @@ async def fetch_url_as_pdf_bytes(url: str, max_pdf_bytes: int = 30 * 1024 * 1024
     if len(raw) > _MAX_URL_HTML_BYTES:
         raw = raw[:_MAX_URL_HTML_BYTES]
 
-    decoded = raw.decode(response.encoding or "utf-8", errors="replace")
+    decoded = raw.decode(encoding or "utf-8", errors="replace")
     if "text/plain" in ctype:
         lines = [ln.strip() for ln in decoded.splitlines() if ln.strip()]
         if not lines:

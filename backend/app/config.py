@@ -45,6 +45,11 @@ class Settings(BaseSettings):
     # Public live-AI quota guardrails (prevent API bill spikes on public deployments)
     daily_live_limit_per_visitor: int = 3
     daily_global_live_limit: int = 50
+    daily_ask_limit_per_visitor: int = 15
+    daily_global_ask_limit: int = 200
+    heavy_op_rate_limit_per_10m: int = 30
+    trusted_proxy_hops: int = 1
+    allowed_chrome_extension_ids: str = ""
     demo_samples_use_mock: bool = True
     owner_access_code: str = ""
     access_codes: str = ""

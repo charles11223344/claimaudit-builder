@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from typing import Any, Callable, Optional, TypeVar
 from urllib.parse import parse_qs, urlparse
 
+import httpx
 from openai import (
     APIConnectionError,
     APITimeoutError,
@@ -21,6 +23,8 @@ from openai import (
     AsyncOpenAI,
     RateLimitError,
 )
+
+logger = logging.getLogger(__name__)
 
 from .config import settings
 from .pdf_engine import is_ocr_text_low_quality, render_page_jpeg_base64
@@ -356,6 +360,9 @@ class LLMClient:
                 ".models.ai.azure.com",
             )
         )
+        # Disable HTTP redirects on LLM clients so a malicious BYOK server cannot redirect to internal/metadata IPs
+        safe_http_client = httpx.AsyncClient(timeout=45.0, follow_redirects=False)
+
         if is_azure_host:
             origin = f"{parsed.scheme}://{parsed.netloc}"
             lower_path = path.lower().rstrip("/")
@@ -368,6 +375,7 @@ class LLMClient:
                     azure_endpoint=origin,
                     api_version=api_version or "2024-10-21",
                     timeout=45.0,
+                    http_client=safe_http_client,
                 )
             # Azure AI Foundry Model Inference endpoint (/models or /models/chat/completions)
             if "/models" in lower_path:
@@ -379,6 +387,7 @@ class LLMClient:
                     timeout=45.0,
                     default_headers={"api-key": api_key},
                     default_query=default_query,
+                    http_client=safe_http_client,
                 )
             # Modern Azure OpenAI / Foundry v1 OpenAI-compatible endpoint (or bare host)
             if "/openai/v1" in lower_path:
@@ -391,6 +400,7 @@ class LLMClient:
                 base_url=normalized_v1,
                 timeout=45.0,
                 default_headers={"api-key": api_key},
+                http_client=safe_http_client,
             )
 
         extra_headers: dict[str, str] = {}
@@ -404,6 +414,7 @@ class LLMClient:
             base_url=cleaned_url,
             timeout=45.0,
             default_headers=extra_headers or None,
+            http_client=safe_http_client,
         )
 
     def _get_async_client(self) -> AsyncOpenAI:
@@ -456,8 +467,9 @@ class LLMClient:
                             pass
                     await asyncio.sleep(retry_delay)
                     continue
+                logger.warning("Upstream LLM transient failure (%s): %s", type(exc).__name__, exc)
                 raise LLMClientError(
-                    f"LLM API rate-limited or unreachable ({type(exc).__name__}): {exc}"
+                    f"LLM provider is temporarily rate-limited or unreachable ({type(exc).__name__}). Please retry."
                 ) from exc
             except Exception as exc:
                 err_text = str(exc).lower()
@@ -470,11 +482,24 @@ class LLMClient:
                             temperature=0.0,
                         )
                     except Exception as inner_exc:
+                        logger.warning(
+                            "Upstream LLM retry without json_object failed (%s): %s",
+                            type(inner_exc).__name__,
+                            inner_exc,
+                        )
                         raise LLMClientError(
-                            f"LLM API request failed ({type(inner_exc).__name__}): {inner_exc}"
+                            f"LLM API request failed ({type(inner_exc).__name__}). Check model or API credentials."
                         ) from inner_exc
+                status_code = getattr(exc, "status_code", None)
+                logger.warning(
+                    "Upstream LLM request failed (%s, status=%s): %s",
+                    type(exc).__name__,
+                    status_code,
+                    exc,
+                )
+                status_hint = f" HTTP {status_code}" if isinstance(status_code, int) else ""
                 raise LLMClientError(
-                    f"LLM API request failed ({type(exc).__name__}): {exc}"
+                    f"LLM API request failed ({type(exc).__name__}{status_hint}). Check model or API credentials."
                 ) from exc
 
     async def _call_json_with_retry(
