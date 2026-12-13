@@ -11,7 +11,7 @@
 **Verifiable Anti-Hallucination Claim Auditor for PDFs, Word Docs, Photos, and Web Policies.**
 
 > **Live App:** **[https://claimaudit-builder.me](https://claimaudit-builder.me)** · Render mirror: **[https://claimaudit-builder.onrender.com](https://claimaudit-builder.onrender.com)**  
-> *(Hosted on Render Free Tier — first load after idle may take ~30s to wake up. Built-in sample demos are instant and free; custom uploads include free daily live AI audits or unlimited audits via access code / optional own API key.)*
+> *(Hosted on Render Free Tier — after inactivity, the first response can take 30–60 seconds while the service wakes up. Built-in sample audits are free and use synthetic source documents with intentionally flawed summaries; custom uploads include free daily live AI audits or unlimited audits via access code / optional own API key.)*
 
 ClaimAudit is a zero-login web app, PWA, and Chrome Side Panel extension that verifies summaries against source documents (`.pdf`, `.docx`, multi-page camera photos, or public webpage URLs). It decomposes summaries into atomic claims, checks every cited quote deterministically in Python, highlights numeric mismatches (`Claimed` vs. `Source`), reverse-scans for omitted high-risk clauses, compares two document versions side by side, answers grounded follow-up questions with verified page citations, and exports the original PDF with native highlight annotations, hover comments, and a Trust Score cover page.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import json
 import logging
@@ -729,10 +730,65 @@ def get_llm_client(
     )
 
 
+_sample_doc_cache: dict[tuple[str, str], ExtractedDocument] = {}
+_sample_doc_cache_lock = threading.Lock()
+
+
+def _extract_document_maybe_cached(
+    pdf_bytes: bytes,
+    fallback_title: Optional[str],
+    max_file_bytes: int,
+    max_pages: int,
+    sample_id: Optional[str] = None,
+) -> ExtractedDocument:
+    """Reuse pre-parsed ExtractedDocument for immutable built-in sample PDFs to eliminate extraction lag."""
+    cache_key: Optional[tuple[str, str]] = None
+    if sample_id:
+        digest = hashlib.sha256(pdf_bytes).hexdigest()
+        cache_key = (sample_id, digest)
+        with _sample_doc_cache_lock:
+            cached = _sample_doc_cache.get(cache_key)
+            if cached is not None:
+                return cached
+
+    document = extract_pdf(
+        pdf_bytes=pdf_bytes,
+        fallback_title=fallback_title,
+        max_file_bytes=max_file_bytes,
+        max_pages=max_pages,
+    )
+    if cache_key is not None:
+        with _sample_doc_cache_lock:
+            _sample_doc_cache[cache_key] = document
+    return document
+
+
+def _warm_sample_document_cache() -> None:
+    """Pre-extract the 3 built-in sample PDFs after startup so 1-click demos never pause on PDF parsing."""
+    try:
+        packs = ensure_sample_pdfs()
+        for sid, pack in packs.items():
+            pdf_bytes = pack.pdf_path.read_bytes()
+            _extract_document_maybe_cached(
+                pdf_bytes=pdf_bytes,
+                fallback_title=pack.metadata.document_title,
+                max_file_bytes=settings.max_file_bytes,
+                max_pages=settings.max_pages,
+                sample_id=sid,
+            )
+    except Exception:
+        logger.debug("Sample document cache warm-up skipped.", exc_info=True)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     ensure_sample_pdfs()
-    yield
+    warm_task = asyncio.create_task(asyncio.to_thread(_warm_sample_document_cache))
+    try:
+        yield
+    finally:
+        if not warm_task.done():
+            warm_task.cancel()
 
 
 app = FastAPI(
@@ -1335,11 +1391,18 @@ async def run_audit(
             settings.max_pages,
             settings.max_file_bytes,
         )
-        document = extract_pdf(
-            pdf_bytes=pdf_bytes,
-            fallback_title=fallback_title,
-            max_file_bytes=settings.max_file_bytes,
-            max_pages=settings.max_pages,
+        cache_sample_id = (
+            (sample_id or "").strip() or None
+            if (not has_files and not (source_url or "").strip() and not (source_text or "").strip() and not applied_page_range)
+            else None
+        )
+        document = await asyncio.to_thread(
+            _extract_document_maybe_cached,
+            pdf_bytes,
+            fallback_title,
+            settings.max_file_bytes,
+            settings.max_pages,
+            cache_sample_id,
         )
     except PDFValidationError as exc:
         msg = str(exc)
@@ -1533,18 +1596,32 @@ async def run_audit_stream(
                 quota_refunded = True
 
         try:
+            cache_sample_id = (
+                (sample_id or "").strip() or None
+                if (not has_files and not (source_url or "").strip() and not (source_text or "").strip() and not applied_page_range)
+                else None
+            )
             yield _format_sse(
                 "stage",
-                {"percent": 12, "stage": "extracting", "message": "Extracting PDF text & tables…"},
+                {
+                    "percent": 12,
+                    "stage": "extracting",
+                    "message": (
+                        "Loading built-in sample & tables…"
+                        if cache_sample_id
+                        else "Extracting PDF text & tables…"
+                    ),
+                },
             )
 
             try:
                 document = await asyncio.to_thread(
-                    extract_pdf,
+                    _extract_document_maybe_cached,
                     pdf_bytes,
                     fallback_title,
                     settings.max_file_bytes,
                     settings.max_pages,
+                    cache_sample_id,
                 )
             except PDFValidationError as exc:
                 _refund_once()
