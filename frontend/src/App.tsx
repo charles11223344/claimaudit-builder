@@ -1053,6 +1053,15 @@ export default function App() {
                 )}
               </p>
 
+              <p className="mx-auto max-w-[640px] text-[12.5px] sm:text-[13.5px] leading-relaxed text-[#86868b]">
+                {t(
+                  "Audits factual claims in AI summaries — numbers, quotes, dates, policy & contract terms (earnings reports, papers, leases; not insurance claims).",
+                  "核验 AI 摘要与文档中的事实陈述——数字、引文、日期与合同条款（适用于财报、论文、租约与政策文档，非保险理赔审核）。",
+                  "Vérifie les affirmations factuelles des résumés IA — chiffres, citations, dates et clauses contractuelles (rapports financiers, études, baux ; pas les sinistres d'assurance).",
+                  "Audita afirmaciones factuales en resúmenes de IA — cifras, citas, fechas y cláusulas contractuales (informes, estudios, contratos; no reclamaciones de seguros)."
+                )}
+              </p>
+
               <div className="pt-3 flex w-full flex-col items-center gap-4">
                 <button
                   type="button"

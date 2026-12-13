@@ -19,6 +19,8 @@ export const FR_TRANSLATIONS: Record<string, string> = {
   "against source PDFs.": "face aux PDF sources.",
   "Check every claim, spot altered numbers, catch hidden contract penalties, and export an annotated PDF.":
     "Vérifiez chaque affirmation, repérez les chiffres modifiés, détectez les pénalités cachées et exportez un PDF annoté.",
+  "Audits factual claims in AI summaries — numbers, quotes, dates, policy & contract terms (earnings reports, papers, leases; not insurance claims).":
+    "Vérifie les affirmations factuelles des résumés IA — chiffres, citations, dates et clauses contractuelles (rapports financiers, études, baux ; pas les sinistres d'assurance).",
   "Upload Document": "Importer un document",
   "Or": "Ou",
   "paste text": "coller du texte",
@@ -265,6 +267,8 @@ export const ES_TRANSLATIONS: Record<string, string> = {
   "against source PDFs.": "frente a los PDF originales.",
   "Check every claim, spot altered numbers, catch hidden contract penalties, and export an annotated PDF.":
     "Comprueba cada afirmación, detecta cifras alteradas, descubre penalizaciones ocultas y exporta un PDF anotado.",
+  "Audits factual claims in AI summaries — numbers, quotes, dates, policy & contract terms (earnings reports, papers, leases; not insurance claims).":
+    "Audita afirmaciones factuales en resúmenes de IA — cifras, citas, fechas y cláusulas contractuales (informes, estudios, contratos; no reclamaciones de seguros).",
   "Upload Document": "Subir documento",
   "Or": "O",
   "paste text": "pegar texto",
