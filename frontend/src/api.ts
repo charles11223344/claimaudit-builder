@@ -9,10 +9,13 @@ import type {
   FeedbackResponse,
   FeedbackSubmission,
   HealthResponse,
+  PublicReportResponse,
   RunAuditParams,
   RunBattleParams,
   RunCompareParams,
   SamplePackMetadata,
+  ShareReportRequest,
+  ShareReportResponse,
   SummaryBattleResponse,
   VerifiedOmission,
   VisitorStatsResponse,
@@ -579,4 +582,59 @@ export async function fetchPageImage(
     highlightMethod: res.headers.get("X-Highlight-Method") ?? "none",
     highlightRects: Number(res.headers.get("X-Highlight-Rects") ?? "0") || 0,
   };
+}
+
+export async function createShareableReport(
+  auditId: string,
+  payload: ShareReportRequest = {}
+): Promise<ShareReportResponse> {
+  const res = await fetch(
+    `${API_BASE}/api/audit/${encodeURIComponent(auditId)}/share`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...buildRequestHeaders(null),
+      },
+      body: JSON.stringify({
+        ttl_days: payload.ttl_days ?? 7,
+        include_evidence_images: payload.include_evidence_images ?? true,
+        corrected_summary: payload.corrected_summary ?? null,
+      }),
+    }
+  );
+  if (!res.ok) throw await parseErrorResponse(res);
+  return (await res.json()) as ShareReportResponse;
+}
+
+export async function fetchPublicReport(
+  shareId: string
+): Promise<PublicReportResponse> {
+  const res = await fetch(
+    `${API_BASE}/api/reports/${encodeURIComponent(shareId)}`
+  );
+  if (!res.ok) throw await parseErrorResponse(res);
+  return (await res.json()) as PublicReportResponse;
+}
+
+export async function revokePublicReport(
+  shareId: string,
+  revokeToken: string
+): Promise<void> {
+  const res = await fetch(
+    `${API_BASE}/api/reports/${encodeURIComponent(shareId)}`,
+    {
+      method: "DELETE",
+      headers: {
+        "X-Revoke-Token": revokeToken,
+      },
+    }
+  );
+  if (!res.ok) throw await parseErrorResponse(res);
+}
+
+export function resolveApiAssetUrl(pathOrUrl: string | null | undefined): string | null {
+  if (!pathOrUrl) return null;
+  if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
+  return `${API_BASE}${pathOrUrl}`;
 }

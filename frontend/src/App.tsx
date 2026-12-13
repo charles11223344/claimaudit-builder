@@ -6,6 +6,8 @@ import {
   FileJson,
   FileText,
   FileUp,
+  Globe,
+  Link2,
   Loader2,
   RefreshCw,
   Share,
@@ -41,8 +43,10 @@ import { EmailDraftModal } from "./components/EmailDraftModal";
 import { EvidenceViewer } from "./components/EvidenceViewer";
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
 import { OmissionCard } from "./components/OmissionCard";
+import { PublicReportView } from "./components/PublicReportView";
 import { SampleSelector } from "./components/SampleSelector";
 import { ScoreHeader } from "./components/ScoreHeader";
+import { ShareReportModal } from "./components/ShareReportModal";
 import {
   UploadPanel,
   loadSavedByok,
@@ -81,6 +85,10 @@ import {
   downloadJsonReport,
   downloadMarkdownReport,
 } from "./utils/exportReport";
+import {
+  detectDocumentUrlSource,
+  isValidDocumentUrlInput,
+} from "./utils/urlSource";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -124,7 +132,39 @@ function pickDefaultClaim(claims: AuditedClaim[]): AuditedClaim | null {
   );
 }
 
+function extractPublicReportShareId(): string | null {
+  if (typeof window === "undefined") return null;
+  const match = window.location.pathname.match(/^\/r\/([A-Za-z0-9_-]{8,32})\/?$/);
+  return match ? match[1] : null;
+}
+
 export default function App() {
+  const [publicShareId, setPublicShareId] = useState<string | null>(() =>
+    extractPublicReportShareId()
+  );
+
+  useEffect(() => {
+    const onPopState = () => setPublicShareId(extractPublicReportShareId());
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  if (publicShareId) {
+    return (
+      <PublicReportView
+        shareId={publicShareId}
+        onNavigateHome={() => {
+          window.history.pushState({}, "", "/");
+          setPublicShareId(null);
+        }}
+      />
+    );
+  }
+
+  return <ClaimAuditWorkspace />;
+}
+
+function ClaimAuditWorkspace() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [samples, setSamples] = useState<SamplePackMetadata[]>([]);
   const [bootError, setBootError] = useState<string | null>(null);
@@ -141,6 +181,10 @@ export default function App() {
   );
   const [streamedClaims, setStreamedClaims] = useState<AuditedClaim[]>([]);
   const [auditError, setAuditError] = useState<string | null>(null);
+  const [homepageInputMode, setHomepageInputMode] = useState<"url" | "text">("url");
+  const [homepageSourceUrl, setHomepageSourceUrl] = useState<string>("");
+  const [homepageUrlSummary, setHomepageUrlSummary] = useState<string>("");
+  const [homepageUrlPageRange, setHomepageUrlPageRange] = useState<string>("");
   const [homepageSourceText, setHomepageSourceText] = useState<string>("");
 
   const { t } = useI18n();
@@ -151,6 +195,7 @@ export default function App() {
   const [rewriteError, setRewriteError] = useState<string | null>(null);
   const [rewriteData, setRewriteData] = useState<CorrectedSummaryResponse | null>(null);
   const [emailOpen, setEmailOpen] = useState<boolean>(false);
+  const [shareModalOpen, setShareModalOpen] = useState<boolean>(false);
 
   const [activeFilter, setActiveFilter] = useState<VerdictFilter>("ALL");
   const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<"audit" | "ask">("audit");
@@ -799,9 +844,13 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => downloadMarkdownReport(audit)}
+                  onClick={() =>
+                    downloadMarkdownReport(audit, {
+                      correctedSummary: rewriteData?.corrected_summary ?? null,
+                    })
+                  }
                   className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-medium text-[#424245] hover:bg-white hover:text-[#1d1d1f] hover:shadow-2xs transition-all cursor-pointer"
-                  title="Export Markdown report"
+                  title="Export Markdown report with Pass/Fail annotations"
                 >
                   <Download className="h-3 w-3" />
                   <span>.md</span>
@@ -814,6 +863,15 @@ export default function App() {
                 >
                   <FileJson className="h-3 w-3" />
                   <span>.json</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShareModalOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-full bg-[#1d1d1f] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#2c2c2e] transition-all cursor-pointer"
+                  title="Create shareable read-only report link"
+                >
+                  <Link2 className="h-3 w-3" />
+                  <span>{t("Share", "分享")}</span>
                 </button>
               </div>
             )}
@@ -911,20 +969,49 @@ export default function App() {
         {auditError && !uploadOpen && (
           <div
             role="alert"
-            className="flex items-center justify-between gap-3 rounded-2xl border border-[#ff3b30]/18 bg-white/90 px-4 py-3 text-[12.5px] text-[#b91c1c] shadow-xs animate-apple-fade-up"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#ff3b30]/18 bg-white/90 px-4 py-3 text-[12.5px] text-[#b91c1c] shadow-xs animate-apple-fade-up"
           >
-            <div className="flex items-center gap-2.5">
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
               <AlertCircle className="h-4 w-4 text-[#ff3b30] shrink-0" />
-              <span>{auditError}</span>
+              <span className="break-words">{auditError}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => setAuditError(null)}
-              className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/[0.06] text-[#6e6e73] cursor-pointer"
-              aria-label="Dismiss"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {/PDF has \d+ pages/i.test(auditError) &&
+                homepageSourceUrl.trim() &&
+                isValidDocumentUrlInput(homepageSourceUrl) && (
+                  <button
+                    type="button"
+                    disabled={isAuditing}
+                    onClick={() => {
+                      const range = `1-${health?.limits.max_pages ?? 30}`;
+                      setHomepageUrlPageRange(range);
+                      const detected = detectDocumentUrlSource(homepageSourceUrl);
+                      const trimmedSum = homepageUrlSummary.trim();
+                      void executeAudit({
+                        sourceUrl: homepageSourceUrl.trim(),
+                        pageRange: range,
+                        summaryText: trimmedSum || undefined,
+                        autoGenerateSummary: !trimmedSum,
+                        lens: detected?.suggestedLens ?? "general",
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full bg-[#1d1d1f] px-3 py-1 text-[11.5px] font-medium text-white hover:bg-[#2c2c2e] cursor-pointer"
+                  >
+                    {t(
+                      `Audit pages 1–${health?.limits.max_pages ?? 30}`,
+                      `仅核验第 1–${health?.limits.max_pages ?? 30} 页`
+                    )}
+                  </button>
+                )}
+              <button
+                type="button"
+                onClick={() => setAuditError(null)}
+                className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-black/[0.06] text-[#6e6e73] cursor-pointer"
+                aria-label="Dismiss"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         )}
 
@@ -1077,67 +1164,212 @@ export default function App() {
                   <span>{t("Upload Document", "上传文档")}</span>
                 </button>
 
-                <div className="w-full max-w-160 rounded-[22px] border border-black/8 bg-white/75 p-4 text-left shadow-[0_8px_28px_-20px_rgba(0,0,0,0.22)] sm:p-5">
-                  <label
-                    htmlFor="homepage-source-text"
-                    className="mb-2 block text-[13px] font-semibold tracking-[-0.01em] text-[#1d1d1f]"
-                  >
-                    {t("Paste original text", "粘贴原文")}
-                  </label>
-                  <textarea
-                    id="homepage-source-text"
-                    rows={5}
-                    value={homepageSourceText}
-                    onChange={(event) => setHomepageSourceText(event.target.value)}
-                    maxLength={200000}
-                    disabled={isAuditing}
-                    placeholder={t(
-                      "Paste the article, report, email, or contract text you want to verify…",
-                      "把想要核验的文章、报告、邮件或合同原文粘贴到这里…"
-                    )}
-                    className="w-full resize-y rounded-[15px] border border-black/10 bg-[#f5f5f7]/60 px-3.5 py-3 text-[13px] leading-relaxed text-[#1d1d1f] placeholder:text-[#86868b] focus:border-[#0071e3] focus:bg-white focus:outline-none focus:ring-3 focus:ring-[#0071e3]/15 disabled:opacity-60"
-                  />
-                  <div className="mt-2 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <span className="text-[11.5px] text-[#86868b]">
-                      {t(
-                        "Paste 20–200,000 characters. ClaimAudit will generate a summary to audit against this source.",
-                        "粘贴 20–200,000 个字符。ClaimAudit 会根据原文生成摘要并进行核验。"
-                      )}
-                      <span className="ml-2 font-mono tabular-nums">
-                        {homepageSourceText.length.toLocaleString()} / 200,000
-                      </span>
-                    </span>
-                    <button
-                      type="button"
-                      disabled={
-                        isAuditing || homepageSourceText.trim().length < 20
-                      }
-                      onClick={() => {
-                        const sourceText = homepageSourceText.trim();
-                        if (sourceText.length < 20 || sourceText.length > 200000) {
-                          setAuditError(
-                            t(
-                              "Please paste between 20 and 200,000 characters of source text.",
-                              "请粘贴 20 到 200,000 个字符的原文内容。"
-                            )
-                          );
-                          return;
-                        }
-                        void executeAudit({
-                          sourceText,
-                          autoGenerateSummary: true,
-                        });
-                      }}
-                      className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-[#1d1d1f] px-5 py-2.5 text-[12.5px] font-medium text-white transition-colors hover:bg-[#2c2c2e] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
-                    >
-                      {isAuditing ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
+                <div className="w-full max-w-160 rounded-[22px] border border-black/8 bg-white/75 p-4 text-left shadow-[0_8px_28px_-20px_rgba(0,0,0,0.22)] sm:p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex rounded-full bg-black/[0.055] p-0.5 text-[12px] font-medium">
+                      <button
+                        type="button"
+                        onClick={() => setHomepageInputMode("url")}
+                        className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 transition-all cursor-pointer ${
+                          homepageInputMode === "url"
+                            ? "bg-white text-[#1d1d1f] shadow-[0_1px_2px_rgba(0,0,0,0.09)]"
+                            : "text-[#6e6e73] hover:text-[#1d1d1f]"
+                        }`}
+                      >
+                        <Globe className="h-3.5 w-3.5" />
+                        <span>
+                          {t("Paste link (arXiv · SEC · PDF)", "贴链接（arXiv · SEC · PDF）")}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setHomepageInputMode("text")}
+                        className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 transition-all cursor-pointer ${
+                          homepageInputMode === "text"
+                            ? "bg-white text-[#1d1d1f] shadow-[0_1px_2px_rgba(0,0,0,0.09)]"
+                            : "text-[#6e6e73] hover:text-[#1d1d1f]"
+                        }`}
+                      >
                         <FileText className="h-3.5 w-3.5" />
-                      )}
-                      <span>{t("Audit pasted text", "核验粘贴的原文")}</span>
-                    </button>
+                        <span>{t("Paste text", "粘贴原文")}</span>
+                      </button>
+                    </div>
+                    {homepageInputMode === "url" &&
+                      (() => {
+                        const detected = detectDocumentUrlSource(homepageSourceUrl);
+                        if (!detected) return null;
+                        return (
+                          <span
+                            className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${detected.badgeColor}`}
+                          >
+                            {t(detected.label, detected.labelZh)}
+                          </span>
+                        );
+                      })()}
                   </div>
+
+                  {homepageInputMode === "url" ? (
+                    <div className="space-y-2.5">
+                      {health?.url_fetch_enabled === false && (
+                        <div className="rounded-xl border border-[#34c759]/30 bg-[#34c759]/[0.08] px-3 py-2 text-[11.5px] text-[#14532d]">
+                          {t(
+                            "Offline privacy mode is active — outbound URL fetching is disabled.",
+                            "当前处于本地断网隐私模式，已禁用外网链接抓取。"
+                          )}
+                        </div>
+                      )}
+                      <div className="relative">
+                        <Globe className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#86868b]" />
+                        <input
+                          id="homepage-source-url"
+                          type="text"
+                          inputMode="url"
+                          value={homepageSourceUrl}
+                          onChange={(event) => setHomepageSourceUrl(event.target.value)}
+                          disabled={isAuditing || health?.url_fetch_enabled === false}
+                          placeholder={t(
+                            "https://arxiv.org/abs/1409.4842 · sec.gov/ix?doc=... · any public .pdf",
+                            "贴入 arXiv 论文、SEC 财报（sec.gov/ix?doc=...）或任意公开 PDF 链接…"
+                          )}
+                          className="w-full rounded-[15px] border border-black/10 bg-[#f5f5f7]/60 pl-10 pr-3.5 py-3 text-[13px] text-[#1d1d1f] placeholder:text-[#86868b] focus:border-[#0071e3] focus:bg-white focus:outline-none focus:ring-3 focus:ring-[#0071e3]/15 disabled:opacity-60"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                        <input
+                          type="text"
+                          value={homepageUrlSummary}
+                          onChange={(event) => setHomepageUrlSummary(event.target.value)}
+                          disabled={isAuditing || health?.url_fetch_enabled === false}
+                          placeholder={t(
+                            "Optional: paste an AI summary to check (leave blank to auto-summarize & verify)",
+                            "可选：贴入要核验的 AI 摘要（留空则自动生成摘要并核验）"
+                          )}
+                          className="sm:col-span-9 rounded-[12px] border border-black/[0.08] bg-[#f5f5f7]/55 px-3 py-2 text-[12px] text-[#1d1d1f] placeholder:text-[#86868b] focus:border-[#0071e3] focus:bg-white focus:outline-none disabled:opacity-60"
+                        />
+                        <input
+                          type="text"
+                          value={homepageUrlPageRange}
+                          onChange={(event) => setHomepageUrlPageRange(event.target.value)}
+                          disabled={isAuditing || health?.url_fetch_enabled === false}
+                          placeholder={t(
+                            `Pages (e.g. 1-${health?.limits.max_pages ?? 30})`,
+                            `页码（如 1-${health?.limits.max_pages ?? 30}）`
+                          )}
+                          className="sm:col-span-3 rounded-[12px] border border-black/[0.08] bg-[#f5f5f7]/55 px-3 py-2 font-mono text-[11.5px] text-[#1d1d1f] placeholder:text-[#86868b] focus:border-[#0071e3] focus:bg-white focus:outline-none disabled:opacity-60"
+                        />
+                      </div>
+
+                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pt-0.5">
+                        <span className="text-[11.5px] text-[#86868b]">
+                          {(() => {
+                            const detected = detectDocumentUrlSource(homepageSourceUrl);
+                            if (detected?.hint) {
+                              return t(detected.hint, detected.hintZh ?? detected.hint);
+                            }
+                            return t(
+                              "Works with arXiv (/abs or /pdf), SEC EDGAR (/ix?doc=...), OpenReview, GitHub PDFs, and public URLs.",
+                              "支持 arXiv 论文、SEC EDGAR 财报、OpenReview、GitHub PDF 及公开网页直跑。"
+                            );
+                          })()}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={
+                            isAuditing ||
+                            health?.url_fetch_enabled === false ||
+                            !isValidDocumentUrlInput(homepageSourceUrl)
+                          }
+                          onClick={() => {
+                            const cleanedUrl = homepageSourceUrl.trim();
+                            if (!isValidDocumentUrlInput(cleanedUrl)) {
+                              setAuditError(
+                                t(
+                                  "Enter a valid public link (arXiv, SEC EDGAR, PDF, or webpage).",
+                                  "请输入有效的公开链接（arXiv、SEC 财报、PDF 或网页）。"
+                                )
+                              );
+                              return;
+                            }
+                            const detected = detectDocumentUrlSource(cleanedUrl);
+                            const trimmedSum = homepageUrlSummary.trim();
+                            void executeAudit({
+                              sourceUrl: cleanedUrl,
+                              pageRange: homepageUrlPageRange.trim() || null,
+                              summaryText: trimmedSum || undefined,
+                              autoGenerateSummary: !trimmedSum,
+                              lens: detected?.suggestedLens ?? "general",
+                            });
+                          }}
+                          className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-[#1d1d1f] px-5 py-2.5 text-[12.5px] font-medium text-white transition-colors hover:bg-[#2c2c2e] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          {isAuditing ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Globe className="h-3.5 w-3.5" />
+                          )}
+                          <span>{t("Audit link", "一键核验链接")}</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div>
+                      <textarea
+                        id="homepage-source-text"
+                        rows={5}
+                        value={homepageSourceText}
+                        onChange={(event) => setHomepageSourceText(event.target.value)}
+                        maxLength={200000}
+                        disabled={isAuditing}
+                        placeholder={t(
+                          "Paste the article, report, email, or contract text you want to verify…",
+                          "把想要核验的文章、报告、邮件或合同原文粘贴到这里…"
+                        )}
+                        className="w-full resize-y rounded-[15px] border border-black/10 bg-[#f5f5f7]/60 px-3.5 py-3 text-[13px] leading-relaxed text-[#1d1d1f] placeholder:text-[#86868b] focus:border-[#0071e3] focus:bg-white focus:outline-none focus:ring-3 focus:ring-[#0071e3]/15 disabled:opacity-60"
+                      />
+                      <div className="mt-2 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                        <span className="text-[11.5px] text-[#86868b]">
+                          {t(
+                            "Paste 20–200,000 characters. ClaimAudit will generate a summary to audit against this source.",
+                            "粘贴 20–200,000 个字符。ClaimAudit 会根据原文生成摘要并进行核验。"
+                          )}
+                          <span className="ml-2 font-mono tabular-nums">
+                            {homepageSourceText.length.toLocaleString()} / 200,000
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          disabled={
+                            isAuditing || homepageSourceText.trim().length < 20
+                          }
+                          onClick={() => {
+                            const sourceText = homepageSourceText.trim();
+                            if (sourceText.length < 20 || sourceText.length > 200000) {
+                              setAuditError(
+                                t(
+                                  "Please paste between 20 and 200,000 characters of source text.",
+                                  "请粘贴 20 到 200,000 个字符的原文内容。"
+                                )
+                              );
+                              return;
+                            }
+                            void executeAudit({
+                              sourceText,
+                              autoGenerateSummary: true,
+                            });
+                          }}
+                          className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-[#1d1d1f] px-5 py-2.5 text-[12.5px] font-medium text-white transition-colors hover:bg-[#2c2c2e] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          {isAuditing ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <FileText className="h-3.5 w-3.5" />
+                          )}
+                          <span>{t("Audit pasted text", "核验粘贴的原文")}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <p className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[13px] tracking-[-0.006em] text-[#86868b]">
@@ -1295,6 +1527,7 @@ export default function App() {
               onFilterChange={handleFilterChange}
               onOpenRewrite={() => void handleOpenRewrite()}
               onOpenEmail={() => setEmailOpen(true)}
+              onOpenShareReport={() => setShareModalOpen(true)}
             />
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -1564,6 +1797,17 @@ export default function App() {
         onClose={() => setEmailOpen(false)}
         audit={audit}
       />
+
+      {audit && (
+        <ShareReportModal
+          isOpen={shareModalOpen}
+          audit={audit}
+          correctedSummary={rewriteData?.corrected_summary ?? null}
+          exportingPdf={exportingPdf}
+          onDownloadPdf={handleDownloadAnnotatedPdf}
+          onClose={() => setShareModalOpen(false)}
+        />
+      )}
 
       {installGuideOpen && (
         <div

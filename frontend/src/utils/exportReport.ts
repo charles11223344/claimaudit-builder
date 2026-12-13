@@ -22,34 +22,87 @@ function triggerDownload(content: string, filename: string, mimeType: string): v
   URL.revokeObjectURL(url);
 }
 
-export function buildMarkdownReport(audit: AuditResponse): string {
+function verdictBadge(verdict: string): string {
+  switch (verdict) {
+    case "SUPPORTED":
+      return "✅ PASS (SUPPORTED)";
+    case "CONTRADICTED":
+      return "❌ FAIL (CONTRADICTED)";
+    case "PARTIAL":
+      return "⚠️ PARTIAL";
+    case "UNSUPPORTED":
+      return "❓ UNSUPPORTED";
+    case "NEEDS_REVIEW":
+      return "🔎 NEEDS REVIEW";
+    case "OPINION":
+      return "💬 OPINION";
+    default:
+      return verdict;
+  }
+}
+
+export function buildMarkdownReport(
+  audit: AuditResponse,
+  options?: { correctedSummary?: string | null; shareUrl?: string | null }
+): string {
   const lines: string[] = [
     `# ClaimAudit Verification Report`,
     ``,
     `- **Document:** ${audit.document_title}`,
     `- **Audit ID:** \`${audit.audit_id}\``,
-    `- **Pages:** ${audit.page_count}`,
+    `- **Pages:** ${audit.page_count}${audit.source_page_range && audit.original_page_count ? ` (selected ${audit.source_page_range} of ${audit.original_page_count})` : ""}`,
     `- **Trust Score:** **${audit.trust_score} / 100**`,
     `- **Scoring Formula:** \`${audit.formula_note}\``,
     `- **Verification Mode:** ${audit.model_used?.startsWith("mock") ? "Demo Mode" : "Live AI + Deterministic Verifier"}`,
     `- **Summary Mode:** ${audit.generated_summary ? "AI Self-Generated & Audited" : "Audited Pasted Summary"}`,
+  ];
+  if (options?.shareUrl) {
+    lines.push(`- **Read-Only Report Link:** ${options.shareUrl}`);
+  }
+  lines.push(
     ``,
     `## Verdict Breakdown`,
     ``,
     `| Verdict | Count |`,
     `| --- | ---: |`,
-    `| Supported | ${audit.counts.supported} |`,
-    `| Partial | ${audit.counts.partial} |`,
-    `| Contradicted | ${audit.counts.contradicted} |`,
-    `| Unsupported | ${audit.counts.unsupported} |`,
-    `| Needs review (Excluded) | ${audit.counts.needs_review ?? 0} |`,
+    `| ✅ Supported | ${audit.counts.supported} |`,
+    `| ⚠️ Partial | ${audit.counts.partial} |`,
+    `| ❌ Contradicted | ${audit.counts.contradicted} |`,
+    `| ❓ Unsupported | ${audit.counts.unsupported} |`,
+    `| 🔎 Needs review (Excluded) | ${audit.counts.needs_review ?? 0} |`,
     `| **Total Verifiable (Denominator)** | **${audit.counts.total_verifiable}** |`,
-    `| Opinion (Excluded) | ${audit.counts.opinion} |`,
-    ``,
-  ];
+    `| 💬 Opinion (Excluded) | ${audit.counts.opinion} |`,
+    ``
+  );
+
+  const issues = audit.claims.filter(
+    (c) => c.verdict === "CONTRADICTED" || c.verdict === "PARTIAL" || c.verdict === "UNSUPPORTED"
+  );
+  if (issues.length > 0) {
+    lines.push(
+      `## Key Corrections Needed`,
+      ``,
+      `| ID | Status | Claimed → Source | Page | Actionable Fix |`,
+      `| --- | --- | --- | ---: | --- |`
+    );
+    for (const c of issues) {
+      const diff =
+        c.claimed_value || c.source_value
+          ? `\`${c.claimed_value ?? "—"}\` → \`${c.source_value ?? "—"}\``
+          : "—";
+      const pg = c.page_number !== null ? `p.${c.page_number}` : "—";
+      const note = c.explanation.replace(/\|/g, "\\|").replace(/\n/g, " ");
+      lines.push(`| ${c.id.toUpperCase()} | ${verdictBadge(c.verdict)} | ${diff} | ${pg} | ${note} |`);
+    }
+    lines.push(``);
+  }
 
   if (audit.summary_text) {
     lines.push(`## Audited Summary`, ``, `> ${audit.summary_text}`, ``);
+  }
+
+  if (options?.correctedSummary && options.correctedSummary.trim()) {
+    lines.push(`## Corrected Summary (Evidence-Backed)`, ``, `> ${options.correctedSummary.trim()}`, ``);
   }
 
   lines.push(`## Atomic Claim Audit`, ``);
@@ -63,7 +116,7 @@ export function buildMarkdownReport(audit: AuditResponse): string {
           ? `Non-Verifiable Opinion`
           : `No Supporting Source Quote`;
 
-    lines.push(`### [${claim.id.toUpperCase()}] ${claim.verdict} — ${claim.claim_text}`);
+    lines.push(`### [${claim.id.toUpperCase()}] ${verdictBadge(claim.verdict)} — ${claim.claim_text}`);
     lines.push(`- **Type:** \`${claim.claim_type}\``);
     lines.push(`- **Citation Status:** ${verificationLabel}`);
     if (claim.reanchored_from_page !== null) {
@@ -76,7 +129,7 @@ export function buildMarkdownReport(audit: AuditResponse): string {
         `- **Numeric Diff:** Claimed \`${claim.claimed_value ?? "—"}\` vs. Source \`${claim.source_value ?? "—"}\``
       );
     }
-    lines.push(`- **Rationale:** ${claim.explanation}`);
+    lines.push(`- **Rationale & Fix:** ${claim.explanation}`);
     if (claim.evidence_quote) {
       lines.push(`- **Verified Source Quote (Page ${claim.page_number}):**`);
       lines.push(`  > "${claim.evidence_quote}"`);
@@ -87,7 +140,7 @@ export function buildMarkdownReport(audit: AuditResponse): string {
   if (audit.omissions && audit.omissions.length > 0) {
     lines.push(`## Material Omissions (Present in PDF, Absent from Summary)`, ``);
     for (const omission of audit.omissions) {
-      lines.push(`### [${omission.id.toUpperCase()}] ${omission.severity} — ${omission.title}`);
+      lines.push(`### [${omission.id.toUpperCase()}] 🟣 OMITTED (${omission.severity}) — ${omission.title}`);
       lines.push(`- **Category:** \`${omission.category}\``);
       if (omission.key_value) {
         lines.push(`- **Omitted Key Term:** \`${omission.key_value}\``);
@@ -116,8 +169,11 @@ export function buildMarkdownReport(audit: AuditResponse): string {
   return lines.join("\n");
 }
 
-export function downloadMarkdownReport(audit: AuditResponse): void {
-  const md = buildMarkdownReport(audit);
+export function downloadMarkdownReport(
+  audit: AuditResponse,
+  options?: { correctedSummary?: string | null; shareUrl?: string | null }
+): void {
+  const md = buildMarkdownReport(audit, options);
   triggerDownload(md, `${slugify(audit.document_title)}-audit.md`, "text/markdown;charset=utf-8");
 }
 

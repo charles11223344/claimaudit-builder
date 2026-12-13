@@ -70,6 +70,7 @@ class Settings(BaseSettings):
     visitor_hash_salt: str = ""
     upstash_redis_rest_url: str = ""
     upstash_redis_rest_token: str = ""
+    public_reports_dir: str = ""
 
     # 100% Air-Gapped / Local Privacy Mode (e.g. Ollama offline compose)
     offline_privacy_mode: bool = False

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertTriangle, HelpCircle, ImageDown, Mail, MessageSquareText, Sparkles } from "lucide-react";
+import { AlertTriangle, HelpCircle, ImageDown, Link2, Mail, MessageSquareText, Sparkles } from "lucide-react";
 import { useI18n } from "../i18n";
 import type { AuditResponse, VerdictFilter } from "../types";
 import { downloadAuditShareCard } from "../utils/shareCard";
@@ -14,6 +14,7 @@ interface ScoreHeaderProps {
   onFilterChange: (filter: VerdictFilter) => void;
   onOpenRewrite: () => void;
   onOpenEmail?: () => void;
+  onOpenShareReport?: () => void;
 }
 
 const LENS_LABELS: Record<string, [string, string]> = {
@@ -38,6 +39,7 @@ export function ScoreHeader({
   onFilterChange,
   onOpenRewrite,
   onOpenEmail,
+  onOpenShareReport,
 }: ScoreHeaderProps) {
   const { t } = useI18n();
   const [showFormula, setShowFormula] = useState(false);
@@ -239,6 +241,20 @@ export function ScoreHeader({
                     </button>
                   )}
                 </>
+              )}
+              {onOpenShareReport && (
+                <button
+                  type="button"
+                  onClick={onOpenShareReport}
+                  title={t(
+                    "Generate a read-only shareable report link or export annotated Markdown/PDF",
+                    "一键生成只读公开核验报告链接，或导出带纠错批注的 Markdown/PDF"
+                  )}
+                  className="inline-flex items-center gap-1 rounded-full bg-[#1d1d1f] px-2.5 py-0.5 text-[11.5px] font-medium text-white hover:bg-[#2c2c2e] active:scale-[0.97] transition-all cursor-pointer"
+                >
+                  <Link2 className="h-3 w-3" />
+                  <span>{t("Share report", "公开报告链接")}</span>
+                </button>
               )}
               <button
                 type="button"
