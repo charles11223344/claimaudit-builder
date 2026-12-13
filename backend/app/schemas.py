@@ -498,3 +498,37 @@ class SamplePackMetadata(BaseModel):
     page_count: int
     summary_text: str
     highlights_preview: list[str] = Field(default_factory=list)
+
+
+class ShareReportRequest(BaseModel):
+    """Opt-in request to publish a read-only shareable audit report snapshot."""
+
+    ttl_days: int = Field(default=7, ge=1, le=30)
+    include_evidence_images: bool = Field(default=True)
+    corrected_summary: Optional[str] = Field(default=None, max_length=12000)
+
+
+class ShareReportResponse(BaseModel):
+    """Metadata returned when a user publishes a read-only shareable report link."""
+
+    share_id: str
+    share_path: str
+    share_url: str
+    revoke_token: str
+    created_at: str
+    expires_at: str
+    include_evidence_images: bool
+    evidence_image_count: int = 0
+    storage_backend: str = "file"
+
+
+class PublicReportResponse(BaseModel):
+    """Read-only public audit report snapshot returned by GET /api/reports/{share_id}."""
+
+    share_id: str
+    created_at: str
+    expires_at: str
+    include_evidence_images: bool
+    evidence_image_count: int = 0
+    corrected_summary: Optional[str] = None
+    audit: AuditResponse

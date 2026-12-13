@@ -16,7 +16,7 @@ from html import unescape
 from html.parser import HTMLParser
 from io import BytesIO
 from typing import Optional
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 from xml.etree import ElementTree as ET
 
 import httpx
@@ -26,11 +26,14 @@ from .pdf_engine import PDFValidationError
 
 
 _WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-_MAX_URL_HTML_BYTES = 2 * 1024 * 1024  # 2 MB HTML cap
+_MAX_URL_HTML_BYTES = 2 * 1024 * 1024  # 2 MB HTML cap for general webpages
+_MAX_SEC_HTML_BYTES = 6 * 1024 * 1024  # 6 MB cap for SEC EDGAR iXBRL filings
 _MAX_DOCX_XML_BYTES = 15 * 1024 * 1024  # 15 MB decompressed DOCX XML cap
-_MAX_CONVERTED_PAGES = 25
-_MAX_REDIRECTS = 4
+_MAX_CONVERTED_PAGES = 30
+_MAX_REDIRECTS = 6
 _ALLOWED_PUBLIC_PORTS = frozenset({80, 443})
+_SEC_COMPLIANT_USER_AGENT = "ClaimAudit/1.0 (contact@claimaudit-builder.me)"
+_DEFAULT_USER_AGENT = "Mozilla/5.0 (compatible; ClaimAuditBot/1.0; +https://claimaudit-builder.me)"
 
 
 def _has_cjk(text: str) -> bool:
@@ -399,6 +402,118 @@ def is_non_public_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> b
     )
 
 
+_ARXIV_ID_CORE = r"(?:\d{4}\.\d{4,5}|[a-z\-]+(?:\.[a-z\-]+)?/\d{7})(?:v\d+)?"
+_BARE_ARXIV_RE = re.compile(rf"^arxiv:\s*({_ARXIV_ID_CORE})$", re.IGNORECASE)
+_ARXIV_PATH_RE = re.compile(
+    rf"^/(?:abs|pdf|html|src)/({_ARXIV_ID_CORE})(?:\.pdf)?/?$",
+    re.IGNORECASE,
+)
+_ACL_PAPER_PATH_RE = re.compile(
+    r"^/((?:19|20)\d{2}\.[a-z0-9\-]+\.\d+|[A-Z]\d{2}-\d{4})/?$"
+)
+_GITHUB_BLOB_PDF_RE = re.compile(
+    r"^/([^/]+)/([^/]+)/blob/(.+\.pdf)$",
+    re.IGNORECASE,
+)
+_GDRIVE_FILE_RE = re.compile(r"^/file/d/([a-zA-Z0-9_-]{10,})(?:/.*)?$")
+_HIDDEN_STYLE_RE = re.compile(
+    r"(?:display\s*:\s*none|visibility\s*:\s*hidden)",
+    re.IGNORECASE,
+)
+
+
+def _is_sec_gov_host(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower().strip(".")
+    return host == "sec.gov" or host.endswith(".sec.gov")
+
+
+def normalize_document_source_url(url: str) -> tuple[str, str]:
+    """Normalize known public document wrappers (arXiv, SEC iXBRL, OpenReview, GitHub, Drive, Dropbox).
+
+    Returns `(normalized_url, source_kind)` BEFORE SSRF validation runs on the normalized URL.
+    """
+    cleaned = (url or "").strip()
+    if not cleaned:
+        raise PDFValidationError("Please enter a webpage or document URL to audit.")
+
+    # Support shorthand arXiv identifiers like "arXiv:1409.4842" or "arXiv:2401.12345v2"
+    bare_arxiv = _BARE_ARXIV_RE.match(cleaned)
+    if bare_arxiv:
+        return f"https://arxiv.org/pdf/{bare_arxiv.group(1)}.pdf", "arxiv"
+
+    parsed = urlparse(cleaned)
+    host = (parsed.hostname or "").lower().strip(".")
+    path = parsed.path or ""
+
+    # 1. arXiv (/abs/, /html/, /src/, /pdf/ -> direct .pdf)
+    if host in ("arxiv.org", "www.arxiv.org", "export.arxiv.org"):
+        m = _ARXIV_PATH_RE.match(path)
+        if m:
+            return f"https://arxiv.org/pdf/{m.group(1)}.pdf", "arxiv"
+        return cleaned, "arxiv"
+
+    # 2. SEC EDGAR iXBRL viewer wrapper (/ix?doc=/Archives/... -> direct filing document)
+    if host == "sec.gov" or host.endswith(".sec.gov"):
+        low_path = path.lower().rstrip("/")
+        if low_path in ("/ix", "/ixviewer/ix.html", "/ixviewer-plus/ix.html"):
+            qs = parse_qs(parsed.query)
+            doc_vals = qs.get("doc") or []
+            if doc_vals and doc_vals[0].strip():
+                doc_target = doc_vals[0].strip()
+                if doc_target.startswith("/Archives/") or doc_target.startswith("Archives/"):
+                    return f"https://www.sec.gov/{doc_target.lstrip('/')}", "sec_edgar"
+                doc_parsed = urlparse(doc_target)
+                doc_host = (doc_parsed.hostname or "").lower().strip(".")
+                if doc_parsed.scheme in ("http", "https") and (
+                    doc_host == "sec.gov" or doc_host.endswith(".sec.gov")
+                ):
+                    return doc_target, "sec_edgar"
+        return cleaned, "sec_edgar"
+
+    # 3. OpenReview (/forum?id=... -> /pdf?id=...)
+    if host in ("openreview.net", "www.openreview.net"):
+        if path.rstrip("/") == "/forum":
+            qs = parse_qs(parsed.query)
+            paper_ids = qs.get("id") or []
+            if paper_ids and paper_ids[0].strip():
+                return f"https://openreview.net/pdf?id={paper_ids[0].strip()}", "openreview"
+        if path.rstrip("/") == "/pdf":
+            return cleaned, "openreview"
+
+    # 4. ACL Anthology (/2023.acl-long.1/ -> .pdf)
+    if host in ("aclanthology.org", "www.aclanthology.org"):
+        m = _ACL_PAPER_PATH_RE.match(path)
+        if m:
+            return f"https://aclanthology.org/{m.group(1)}.pdf", "acl"
+
+    # 5. GitHub PDF blob viewer -> raw.githubusercontent.com
+    if host in ("github.com", "www.github.com"):
+        m = _GITHUB_BLOB_PDF_RE.match(path)
+        if m:
+            owner, repo, rest = m.group(1), m.group(2), m.group(3)
+            return f"https://raw.githubusercontent.com/{owner}/{repo}/{rest}", "github_pdf"
+
+    # 6. Google Drive public PDF share link -> direct export download
+    if host == "drive.google.com":
+        m = _GDRIVE_FILE_RE.match(path)
+        if m:
+            return f"https://drive.google.com/uc?export=download&id={m.group(1)}", "gdrive"
+
+    # 7. Dropbox public share link -> dl=1 direct download
+    if host in ("dropbox.com", "www.dropbox.com"):
+        if path.lower().endswith(".pdf") or path.startswith(("/s/", "/scl/fi/")):
+            qs = parse_qs(parsed.query, keep_blank_values=True)
+            qs["dl"] = ["1"]
+            new_query = urlencode(qs, doseq=True)
+            rebuilt = urlunparse(parsed._replace(query=new_query))
+            return rebuilt, "dropbox"
+
+    if path.lower().endswith(".pdf"):
+        return cleaned, "pdf"
+
+    return cleaned, "web"
+
+
 def validate_public_fetch_url(url: str) -> str:
     """Validate http(s) URL and block loopback, private, link-local, metadata, or non-standard port targets (SSRF guard)."""
     cleaned = (url or "").strip()
@@ -456,9 +571,30 @@ def validate_public_fetch_url(url: str) -> str:
 
 
 class _ReadableHTMLParser(HTMLParser):
-    """Lightweight HTML extractor capturing title, headings, paragraphs, list items, and tables."""
+    """Lightweight HTML/iXBRL extractor capturing title, headings, paragraphs, SEC <div> blocks, and tables."""
 
-    _SKIP_TAGS = {"script", "style", "noscript", "svg", "iframe", "nav", "footer", "aside", "form"}
+    _SKIP_TAGS = {
+        "script",
+        "style",
+        "noscript",
+        "svg",
+        "iframe",
+        "nav",
+        "footer",
+        "aside",
+        "form",
+        "ix:header",
+        "ix:hidden",
+        "ix:references",
+        "ix:resources",
+        "xbrli:context",
+        "xbrli:unit",
+        "link:schemaref",
+    }
+    _VOID_TAGS = {
+        "area", "base", "br", "col", "embed", "hr", "img", "input",
+        "link", "meta", "param", "source", "track", "wbr",
+    }
     _HEADING_TAGS = {"h1": 1, "h2": 2, "h3": 3, "h4": 3}
 
     def __init__(self) -> None:
@@ -469,6 +605,7 @@ class _ReadableHTMLParser(HTMLParser):
         self._in_title = False
         self._buf: list[str] = []
         self._current_block: Optional[tuple[str, int]] = None
+        self._div_buf: list[str] = []
         self._in_table = False
         self._table_rows: list[list[str]] = []
         self._current_row: list[str] = []
@@ -486,17 +623,39 @@ class _ReadableHTMLParser(HTMLParser):
         if len(text) >= 2:
             self.blocks.append((kind, (level, text)))
 
+    def _flush_div(self) -> None:
+        if not self._div_buf:
+            return
+        text = _normalize_block_text(unescape("".join(self._div_buf)))
+        self._div_buf.clear()
+        if len(text) >= 12 or (len(text) >= 4 and any(ch.isdigit() for ch in text)):
+            self.blocks.append(("p", (0, text)))
+
+    @staticmethod
+    def _is_hidden_attrs(attrs: list[tuple[str, Optional[str]]]) -> bool:
+        for k, v in attrs:
+            key = (k or "").lower()
+            if key == "hidden":
+                return True
+            if key == "style" and v and _HIDDEN_STYLE_RE.search(v):
+                return True
+        return False
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
         t = tag.lower()
-        if t in self._SKIP_TAGS:
-            self._skip_depth += 1
-            return
         if self._skip_depth > 0:
+            if t not in self._VOID_TAGS:
+                self._skip_depth += 1
+            return
+        if t in self._SKIP_TAGS or self._is_hidden_attrs(attrs):
+            if t not in self._VOID_TAGS:
+                self._skip_depth = 1
             return
         if t == "title":
             self._in_title = True
             return
         if t == "table":
+            self._flush_div()
             self._flush_block()
             self._in_table = True
             self._table_rows = []
@@ -507,25 +666,32 @@ class _ReadableHTMLParser(HTMLParser):
             elif t in ("td", "th"):
                 self._in_cell = True
                 self._cell_buf = []
+            elif t == "br" and self._in_cell:
+                self._cell_buf.append(" ")
             return
         if t in self._HEADING_TAGS:
+            self._flush_div()
             self._flush_block()
             self._current_block = ("h", self._HEADING_TAGS[t])
         elif t in ("p", "li", "blockquote", "pre"):
+            self._flush_div()
             self._flush_block()
             self._current_block = ("p", 0)
             if t == "li":
                 self._buf.append("- ")
+        elif t in ("div", "section", "article"):
+            self._flush_div()
         elif t == "br":
-            self._buf.append("\n")
+            if self._current_block is not None:
+                self._buf.append("\n")
+            elif self._div_buf:
+                self._div_buf.append("\n")
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
-        if t in self._SKIP_TAGS:
-            if self._skip_depth > 0:
-                self._skip_depth -= 1
-            return
         if self._skip_depth > 0:
+            if t not in self._VOID_TAGS:
+                self._skip_depth -= 1
             return
         if t == "title":
             self._in_title = False
@@ -547,6 +713,8 @@ class _ReadableHTMLParser(HTMLParser):
             return
         if t in self._HEADING_TAGS or t in ("p", "li", "blockquote", "pre"):
             self._flush_block()
+        elif t in ("div", "section", "article"):
+            self._flush_div()
 
     def handle_data(self, data: str) -> None:
         if self._skip_depth > 0:
@@ -559,33 +727,46 @@ class _ReadableHTMLParser(HTMLParser):
             return
         if self._current_block is not None:
             self._buf.append(data)
+        elif data.strip():
+            self._div_buf.append(data)
 
 
 def html_to_pdf_bytes(html_text: str, source_url: str) -> tuple[bytes, str]:
-    """Convert raw HTML text into a clean multi-page PDF with headings, text, and tables."""
+    """Convert raw HTML / SEC iXBRL text into a clean multi-page PDF with headings, text, and tables."""
     parser = _ReadableHTMLParser()
     parser.feed(html_text)
+    parser._flush_div()
     parser._flush_block()
 
     blocks = parser.blocks
     if not blocks:
-        # Plain text fallback when page uses bare <div> wrappers without <p> tags
-        stripped = re.sub(r"<script.*?</script>|<style.*?</style>", " ", html_text, flags=re.S | re.I)
+        # Plain text fallback when page uses bare wrappers without standard block tags
+        stripped = re.sub(
+            r"<script.*?</script>|<style.*?</style>|<ix:header.*?</ix:header>",
+            " ",
+            html_text,
+            flags=re.S | re.I,
+        )
         stripped = re.sub(r"<[^>]+>", "\n", stripped)
         lines = [_normalize_block_text(unescape(ln)) for ln in stripped.splitlines()]
         lines = [ln for ln in lines if len(ln) >= 20]
-        blocks = [("p", (0, ln)) for ln in lines[:250]]
+        blocks = [("p", (0, ln)) for ln in lines[:350]]
 
     if not blocks:
         raise PDFValidationError("Could not extract readable text from that webpage.")
 
     parsed_url = urlparse(source_url)
-    title = _normalize_block_text(unescape(parser.title)) or parsed_url.netloc or "Web Document"
+    raw_title = _normalize_block_text(unescape(parser.title))
+    if not raw_title and _is_sec_gov_host(source_url):
+        fname = parsed_url.path.rsplit("/", 1)[-1]
+        raw_title = f"SEC EDGAR — {fname}" if fname else "SEC EDGAR Filing"
+    title = raw_title or parsed_url.netloc or "Web Document"
     builder = _ConvertedPDFBuilder(
         title=title[:130],
         subtitle=f"Source URL: {source_url[:140]}",
+        max_pages=_MAX_CONVERTED_PAGES,
     )
-    for kind, payload in blocks[:320]:
+    for kind, payload in blocks[:600]:
         if kind == "h":
             lvl, txt = payload  # type: ignore[misc]
             builder.add_heading(txt, level=max(2, int(lvl)))
@@ -598,21 +779,50 @@ def html_to_pdf_bytes(html_text: str, source_url: str) -> tuple[bytes, str]:
     return builder.finalize_bytes(), title[:130]
 
 
-async def fetch_url_as_pdf_bytes(url: str, max_pdf_bytes: int = 30 * 1024 * 1024) -> tuple[bytes, str]:
-    """Fetch a public webpage (or direct remote .pdf URL) safely via bounded streaming and return (pdf_bytes, title)."""
-    current_url = validate_public_fetch_url(url)
-    headers = {
-        "User-Agent": "Mozilla/5.0 (compatible; ClaimAuditBot/1.0; +https://claimaudit-builder.me)",
-        "Accept": "text/html,application/xhtml+xml,application/pdf;q=0.9,text/plain;q=0.8",
+def _build_fetch_headers(target_url: str) -> dict[str, str]:
+    """Use SEC Fair Access compliant User-Agent for *.sec.gov and standard headers elsewhere."""
+    if _is_sec_gov_host(target_url):
+        return {
+            "User-Agent": _SEC_COMPLIANT_USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml,application/pdf;q=0.9,text/plain;q=0.8",
+            "Accept-Encoding": "gzip, deflate",
+        }
+    return {
+        "User-Agent": _DEFAULT_USER_AGENT,
+        "Accept": "application/pdf,text/html,application/xhtml+xml;q=0.9,text/plain;q=0.8",
     }
+
+
+def _derive_pdf_title(url: str, source_kind: str) -> str:
+    parsed = urlparse(url)
+    tail = parsed.path.rsplit("/", 1)[-1].replace(".pdf", "").replace("_", " ").strip()
+    if source_kind == "arxiv" and tail:
+        return f"arXiv:{tail}"
+    if source_kind == "openreview":
+        qs = parse_qs(parsed.query)
+        pid = (qs.get("id") or [""])[0].strip()
+        if pid:
+            return f"OpenReview {pid}"
+    if source_kind == "sec_edgar" and tail:
+        return f"SEC EDGAR — {tail}"
+    return tail or parsed.netloc or "Remote PDF"
+
+
+async def fetch_url_as_pdf_bytes(url: str, max_pdf_bytes: int = 30 * 1024 * 1024) -> tuple[bytes, str]:
+    """Fetch a public webpage, arXiv paper, SEC EDGAR filing, or direct remote .pdf safely via bounded streaming."""
+    normalized_url, source_kind = normalize_document_source_url(url)
+    current_url = validate_public_fetch_url(normalized_url)
 
     raw = b""
     ctype = ""
     encoding: Optional[str] = None
     status_code = 0
 
-    async with httpx.AsyncClient(timeout=12.0, follow_redirects=False) as client:
+    timeout = httpx.Timeout(connect=10.0, read=25.0, write=10.0, pool=10.0)
+    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
         for _ in range(_MAX_REDIRECTS + 1):
+            headers = _build_fetch_headers(current_url)
+            html_cap = _MAX_SEC_HTML_BYTES if _is_sec_gov_host(current_url) else _MAX_URL_HTML_BYTES
             try:
                 async with client.stream("GET", current_url, headers=headers) as response:
                     status_code = response.status_code
@@ -625,13 +835,21 @@ async def fetch_url_as_pdf_bytes(url: str, max_pdf_bytes: int = 30 * 1024 * 1024
                         continue
 
                     if status_code >= 400:
+                        if _is_sec_gov_host(current_url) and status_code == 403:
+                            raise PDFValidationError(
+                                "SEC EDGAR returned HTTP 403. Try pasting the direct /Archives/edgar/data/... filing link or download as PDF."
+                            )
                         raise PDFValidationError(
                             f"Webpage returned HTTP {status_code}. The site may block automated access—save it as PDF and upload directly."
                         )
 
                     ctype = (response.headers.get("content-type") or "").lower()
                     encoding = response.encoding
-                    is_pdf_header = "application/pdf" in ctype or urlparse(current_url).path.lower().endswith(".pdf")
+                    is_pdf_header = (
+                        "application/pdf" in ctype
+                        or urlparse(current_url).path.lower().endswith(".pdf")
+                        or source_kind in ("arxiv", "openreview", "acl", "github_pdf")
+                    )
 
                     # Fail fast before buffering if Content-Length exceeds PDF ceiling
                     cl_header = (response.headers.get("content-length") or "").strip()
@@ -639,7 +857,7 @@ async def fetch_url_as_pdf_bytes(url: str, max_pdf_bytes: int = 30 * 1024 * 1024
                         raise PDFValidationError("Remote PDF exceeds the maximum allowed file size.")
 
                     buf = bytearray()
-                    is_pdf_body = is_pdf_header
+                    is_pdf_body = "application/pdf" in ctype or urlparse(current_url).path.lower().endswith(".pdf")
                     checked_magic = False
                     async for chunk in response.aiter_bytes(65536):
                         if not chunk:
@@ -649,12 +867,14 @@ async def fetch_url_as_pdf_bytes(url: str, max_pdf_bytes: int = 30 * 1024 * 1024
                             checked_magic = True
                             if bytes(buf).lstrip().startswith(b"%PDF-"):
                                 is_pdf_body = True
+                            elif "text/html" in ctype:
+                                is_pdf_body = False
                         if is_pdf_body:
                             if len(buf) > max_pdf_bytes:
                                 raise PDFValidationError("Remote PDF exceeds the maximum allowed file size.")
                         else:
-                            if len(buf) >= _MAX_URL_HTML_BYTES:
-                                del buf[_MAX_URL_HTML_BYTES:]
+                            if len(buf) >= html_cap:
+                                del buf[html_cap:]
                                 break
                     raw = bytes(buf)
                     break
@@ -671,20 +891,29 @@ async def fetch_url_as_pdf_bytes(url: str, max_pdf_bytes: int = 30 * 1024 * 1024
     if "application/pdf" in ctype or raw.lstrip().startswith(b"%PDF-"):
         if len(raw) > max_pdf_bytes:
             raise PDFValidationError("Remote PDF exceeds the maximum allowed file size.")
-        name = urlparse(current_url).path.rsplit("/", 1)[-1].replace(".pdf", "").replace("_", " ").strip()
-        return raw, (name or urlparse(current_url).netloc or "Remote PDF")
+        return raw, _derive_pdf_title(current_url, source_kind)
 
-    if len(raw) > _MAX_URL_HTML_BYTES:
-        raw = raw[:_MAX_URL_HTML_BYTES]
+    if source_kind == "gdrive" and b"%PDF-" not in raw[:32]:
+        raise PDFValidationError(
+            "Google Drive returned a preview or sign-in page instead of a PDF. Make sure sharing is set to 'Anyone with the link' or upload the PDF directly."
+        )
+
+    html_cap = _MAX_SEC_HTML_BYTES if _is_sec_gov_host(current_url) else _MAX_URL_HTML_BYTES
+    if len(raw) > html_cap:
+        raw = raw[:html_cap]
 
     decoded = raw.decode(encoding or "utf-8", errors="replace")
     if "text/plain" in ctype:
         lines = [ln.strip() for ln in decoded.splitlines() if ln.strip()]
         if not lines:
             raise PDFValidationError("Remote text document is empty.")
-        title = urlparse(current_url).netloc or "Web Text Document"
-        builder = _ConvertedPDFBuilder(title=title, subtitle=f"Source URL: {current_url[:140]}")
-        for ln in lines[:300]:
+        title = _derive_pdf_title(current_url, source_kind)
+        builder = _ConvertedPDFBuilder(
+            title=title,
+            subtitle=f"Source URL: {current_url[:140]}",
+            max_pages=_MAX_CONVERTED_PAGES,
+        )
+        for ln in lines[:400]:
             builder.add_paragraph(ln)
         return builder.finalize_bytes(), title
 

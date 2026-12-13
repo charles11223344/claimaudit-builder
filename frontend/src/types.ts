@@ -317,3 +317,31 @@ export interface RunCompareParams {
   sampleCompare?: boolean;
   byok?: ByokConfig | null;
 }
+
+export interface ShareReportRequest {
+  ttl_days?: number;
+  include_evidence_images?: boolean;
+  corrected_summary?: string | null;
+}
+
+export interface ShareReportResponse {
+  share_id: string;
+  share_path: string;
+  share_url: string;
+  revoke_token: string;
+  created_at: string;
+  expires_at: string;
+  include_evidence_images: boolean;
+  evidence_image_count: number;
+  storage_backend: string;
+}
+
+export interface PublicReportResponse {
+  share_id: string;
+  created_at: string;
+  expires_at: string;
+  include_evidence_images: boolean;
+  evidence_image_count: number;
+  corrected_summary?: string | null;
+  audit: AuditResponse;
+}

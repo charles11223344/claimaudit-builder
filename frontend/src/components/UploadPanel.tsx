@@ -32,6 +32,10 @@ import {
   isImageFile,
   isPdfFile,
 } from "../utils/imageCompress";
+import {
+  detectDocumentUrlSource,
+  isValidDocumentUrlInput,
+} from "../utils/urlSource";
 
 const MAX_PHOTO_PAGES = 12;
 
@@ -450,11 +454,11 @@ export function UploadPanel({
     }
     if (sourceMode === "url") {
       const trimmedUrl = sourceUrl.trim();
-      if (!trimmedUrl || !/^https?:\/\//i.test(trimmedUrl)) {
+      if (!isValidDocumentUrlInput(trimmedUrl)) {
         setLocalError(
           t(
-            "Enter a valid public webpage or PDF link starting with https://.",
-            "请输入以 https:// 开头的公开网页或 PDF 链接。"
+            "Enter a public URL (arXiv, SEC EDGAR, PDF, or webpage) or shorthand like arXiv:1409.4842.",
+            "请输入公开链接（arXiv、SEC 财报、PDF 或网页），或直接输入 arXiv:1409.4842。"
           )
         );
         return;
@@ -543,6 +547,7 @@ export function UploadPanel({
 
   const activeLensObj = LENS_OPTIONS.find((item) => item.value === lens);
   const activeLensHint = activeLensObj ? t(activeLensObj.hint, activeLensObj.hintZh) : "";
+  const detectedUrlSource = detectDocumentUrlSource(sourceUrl);
 
   const drawerTitle =
     sourceMode === "compare"
@@ -550,7 +555,7 @@ export function UploadPanel({
       : sourceMode === "battle"
         ? t("AI Summary Battle", "AI 摘要幻觉擂台")
         : sourceMode === "url"
-          ? t("Audit Web Page", "核对网页链接")
+          ? t("Audit Public Link", "核对公开链接")
           : sourceMode === "text"
             ? t("Audit Pasted Text", "核对粘贴原文")
             : t("Audit Document", "核对文档");
@@ -865,17 +870,39 @@ export function UploadPanel({
                 <div className="relative">
                   <Globe className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#86868b]" />
                   <input
-                    type="url"
+                    type="text"
+                    inputMode="url"
                     value={sourceUrl}
-                    onChange={(e) => setSourceUrl(e.target.value)}
-                    placeholder="https://example.com/terms-of-service"
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setSourceUrl(next);
+                      const detected = detectDocumentUrlSource(next);
+                      if (detected?.suggestedLens && lens === "general") {
+                        setLens(detected.suggestedLens);
+                      }
+                    }}
+                    placeholder="https://arxiv.org/abs/1409.4842 · sec.gov/ix?doc=... · .pdf"
                     className="w-full rounded-[16px] border border-black/[0.1] bg-[#f5f5f7]/60 pl-10 pr-4 py-3 text-[13.5px] text-[#1d1d1f] placeholder:text-[#86868b] focus:bg-white focus:border-[#0071e3] focus:ring-3 focus:ring-[#0071e3]/15 focus:outline-none transition-all"
                   />
                 </div>
+                {detectedUrlSource && (
+                  <div className="flex flex-wrap items-center gap-2 px-1">
+                    <span
+                      className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${detectedUrlSource.badgeColor}`}
+                    >
+                      {t(detectedUrlSource.label, detectedUrlSource.labelZh)}
+                    </span>
+                    {detectedUrlSource.hint && (
+                      <span className="text-[11.5px] text-[#6e6e73]">
+                        {t(detectedUrlSource.hint, detectedUrlSource.hintZh ?? detectedUrlSource.hint)}
+                      </span>
+                    )}
+                  </div>
+                )}
                 <p className="text-[11.5px] text-[#86868b] px-1">
                   {t(
-                    "Converts public Terms of Service, Privacy Policies, articles, or direct .pdf links into a highlightable PDF.",
-                    "自动抓取公开的服务条款、隐私政策、文章或 .pdf 链接并转为可高亮 PDF。"
+                    "Directly paste arXiv papers (/abs or /pdf), SEC EDGAR filings (/ix?doc=...), OpenReview, GitHub PDFs, or any public .pdf / webpage.",
+                    "支持直接粘贴 arXiv 论文（/abs 或 /pdf）、SEC 财报（/ix?doc=...）、OpenReview、GitHub PDF 或任意公开 .pdf / 网页链接。"
                   )}
                 </p>
                 <div className="rounded-[14px] border border-black/[0.07] bg-[#f5f5f7]/65 px-3.5 py-2 flex items-center gap-2 text-[12px]">

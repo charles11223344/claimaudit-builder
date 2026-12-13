@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import html as html_lib
 import ipaddress
 import json
 import logging
@@ -51,6 +52,7 @@ from .pdf_engine import (
     render_highlighted_page,
     slice_pdf_pages,
 )
+from .public_reports import PublicReportStore
 from .quota import DailyQuotaTracker, SlidingWindowRateLimiter, VISITOR_COOKIE_NAME, extract_client_ip
 from .retriever import DocumentRetriever
 from .samples import ensure_sample_pdfs, list_sample_metadata, load_sample_pack
@@ -70,8 +72,11 @@ from .schemas import (
     FeedbackRequest,
     FeedbackResponse,
     OmissionSeverity,
+    PublicReportResponse,
     ReauditSummaryRequest,
     SamplePackMetadata,
+    ShareReportRequest,
+    ShareReportResponse,
     SummaryBattleEntry,
     SummaryBattleResponse,
     VerifiedOmission,
@@ -506,6 +511,12 @@ visitor_stats = VisitorStatsStore(
     hash_salt=settings.visitor_hash_salt,
     upstash_url=("" if settings.offline_privacy_mode else settings.upstash_redis_rest_url),
     upstash_token=("" if settings.offline_privacy_mode else settings.upstash_redis_rest_token),
+)
+public_report_store = PublicReportStore(
+    redis_url=("" if settings.offline_privacy_mode else settings.upstash_redis_rest_url),
+    redis_token=("" if settings.offline_privacy_mode else settings.upstash_redis_rest_token),
+    local_dir=settings.public_reports_dir,
+    offline_mode=settings.offline_privacy_mode,
 )
 
 
@@ -1057,7 +1068,7 @@ app.add_middleware(
     ],
     allow_origin_regex=_build_extension_origin_regex(),
     allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=[
         "Content-Type",
         "X-LLM-API-Key",
@@ -1065,6 +1076,7 @@ app.add_middleware(
         "X-LLM-Model",
         "X-Access-Code",
         "X-Owner-Code",
+        "X-Revoke-Token",
     ],
     expose_headers=[
         "X-Highlight-Applied",
@@ -3333,7 +3345,8 @@ _PRIVACY_HTML = """<!doctype html>
 _DEFAULT_ROBOTS_TXT = (
     "User-agent: *\n"
     "Allow: /\n"
-    "Disallow: /api/\n\n"
+    "Disallow: /api/\n"
+    "Disallow: /r/\n\n"
     f"Sitemap: {CANONICAL_SITE_URL}/sitemap.xml\n"
 )
 
@@ -3392,6 +3405,171 @@ async def sitemap_xml() -> Response:
         content=_DEFAULT_SITEMAP_XML,
         media_type="application/xml; charset=utf-8",
         headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
+def _resolve_public_origin(request: Request) -> str:
+    """Resolve safe public origin for generated share links."""
+    xf_proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    scheme = "https" if xf_proto == "https" else (request.url.scheme or "https")
+    host = (
+        (request.headers.get("x-forwarded-host") or "").split(",")[0].strip()
+        or (request.headers.get("host") or "").strip()
+        or (request.url.netloc or "").strip()
+    )
+    if host and re.fullmatch(r"[A-Za-z0-9.\-:]+", host):
+        return f"{scheme}://{host}"
+    return CANONICAL_SITE_URL
+
+
+def _inject_report_og_meta(html_text: str, report: PublicReportResponse) -> str:
+    """Inject HTML-escaped OpenGraph / Twitter preview metadata and noindex for /r/{share_id}."""
+    a = report.audit
+    title_raw = f"Trust Score {a.trust_score}/100 — {a.document_title[:70]} | ClaimAudit Report"
+    desc_raw = (
+        f"Verified read-only audit report: {a.counts.supported} supported, "
+        f"{a.counts.contradicted} contradicted, {len(a.omissions)} omitted risks. "
+        f"Inspect page-anchored evidence on ClaimAudit."
+    )
+    safe_title = html_lib.escape(title_raw, quote=True)
+    safe_desc = html_lib.escape(desc_raw, quote=True)
+
+    meta_block = (
+        f'<meta name="robots" content="noindex, nofollow" />\n'
+        f'    <meta property="og:title" content="{safe_title}" />\n'
+        f'    <meta property="og:description" content="{safe_desc}" />\n'
+        f'    <meta name="twitter:title" content="{safe_title}" />\n'
+        f'    <meta name="twitter:description" content="{safe_desc}" />\n'
+    )
+    out = re.sub(r"<title>.*?</title>", f"<title>{safe_title}</title>", html_text, count=1, flags=re.S | re.I)
+    out = re.sub(r'<meta\s+property="og:(?:title|description)"[^>]*>\s*', "", out, flags=re.I)
+    out = re.sub(r'<meta\s+name="twitter:(?:title|description)"[^>]*>\s*', "", out, flags=re.I)
+    out = re.sub(r'<meta\s+name="robots"[^>]*>\s*', "", out, flags=re.I)
+    if "</head>" in out:
+        return out.replace("</head>", f"    {meta_block}  </head>", 1)
+    return out
+
+
+@app.post("/api/audit/{audit_id}/share", response_model=ShareReportResponse)
+async def create_shareable_report(
+    audit_id: str,
+    payload: ShareReportRequest,
+    request: Request,
+    http_response: Response,
+    x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
+    x_access_code: Optional[str] = Header(default=None, alias="X-Access-Code"),
+) -> ShareReportResponse:
+    """Explicitly publish a read-only shareable Audit Report link (/r/{share_id})."""
+    visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
+    if is_new_cookie:
+        _attach_visitor_cookie(http_response, visitor_id, request)
+
+    is_owner = _is_owner_request(x_owner_code, x_access_code)
+    _enforce_heavy_rate_limit(request, is_owner)
+
+    entry = await audit_cache.get_shared(audit_id)
+    if entry is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Audit session not found or expired. Please re-run the audit to generate a shareable report.",
+        )
+
+    record, revoke_token, backend_name = await public_report_store.save_report(
+        audit=entry.response,
+        pdf_bytes=entry.pdf_bytes,
+        include_evidence_images=payload.include_evidence_images,
+        corrected_summary=payload.corrected_summary,
+        ttl_days=payload.ttl_days,
+    )
+    share_id = record["share_id"]
+    share_path = f"/r/{share_id}"
+    origin = _resolve_public_origin(request)
+    return ShareReportResponse(
+        share_id=share_id,
+        share_path=share_path,
+        share_url=f"{origin}{share_path}",
+        revoke_token=revoke_token,
+        created_at=record["created_at"],
+        expires_at=record["expires_at"],
+        include_evidence_images=bool(record.get("include_evidence_images")),
+        evidence_image_count=int(record.get("evidence_image_count", 0)),
+        storage_backend=backend_name,
+    )
+
+
+@app.get("/api/reports/{share_id}", response_model=PublicReportResponse)
+async def get_shareable_report(share_id: str, http_response: Response) -> PublicReportResponse:
+    """Return a published read-only Audit Report snapshot by share_id."""
+    report = await public_report_store.get_public_report(share_id)
+    if report is None:
+        raise HTTPException(
+            status_code=404,
+            detail="This shared audit report was not found, has expired, or was revoked by its author.",
+        )
+    http_response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    http_response.headers["Cache-Control"] = "public, max-age=60"
+    return report
+
+
+@app.get("/api/reports/{share_id}/evidence/{evidence_key}")
+async def get_shareable_report_evidence(share_id: str, evidence_key: str) -> Response:
+    """Serve a pre-rendered highlighted evidence screenshot belonging to a published report."""
+    img = await public_report_store.get_evidence_image(share_id, evidence_key)
+    if img is None:
+        raise HTTPException(status_code=404, detail="Evidence screenshot not found or expired.")
+    return Response(
+        content=img.data,
+        media_type=img.media_type,
+        headers={
+            "Cache-Control": "public, max-age=3600",
+            "X-Robots-Tag": "noindex, nofollow",
+        },
+    )
+
+
+@app.delete("/api/reports/{share_id}")
+async def revoke_shareable_report(
+    share_id: str,
+    x_revoke_token: Optional[str] = Header(default=None, alias="X-Revoke-Token"),
+) -> dict[str, Any]:
+    """Revoke and delete a shared report using its one-time creator revoke token."""
+    if not (x_revoke_token or "").strip():
+        raise HTTPException(status_code=403, detail="Missing X-Revoke-Token header.")
+    ok, status = await public_report_store.revoke_report(share_id, x_revoke_token or "")
+    if not ok:
+        if status == "forbidden":
+            raise HTTPException(status_code=403, detail="Invalid revoke token.")
+        raise HTTPException(status_code=404, detail="Shared report not found or already deleted.")
+    return {"revoked": True, "share_id": share_id}
+
+
+@app.api_route("/r/{share_id}", methods=["GET", "HEAD"], response_class=HTMLResponse, include_in_schema=False)
+async def serve_public_report_page(share_id: str) -> HTMLResponse:
+    """Serve the SPA entry for /r/{share_id} with dynamic OG/Twitter meta preview tags and noindex."""
+    report = await public_report_store.get_public_report(share_id)
+    if FRONTEND_INDEX_FILE.is_file():
+        html_content = FRONTEND_INDEX_FILE.read_text(encoding="utf-8")
+        if report is not None:
+            html_content = _inject_report_og_meta(html_content, report)
+        elif "</head>" in html_content:
+            html_content = html_content.replace(
+                "</head>",
+                '    <meta name="robots" content="noindex, nofollow" />\n  </head>',
+                1,
+            )
+    else:
+        base_html = (
+            "<!doctype html><html><head><meta charset='utf-8'>"
+            "<title>ClaimAudit Verified Report</title></head>"
+            "<body><div id='root'></div></body></html>"
+        )
+        html_content = _inject_report_og_meta(base_html, report) if report is not None else base_html
+    return HTMLResponse(
+        content=html_content,
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Robots-Tag": "noindex, nofollow",
+        },
     )
 
 
