@@ -75,6 +75,25 @@ class VisitorStatsSnapshot:
     counted: bool = False
 
 
+@dataclass(frozen=True)
+class AdoptionMetricsSnapshot:
+    """Privacy-preserving aggregate adoption & audit completion metrics (zero PII or text)."""
+
+    enabled: bool
+    unique_visitors: int
+    returning_visitors: int
+    total_views: int
+    audits_completed: int
+    live_audits_completed: int
+    demo_audits_completed: int
+    nebius_audits_completed: int
+    reaudits_completed: int
+    unique_auditors: int
+    returning_auditors: int
+    persistent: bool
+    backend: str
+
+
 class VisitorStatsStore:
     """Thread-safe anonymous visitor counter with optional file or Upstash Redis persistence."""
 
@@ -124,6 +143,14 @@ class VisitorStatsStore:
         self._day_key: str = self._current_day_key()
         self._today_views: int = 0
         self._today_digests: set[str] = set()
+        self._returning_visitor_digests: set[str] = set()
+        self._audits_completed: int = 0
+        self._live_audits_completed: int = 0
+        self._demo_audits_completed: int = 0
+        self._nebius_audits_completed: int = 0
+        self._reaudits_completed: int = 0
+        self._auditor_digests: set[str] = set()
+        self._returning_auditor_digests: set[str] = set()
 
         # In-memory anti-spam cooldown maps (monotonic timestamps, keyed by hashed IDs only)
         self._recent_views: dict[str, float] = {}
@@ -220,6 +247,26 @@ class VisitorStatsStore:
                 self._visitor_digests = {
                     str(d)[:24] for d in digests[:MAX_STORED_DIGESTS] if isinstance(d, str) and d
                 }
+            ret_vis = raw.get("returning_visitor_digests")
+            if isinstance(ret_vis, list):
+                self._returning_visitor_digests = {
+                    str(d)[:24] for d in ret_vis[:MAX_STORED_DIGESTS] if isinstance(d, str) and d
+                }
+            self._audits_completed = max(0, int(raw.get("audits_completed", 0) or 0))
+            self._live_audits_completed = max(0, int(raw.get("live_audits_completed", 0) or 0))
+            self._demo_audits_completed = max(0, int(raw.get("demo_audits_completed", 0) or 0))
+            self._nebius_audits_completed = max(0, int(raw.get("nebius_audits_completed", 0) or 0))
+            self._reaudits_completed = max(0, int(raw.get("reaudits_completed", 0) or 0))
+            aud_digests = raw.get("auditor_digests")
+            if isinstance(aud_digests, list):
+                self._auditor_digests = {
+                    str(d)[:24] for d in aud_digests[:MAX_STORED_DIGESTS] if isinstance(d, str) and d
+                }
+            ret_aud = raw.get("returning_auditor_digests")
+            if isinstance(ret_aud, list):
+                self._returning_auditor_digests = {
+                    str(d)[:24] for d in ret_aud[:MAX_STORED_DIGESTS] if isinstance(d, str) and d
+                }
             today = self._current_day_key()
             if raw.get("day_key") == today:
                 self._day_key = today
@@ -238,14 +285,22 @@ class VisitorStatsStore:
         if self._file_path is None:
             return False
         payload = {
-            "version": 1,
+            "version": 2,
             "salt": self._salt,
             "total_views": self._total_views,
             "unique_overflow": self._unique_overflow,
             "visitor_digests": sorted(self._visitor_digests),
+            "returning_visitor_digests": sorted(self._returning_visitor_digests),
             "day_key": self._day_key,
             "today_views": self._today_views,
             "today_digests": sorted(self._today_digests),
+            "audits_completed": self._audits_completed,
+            "live_audits_completed": self._live_audits_completed,
+            "demo_audits_completed": self._demo_audits_completed,
+            "nebius_audits_completed": self._nebius_audits_completed,
+            "reaudits_completed": self._reaudits_completed,
+            "auditor_digests": sorted(self._auditor_digests),
+            "returning_auditor_digests": sorted(self._returning_auditor_digests),
         }
         tmp_path: Optional[str] = None
         try:
@@ -284,12 +339,17 @@ class VisitorStatsStore:
         self._rollover_day_locked()
         self._total_views += 1
         self._today_views += 1
-        if visitor_digest not in self._visitor_digests:
+        seen_before = visitor_digest in self._visitor_digests
+        seen_today = visitor_digest in self._today_digests
+        if not seen_before:
             if len(self._visitor_digests) < MAX_STORED_DIGESTS:
                 self._visitor_digests.add(visitor_digest)
             else:
                 self._unique_overflow += 1
-        if visitor_digest not in self._today_digests and len(self._today_digests) < MAX_STORED_DIGESTS:
+        elif not seen_today and len(self._returning_visitor_digests) < MAX_STORED_DIGESTS:
+            # Returning visitor seen on a prior UTC day
+            self._returning_visitor_digests.add(visitor_digest)
+        if not seen_today and len(self._today_digests) < MAX_STORED_DIGESTS:
             self._today_digests.add(visitor_digest)
         persisted = self._save_file_locked() if self._file_path is not None else False
         return self._local_snapshot_locked(counted=True, persisted=persisted)
@@ -336,6 +396,19 @@ class VisitorStatsStore:
             f"{p}:visits:day:{day_key}:views",
             f"{p}:visits:day:{day_key}:visitors",
         )
+
+    def _metric_redis_keys(self) -> dict[str, str]:
+        p = self._key_prefix
+        return {
+            "returning_visitors": f"{p}:metrics:returning_visitors",
+            "audits_completed": f"{p}:metrics:audits_completed",
+            "live_audits_completed": f"{p}:metrics:live_audits_completed",
+            "demo_audits_completed": f"{p}:metrics:demo_audits_completed",
+            "nebius_audits_completed": f"{p}:metrics:nebius_audits_completed",
+            "reaudits_completed": f"{p}:metrics:reaudits_completed",
+            "unique_auditors": f"{p}:metrics:unique_auditors",
+            "returning_auditors": f"{p}:metrics:returning_auditors",
+        }
 
     async def get_snapshot(self, *, enabled: bool = True) -> VisitorStatsSnapshot:
         """Read current aggregate visitor statistics without incrementing."""
@@ -414,6 +487,7 @@ class VisitorStatsStore:
         if self.uses_upstash:
             day_key = self._current_day_key()
             k_views, k_visitors, k_day_views, k_day_visitors = self._redis_keys(day_key)
+            mk = self._metric_redis_keys()
             try:
                 res = await self._upstash_pipeline(
                     [
@@ -427,6 +501,12 @@ class VisitorStatsStore:
                         ["PFCOUNT", k_day_visitors],
                     ]
                 )
+                # If already in all-time HLL (res[1] == 0) but new today (res[5] == 1), record returning visitor
+                if res[1] == 0 and res[5] == 1:
+                    try:
+                        await self._upstash_pipeline([["PFADD", mk["returning_visitors"], visitor_digest]])
+                    except Exception:
+                        pass
                 return VisitorStatsSnapshot(
                     enabled=True,
                     total_views=self._safe_int(res[0]),
@@ -443,14 +523,152 @@ class VisitorStatsStore:
         with self._lock:
             return self._record_local_locked(visitor_digest)
 
+    async def record_audit_completion(
+        self,
+        *,
+        visitor_id: str,
+        mode: str,
+        provider: str,
+        is_reaudit: bool = False,
+        enabled: bool = True,
+    ) -> None:
+        """Record one privacy-preserving aggregate audit completion (never stores content or raw IDs)."""
+        if not enabled:
+            return
+        auditor_digest = self._digest("aud", visitor_id or "anon")
+        is_live = mode == "live"
+        is_nebius = is_live and provider == "nebius"
+
+        if self.uses_upstash:
+            mk = self._metric_redis_keys()
+            cmds: list[list[Any]] = [
+                ["INCR", mk["audits_completed"]],
+                ["INCR", mk["live_audits_completed"] if is_live else mk["demo_audits_completed"]],
+                ["PFADD", mk["unique_auditors"], auditor_digest],
+            ]
+            if is_nebius:
+                cmds.append(["INCR", mk["nebius_audits_completed"]])
+            if is_reaudit:
+                cmds.append(["INCR", mk["reaudits_completed"]])
+            try:
+                res = await self._upstash_pipeline(cmds)
+                if res[2] == 0:
+                    await self._upstash_pipeline(
+                        [["PFADD", mk["returning_auditors"], auditor_digest]]
+                    )
+                return
+            except Exception as exc:
+                logger.warning("Upstash audit metrics increment failed; recording locally: %s", exc)
+
+        with self._lock:
+            self._audits_completed += 1
+            if is_live:
+                self._live_audits_completed += 1
+            else:
+                self._demo_audits_completed += 1
+            if is_nebius:
+                self._nebius_audits_completed += 1
+            if is_reaudit:
+                self._reaudits_completed += 1
+            if auditor_digest in self._auditor_digests:
+                if len(self._returning_auditor_digests) < MAX_STORED_DIGESTS:
+                    self._returning_auditor_digests.add(auditor_digest)
+            elif len(self._auditor_digests) < MAX_STORED_DIGESTS:
+                self._auditor_digests.add(auditor_digest)
+            if self._file_path is not None:
+                self._save_file_locked()
+
+    async def get_adoption_metrics(self, *, enabled: bool = True) -> AdoptionMetricsSnapshot:
+        """Read privacy-preserving aggregate visit + audit completion counts."""
+        if not enabled:
+            return AdoptionMetricsSnapshot(
+                enabled=False,
+                unique_visitors=0,
+                returning_visitors=0,
+                total_views=0,
+                audits_completed=0,
+                live_audits_completed=0,
+                demo_audits_completed=0,
+                nebius_audits_completed=0,
+                reaudits_completed=0,
+                unique_auditors=0,
+                returning_auditors=0,
+                persistent=False,
+                backend="disabled",
+            )
+
+        if self.uses_upstash:
+            day_key = self._current_day_key()
+            k_views, k_visitors, _, _ = self._redis_keys(day_key)
+            mk = self._metric_redis_keys()
+            try:
+                res = await self._upstash_pipeline(
+                    [
+                        ["GET", k_views],
+                        ["PFCOUNT", k_visitors],
+                        ["PFCOUNT", mk["returning_visitors"]],
+                        ["GET", mk["audits_completed"]],
+                        ["GET", mk["live_audits_completed"]],
+                        ["GET", mk["demo_audits_completed"]],
+                        ["GET", mk["nebius_audits_completed"]],
+                        ["GET", mk["reaudits_completed"]],
+                        ["PFCOUNT", mk["unique_auditors"]],
+                        ["PFCOUNT", mk["returning_auditors"]],
+                    ]
+                )
+                return AdoptionMetricsSnapshot(
+                    enabled=True,
+                    total_views=self._safe_int(res[0]),
+                    unique_visitors=self._safe_int(res[1]),
+                    returning_visitors=self._safe_int(res[2]),
+                    audits_completed=self._safe_int(res[3]),
+                    live_audits_completed=self._safe_int(res[4]),
+                    demo_audits_completed=self._safe_int(res[5]),
+                    nebius_audits_completed=self._safe_int(res[6]),
+                    reaudits_completed=self._safe_int(res[7]),
+                    unique_auditors=self._safe_int(res[8]),
+                    returning_auditors=self._safe_int(res[9]),
+                    persistent=True,
+                    backend="upstash",
+                )
+            except Exception as exc:
+                logger.warning("Upstash metrics read failed; falling back locally: %s", exc)
+
+        with self._lock:
+            self._rollover_day_locked()
+            persisted = self._file_path is not None
+            return AdoptionMetricsSnapshot(
+                enabled=True,
+                unique_visitors=self._unique_overflow + len(self._visitor_digests),
+                returning_visitors=len(self._returning_visitor_digests),
+                total_views=self._total_views,
+                audits_completed=self._audits_completed,
+                live_audits_completed=self._live_audits_completed,
+                demo_audits_completed=self._demo_audits_completed,
+                nebius_audits_completed=self._nebius_audits_completed,
+                reaudits_completed=self._reaudits_completed,
+                unique_auditors=len(self._auditor_digests),
+                returning_auditors=len(self._returning_auditor_digests),
+                persistent=persisted,
+                backend="file" if persisted else "memory",
+            )
+
     def reset(self) -> None:
         """Reset local in-memory counters and cooldown maps (for automated tests)."""
         with self._lock:
             self._total_views = 0
             self._unique_overflow = 0
             self._visitor_digests.clear()
+            self._returning_visitor_digests.clear()
             self._day_key = self._current_day_key()
             self._today_views = 0
             self._today_digests.clear()
+            self._audits_completed = 0
+            self._live_audits_completed = 0
+            self._demo_audits_completed = 0
+            self._nebius_audits_completed = 0
+            self._reaudits_completed = 0
+            self._auditor_digests.clear()
+            self._returning_auditor_digests.clear()
             self._recent_views.clear()
             self._recent_new_cookie_ips.clear()

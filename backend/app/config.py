@@ -26,6 +26,11 @@ class Settings(BaseSettings):
     llm_fallback_api_key: str = ""
     llm_fallback_model: str = "openai/gpt-4o-mini"
 
+    # Optional Nebius Token Factory open-model inference (OpenAI-compatible; key stays server-side)
+    nebius_api_key: str = ""
+    nebius_base_url: str = "https://api.tokenfactory.nebius.com/v1/"
+    nebius_model: str = "meta-llama/Llama-3.3-70B-Instruct"
+
     # Hard guardrails tuned for 512 MB RAM hosts like Render Free Tier
     max_file_mb: int = 30
     max_pages: int = 30
@@ -63,6 +68,13 @@ class Settings(BaseSettings):
     # Optional, explicit-consent MerryShipmas registration
     shipmas_tracking_enabled: bool = False
     ms_ingest_key: str = ""
+    shipmas_project_id: str = "claimaudit-builder-c9cdf8"
+    shipmas_channel: str = "linq"
+
+    # Optional Fetch.ai / Agentverse / ASI:One public discovery metadata (set only after registration)
+    fetchai_agent_address: str = ""
+    agentverse_agent_url: str = ""
+    asione_agent_url: str = ""
 
     # Anonymous aggregate visitor counter (never stores raw IP or raw cookies)
     visitor_counter_enabled: bool = True

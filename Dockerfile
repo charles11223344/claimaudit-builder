@@ -37,8 +37,9 @@ COPY backend/requirements.txt ./backend/requirements.txt
 RUN pip install --upgrade pip && \
     pip install -r ./backend/requirements.txt
 
-# Copy backend source & compiled frontend static assets
+# Copy backend source, reproducible benchmark artifacts & compiled frontend static assets
 COPY backend/ ./backend/
+COPY eval/datasets/benchmark_results.json eval/datasets/manifest.json ./eval/datasets/
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
 # Pre-generate the 3 deterministic synthetic sample PDFs into the image

@@ -206,6 +206,37 @@ export function ScoreHeader({
                   </span>
                 </>
               )}
+              {audit.inference && (
+                <>
+                  <span className="text-black/15">·</span>
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums ${
+                      audit.inference.mode === "live"
+                        ? audit.inference.fallback_used
+                          ? "bg-[#ff9500]/14 text-[#92400e]"
+                          : "bg-[#0071e3]/10 text-[#005bb5]"
+                        : "bg-black/[0.055] text-[#6e6e73]"
+                    }`}
+                    title={
+                      audit.inference.mode === "live"
+                        ? `Live inference via ${audit.inference.provider} (${audit.inference.model}) · ${Math.round(audit.inference.latency_ms)} ms · ${audit.inference.llm_calls} LLM call(s)${audit.inference.fallback_used ? ` · fallback used (${audit.inference.fallback_reason || "primary failed"})` : ""}`
+                        : "Synthetic / deterministic mock mode — no live LLM call was executed"
+                    }
+                  >
+                    <span>
+                      {audit.inference.mode === "live"
+                        ? `Live · ${audit.inference.provider}`
+                        : "Mock demo"}
+                    </span>
+                    {audit.inference.fallback_used && <span>(fallback)</span>}
+                    {audit.inference.latency_ms > 0 && (
+                      <span className="opacity-75">
+                        · {Math.round(audit.inference.latency_ms)}ms
+                      </span>
+                    )}
+                  </span>
+                </>
+              )}
               {audit.summary_text && (
                 <>
                   <span className="text-black/15">·</span>

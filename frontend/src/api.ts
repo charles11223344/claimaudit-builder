@@ -1,14 +1,17 @@
 import type {
+  AdoptionMetricsResponse,
   AskDocumentResponse,
   AuditedClaim,
   AuditLens,
   AuditResponse,
+  BenchmarkApiResponse,
   ByokConfig,
   CorrectedSummaryResponse,
   DocumentCompareResponse,
   FeedbackResponse,
   FeedbackSubmission,
   HealthResponse,
+  InferenceProviderOption,
   PublicReportResponse,
   RunAuditParams,
   RunBattleParams,
@@ -132,6 +135,12 @@ function buildAuditFormData(params: RunAuditParams): FormData {
   if (params.lens && params.lens !== "general") {
     form.append("lens", params.lens);
   }
+  if (params.provider && params.provider !== "default") {
+    form.append("provider", params.provider);
+  }
+  if (params.forceLive) {
+    form.append("force_live", "true");
+  }
   form.append(
     "auto_generate_summary",
     params.autoGenerateSummary ? "true" : "false"
@@ -174,6 +183,18 @@ export async function fetchSamples(): Promise<SamplePackMetadata[]> {
   if (!res.ok) throw await parseErrorResponse(res);
   const data = (await res.json()) as { samples: SamplePackMetadata[] };
   return data.samples;
+}
+
+export async function fetchBenchmarks(): Promise<BenchmarkApiResponse> {
+  const res = await fetch(`${API_BASE}/api/benchmarks`);
+  if (!res.ok) throw await parseErrorResponse(res);
+  return (await res.json()) as BenchmarkApiResponse;
+}
+
+export async function fetchAdoptionMetrics(): Promise<AdoptionMetricsResponse> {
+  const res = await fetch(`${API_BASE}/api/metrics`);
+  if (!res.ok) throw await parseErrorResponse(res);
+  return (await res.json()) as AdoptionMetricsResponse;
 }
 
 export async function trackVisitOnce(): Promise<VisitorStatsResponse> {
@@ -329,10 +350,19 @@ export async function runAuditStream(
 
 export async function requestCorrectedSummary(
   auditId: string,
-  byok?: ByokConfig | null
+  byok?: ByokConfig | null,
+  options?: { provider?: InferenceProviderOption | null; forceLive?: boolean }
 ): Promise<CorrectedSummaryResponse> {
+  const qs = new URLSearchParams();
+  if (options?.provider && options.provider !== "default") {
+    qs.set("provider", options.provider);
+  }
+  if (options?.forceLive) {
+    qs.set("force_live", "true");
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
   const res = await fetch(
-    `${API_BASE}/api/audit/${encodeURIComponent(auditId)}/rewrite`,
+    `${API_BASE}/api/audit/${encodeURIComponent(auditId)}/rewrite${suffix}`,
     {
       method: "POST",
       headers: buildRequestHeaders(byok),
@@ -371,7 +401,8 @@ export async function reauditSummary(
   auditId: string,
   summaryText: string,
   lens?: AuditLens | string | null,
-  byok?: ByokConfig | null
+  byok?: ByokConfig | null,
+  options?: { provider?: InferenceProviderOption | null; forceLive?: boolean }
 ): Promise<AuditResponse> {
   const res = await fetch(
     `${API_BASE}/api/audit/${encodeURIComponent(auditId)}/reaudit`,
@@ -384,6 +415,11 @@ export async function reauditSummary(
       body: JSON.stringify({
         summary_text: summaryText,
         lens: lens || undefined,
+        provider:
+          options?.provider && options.provider !== "default"
+            ? options.provider
+            : undefined,
+        force_live: options?.forceLive ? true : undefined,
       }),
     }
   );

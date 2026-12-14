@@ -39,7 +39,15 @@ from .doc_converters import (
     plain_text_to_pdf_bytes,
 )
 from .feedback import FeedbackStore, build_feedback_record, summarize_feedback
-from .llm_client import LLMClient, LLMClientError, LLMConfigurationError
+from .llm_client import (
+    NEBIUS_DEFAULT_BASE_URL,
+    NEBIUS_PREFERRED_MODELS,
+    LLMClient,
+    LLMClientError,
+    LLMConfigurationError,
+    detect_provider_name,
+    normalize_openai_base_url,
+)
 from .pdf_engine import (
     MAX_PHOTO_PAGES,
     PDFValidationError,
@@ -90,7 +98,7 @@ from .verifier import (
     verify_omission_proposals,
     verify_quote_against_document,
 )
-from .visitor_stats import VisitorStatsSnapshot, VisitorStatsStore
+from .visitor_stats import AdoptionMetricsSnapshot, VisitorStatsSnapshot, VisitorStatsStore
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +121,7 @@ class CachedAuditEntry:
     source_kind: str = "unknown"
     sample_id: Optional[str] = None
     is_reaudit: bool = False
+    preferred_provider: Optional[str] = None
     cached_rewrite: Optional[CorrectedSummaryResponse] = None
     ask_citations_by_id: dict[str, AskCitation] = field(default_factory=dict)
     rendered_pages: dict[tuple[int, Optional[str]], RenderedPageResult] = field(
@@ -172,6 +181,7 @@ class AuditCache:
         source_kind: str = "unknown",
         sample_id: Optional[str] = None,
         is_reaudit: bool = False,
+        preferred_provider: Optional[str] = None,
     ) -> CachedAuditEntry:
         now = time.monotonic()
         entry = CachedAuditEntry(
@@ -187,6 +197,7 @@ class AuditCache:
             source_kind=source_kind,
             sample_id=sample_id,
             is_reaudit=is_reaudit,
+            preferred_provider=preferred_provider,
         )
         with self._lock:
             self._evict_expired_locked(now)
@@ -204,6 +215,7 @@ class AuditCache:
             "source_kind": entry.source_kind,
             "sample_id": entry.sample_id,
             "is_reaudit": entry.is_reaudit,
+            "preferred_provider": entry.preferred_provider,
             "cached_rewrite": (
                 entry.cached_rewrite.model_dump(mode="json")
                 if entry.cached_rewrite is not None
@@ -235,6 +247,8 @@ class AuditCache:
         entry.source_kind = str(payload["source_kind"])
         entry.sample_id = payload["sample_id"]
         entry.is_reaudit = bool(payload["is_reaudit"])
+        raw_provider = payload.get("preferred_provider")
+        entry.preferred_provider = str(raw_provider) if raw_provider else None
         cached_rewrite = payload.get("cached_rewrite")
         entry.cached_rewrite = (
             CorrectedSummaryResponse.model_validate(cached_rewrite)
@@ -542,16 +556,31 @@ class HealthQuota(BaseModel):
     upgrade_url: Optional[str] = None
 
 
+class HealthAgentInfo(BaseModel):
+    protocol: str = "uAgents Agent Chat Protocol"
+    registered: bool = False
+    configured: bool = False
+    address: Optional[str] = None
+    agentverse_url: Optional[str] = None
+    asione_url: Optional[str] = None
+
+
 class HealthResponse(BaseModel):
     status: str
     model: str
+    provider: str = "unknown"
     mock_llm: bool
     ocr_available: bool
     byok_supported: bool = True
     fallback_configured: bool = False
+    fallback_provider: Optional[str] = None
+    nebius_configured: bool = False
+    nebius_model: Optional[str] = None
+    nebius_base_url: str = NEBIUS_DEFAULT_BASE_URL
     offline_privacy_mode: bool = False
     shipmas_opt_in_enabled: bool = False
     url_fetch_enabled: bool = True
+    agent: Optional[HealthAgentInfo] = None
     limits: HealthLimits
     quota: Optional[HealthQuota] = None
 
@@ -571,8 +600,42 @@ class VisitorStatsResponse(BaseModel):
     counted: bool = False
 
 
+class AdoptionMetricsResponse(BaseModel):
+    enabled: bool
+    unique_visitors: int
+    returning_visitors: int
+    total_views: int
+    audits_completed: int
+    live_audits_completed: int
+    demo_audits_completed: int
+    nebius_audits_completed: int
+    reaudits_completed: int
+    unique_auditors: int
+    returning_auditors: int
+    persistent: bool
+    backend: str
+
+
 class ShipmasOptInRequest(BaseModel):
     consent: bool
+
+
+def _to_adoption_metrics_response(snap: AdoptionMetricsSnapshot) -> AdoptionMetricsResponse:
+    return AdoptionMetricsResponse(
+        enabled=snap.enabled,
+        unique_visitors=snap.unique_visitors,
+        returning_visitors=snap.returning_visitors,
+        total_views=snap.total_views,
+        audits_completed=snap.audits_completed,
+        live_audits_completed=snap.live_audits_completed,
+        demo_audits_completed=snap.demo_audits_completed,
+        nebius_audits_completed=snap.nebius_audits_completed,
+        reaudits_completed=snap.reaudits_completed,
+        unique_auditors=snap.unique_auditors,
+        returning_auditors=snap.returning_auditors,
+        persistent=snap.persistent,
+        backend=snap.backend,
+    )
 
 
 def _to_visitor_stats_response(snap: VisitorStatsSnapshot) -> VisitorStatsResponse:
@@ -612,14 +675,58 @@ def _configured_access_codes() -> list[str]:
     return codes
 
 
-def _safe_upgrade_url() -> Optional[str]:
-    raw = (settings.upgrade_payment_url or "").strip()
+def _safe_https_url(raw_value: str) -> Optional[str]:
+    raw = (raw_value or "").strip()
     if not raw:
         return None
     parsed = urlparse(raw)
     if parsed.scheme == "https" and parsed.netloc:
         return raw
     return None
+
+
+def _safe_upgrade_url() -> Optional[str]:
+    return _safe_https_url(settings.upgrade_payment_url)
+
+
+def _nebius_config_status() -> tuple[bool, Optional[str], str]:
+    """Return (configured, model, base_url) for server-side Nebius Token Factory."""
+    default_url = normalize_openai_base_url(settings.nebius_base_url or NEBIUS_DEFAULT_BASE_URL)
+    if settings.offline_privacy_mode:
+        return False, None, default_url
+    if settings.nebius_api_key.strip():
+        return (
+            True,
+            (settings.nebius_model or "").strip() or NEBIUS_PREFERRED_MODELS[0],
+            default_url,
+        )
+    if settings.llm_api_key.strip() and detect_provider_name(settings.llm_base_url) == "nebius":
+        return True, settings.llm_model, normalize_openai_base_url(settings.llm_base_url)
+    if (
+        settings.llm_fallback_api_key.strip()
+        and detect_provider_name(settings.llm_fallback_base_url) == "nebius"
+    ):
+        return (
+            True,
+            settings.llm_fallback_model,
+            normalize_openai_base_url(settings.llm_fallback_base_url),
+        )
+    return False, None, default_url
+
+
+def _resolve_agent_info() -> HealthAgentInfo:
+    address = (settings.fetchai_agent_address or "").strip() or None
+    agentverse_url = _safe_https_url(settings.agentverse_agent_url)
+    asione_url = _safe_https_url(settings.asione_agent_url)
+    is_registered = bool(address or agentverse_url or asione_url)
+    return HealthAgentInfo(
+        protocol="uAgents Agent Chat Protocol",
+        registered=is_registered,
+        configured=is_registered,
+        address=address,
+        agentverse_url=agentverse_url,
+        asione_url=asione_url,
+    )
 
 
 def _is_owner_request(
@@ -639,10 +746,14 @@ def _is_owner_request(
     return matched
 
 
+def _has_any_server_live_key() -> bool:
+    return bool(settings.llm_api_key.strip() or settings.nebius_api_key.strip())
+
+
 def _quota_enabled() -> bool:
     return (
         (not settings.mock_llm)
-        and bool(settings.llm_api_key.strip())
+        and _has_any_server_live_key()
         and (
             settings.daily_live_limit_per_visitor > 0
             or settings.daily_global_live_limit > 0
@@ -653,7 +764,7 @@ def _quota_enabled() -> bool:
 def _ask_quota_enabled() -> bool:
     return (
         (not settings.mock_llm)
-        and bool(settings.llm_api_key.strip())
+        and _has_any_server_live_key()
         and (
             settings.daily_ask_limit_per_visitor > 0
             or settings.daily_global_ask_limit > 0
@@ -681,12 +792,17 @@ def _should_use_zero_cost_demo(
     has_byok: bool,
     source_url: Optional[str] = None,
     source_text: Optional[str] = None,
+    force_live: bool = False,
+    provider: Optional[str] = None,
 ) -> bool:
-    """Keep unmodified 1-click sample packs zero-cost so they don't burn server LLM quota."""
+    """Keep unmodified 1-click sample packs zero-cost unless live/provider inference is explicitly requested."""
+    provider_clean = (provider or "").strip().lower()
+    if force_live or provider_clean == "nebius":
+        return False
     return (
         settings.demo_samples_use_mock
         and not settings.mock_llm
-        and bool(settings.llm_api_key.strip())
+        and _has_any_server_live_key()
         and not has_byok
         and file is None
         and not (source_url or "").strip()
@@ -816,7 +932,44 @@ def get_llm_client(
             model=model,
             mock_llm=False,
             max_concurrency=_effective_concurrency(base_url),
+            byok_used=True,
         )
+
+    # If dedicated NEBIUS_API_KEY is configured and LLM_API_KEY is unset, use Nebius as primary
+    if (
+        not settings.mock_llm
+        and not settings.llm_api_key.strip()
+        and settings.nebius_api_key.strip()
+        and not settings.offline_privacy_mode
+    ):
+        neb_url = normalize_openai_base_url(settings.nebius_base_url or NEBIUS_DEFAULT_BASE_URL)
+        neb_model = (settings.nebius_model or "").strip() or NEBIUS_PREFERRED_MODELS[0]
+        return LLMClient(
+            api_key=settings.nebius_api_key.strip(),
+            base_url=neb_url,
+            model=neb_model,
+            mock_llm=False,
+            max_concurrency=_effective_concurrency(neb_url),
+            fallback_api_key=settings.llm_fallback_api_key,
+            fallback_base_url=settings.llm_fallback_base_url,
+            fallback_model=settings.llm_fallback_model,
+        )
+
+    # Preserve primary -> fallback architecture; if primary is set and LLM_FALLBACK_API_KEY is unset
+    # but NEBIUS_API_KEY is set, Nebius can serve as automatic fallback as well.
+    fb_key = settings.llm_fallback_api_key.strip()
+    fb_url = settings.llm_fallback_base_url
+    fb_model = settings.llm_fallback_model
+    if (
+        not fb_key
+        and settings.nebius_api_key.strip()
+        and settings.llm_api_key.strip()
+        and detect_provider_name(settings.llm_base_url) != "nebius"
+        and not settings.offline_privacy_mode
+    ):
+        fb_key = settings.nebius_api_key.strip()
+        fb_url = settings.nebius_base_url or NEBIUS_DEFAULT_BASE_URL
+        fb_model = (settings.nebius_model or "").strip() or NEBIUS_PREFERRED_MODELS[0]
 
     return LLMClient(
         api_key=settings.llm_api_key,
@@ -824,9 +977,190 @@ def get_llm_client(
         model=settings.llm_model,
         mock_llm=settings.mock_llm,
         max_concurrency=_effective_concurrency(settings.llm_base_url),
-        fallback_api_key=settings.llm_fallback_api_key,
-        fallback_base_url=settings.llm_fallback_base_url,
-        fallback_model=settings.llm_fallback_model,
+        fallback_api_key=fb_key,
+        fallback_base_url=fb_url,
+        fallback_model=fb_model,
+    )
+
+
+def _build_nebius_server_client() -> LLMClient:
+    """Construct a live server-side Nebius Token Factory client while preserving fallback."""
+    if settings.offline_privacy_mode:
+        raise HTTPException(
+            status_code=503,
+            detail="Nebius cloud inference is disabled while offline privacy mode is active.",
+        )
+
+    if settings.nebius_api_key.strip():
+        neb_url = normalize_openai_base_url(settings.nebius_base_url or NEBIUS_DEFAULT_BASE_URL)
+        neb_model = (settings.nebius_model or "").strip() or NEBIUS_PREFERRED_MODELS[0]
+        # Preserve fallback architecture: fall back to configured fallback or primary server LLM
+        if settings.llm_fallback_api_key.strip():
+            fb_key = settings.llm_fallback_api_key.strip()
+            fb_url = settings.llm_fallback_base_url
+            fb_model = settings.llm_fallback_model
+        elif settings.llm_api_key.strip() and detect_provider_name(settings.llm_base_url) != "nebius":
+            fb_key = settings.llm_api_key.strip()
+            fb_url = settings.llm_base_url
+            fb_model = settings.llm_model
+        else:
+            fb_key, fb_url, fb_model = "", settings.llm_fallback_base_url, settings.llm_fallback_model
+        return LLMClient(
+            api_key=settings.nebius_api_key.strip(),
+            base_url=neb_url,
+            model=neb_model,
+            mock_llm=False,
+            max_concurrency=_effective_concurrency(neb_url),
+            fallback_api_key=fb_key,
+            fallback_base_url=fb_url,
+            fallback_model=fb_model,
+        )
+
+    if settings.llm_api_key.strip() and detect_provider_name(settings.llm_base_url) == "nebius":
+        return LLMClient(
+            api_key=settings.llm_api_key.strip(),
+            base_url=settings.llm_base_url,
+            model=settings.llm_model,
+            mock_llm=False,
+            max_concurrency=_effective_concurrency(settings.llm_base_url),
+            fallback_api_key=settings.llm_fallback_api_key,
+            fallback_base_url=settings.llm_fallback_base_url,
+            fallback_model=settings.llm_fallback_model,
+        )
+
+    if (
+        settings.llm_fallback_api_key.strip()
+        and detect_provider_name(settings.llm_fallback_base_url) == "nebius"
+    ):
+        return LLMClient(
+            api_key=settings.llm_fallback_api_key.strip(),
+            base_url=settings.llm_fallback_base_url,
+            model=settings.llm_fallback_model,
+            mock_llm=False,
+            max_concurrency=_effective_concurrency(settings.llm_fallback_base_url),
+            fallback_api_key=settings.llm_api_key,
+            fallback_base_url=settings.llm_base_url,
+            fallback_model=settings.llm_model,
+        )
+
+    raise HTTPException(
+        status_code=503,
+        detail=(
+            "Nebius Token Factory is not configured on this server (NEBIUS_API_KEY is unset). "
+            "Configure NEBIUS_API_KEY server-side or pass your own Nebius key via BYOK headers."
+        ),
+    )
+
+
+def _resolve_request_llm(
+    llm: LLMClient,
+    *,
+    provider: Optional[str] = None,
+    force_live: bool = False,
+    zero_cost_demo: bool = False,
+    has_byok: bool = False,
+) -> tuple[LLMClient, Optional[str]]:
+    """Select the effective LLMClient for a request and clearly separate mock vs live inference."""
+    provider_clean = (provider or "").strip().lower()
+    if provider_clean not in {"", "default", "auto", "nebius", "mock"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported provider. Use 'default', 'nebius', or 'mock'.",
+        )
+
+    if provider_clean == "mock":
+        return (
+            LLMClient(
+                api_key=llm.api_key,
+                base_url=llm.base_url,
+                model=llm.model,
+                mock_llm=True,
+                max_concurrency=llm.max_concurrency,
+                byok_used=llm.byok_used,
+            ),
+            "mock",
+        )
+
+    if provider_clean == "nebius":
+        if has_byok:
+            if detect_provider_name(llm.base_url) == "nebius":
+                return llm, "nebius"
+            return (
+                LLMClient(
+                    api_key=llm.api_key,
+                    base_url=settings.nebius_base_url or NEBIUS_DEFAULT_BASE_URL,
+                    model=(
+                        llm.model
+                        if llm.model and llm.model != settings.llm_model
+                        else ((settings.nebius_model or "").strip() or NEBIUS_PREFERRED_MODELS[0])
+                    ),
+                    mock_llm=False,
+                    max_concurrency=_effective_concurrency(
+                        settings.nebius_base_url or NEBIUS_DEFAULT_BASE_URL
+                    ),
+                    byok_used=True,
+                ),
+                "nebius",
+            )
+        return _build_nebius_server_client(), "nebius"
+
+    if force_live and not has_byok:
+        if llm.mock_llm:
+            if settings.nebius_api_key.strip() and not settings.llm_api_key.strip():
+                return _build_nebius_server_client(), "nebius"
+            if settings.llm_api_key.strip():
+                return (
+                    LLMClient(
+                        api_key=settings.llm_api_key.strip(),
+                        base_url=settings.llm_base_url,
+                        model=settings.llm_model,
+                        mock_llm=False,
+                        max_concurrency=_effective_concurrency(settings.llm_base_url),
+                        fallback_api_key=settings.llm_fallback_api_key,
+                        fallback_base_url=settings.llm_fallback_base_url,
+                        fallback_model=settings.llm_fallback_model,
+                    ),
+                    None,
+                )
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "Live model inference was explicitly requested, but this server is in MOCK_LLM mode "
+                    "with no live LLM API key configured."
+                ),
+            )
+        return llm, None
+
+    if zero_cost_demo:
+        return (
+            LLMClient(
+                api_key=llm.api_key,
+                base_url=llm.base_url,
+                model=llm.model,
+                mock_llm=True,
+                max_concurrency=llm.max_concurrency,
+                byok_used=llm.byok_used,
+            ),
+            None,
+        )
+
+    return llm, None
+
+
+def _clone_llm_client(source: LLMClient) -> LLMClient:
+    """Create an isolated LLMClient clone so concurrent battle runs keep independent telemetry."""
+    return LLMClient(
+        api_key=source.api_key,
+        base_url=source.base_url,
+        model=source.model,
+        mock_llm=source.mock_llm,
+        max_concurrency=source.max_concurrency,
+        openai_client=source._client,
+        fallback_api_key=source.fallback_api_key,
+        fallback_base_url=source.fallback_base_url,
+        fallback_model=source.fallback_model,
+        fallback_openai_client=source._fallback_client,
+        byok_used=source.byok_used,
     )
 
 
@@ -912,7 +1246,7 @@ async def _audit_cache_unavailable_handler(
 
 
 CANONICAL_SITE_URL = "https://claimaudit-builder.me"
-_CANONICAL_HTML_PATHS = {"/", "/privacy"}
+_CANONICAL_HTML_PATHS = {"/", "/demo", "/benchmark", "/privacy"}
 
 
 def _extract_request_hostname(headers: list[tuple[bytes, bytes]]) -> str:
@@ -1369,13 +1703,47 @@ async def health_check(
         enabled=quota_on,
     )
 
+    nebius_configured, nebius_model, nebius_base_url = _nebius_config_status()
+    if settings.mock_llm:
+        active_provider = "mock"
+        active_model = settings.llm_model
+    elif settings.llm_api_key.strip():
+        active_provider = detect_provider_name(settings.llm_base_url)
+        active_model = settings.llm_model
+    elif nebius_configured and nebius_model:
+        active_provider = "nebius"
+        active_model = nebius_model
+    else:
+        active_provider = detect_provider_name(settings.llm_base_url)
+        active_model = settings.llm_model
+
+    fallback_configured = bool(
+        settings.llm_fallback_api_key.strip()
+        or (
+            settings.nebius_api_key.strip()
+            and settings.llm_api_key.strip()
+            and detect_provider_name(settings.llm_base_url) != "nebius"
+            and not settings.offline_privacy_mode
+        )
+    )
+    fallback_provider: Optional[str] = None
+    if settings.llm_fallback_api_key.strip():
+        fallback_provider = detect_provider_name(settings.llm_fallback_base_url)
+    elif fallback_configured:
+        fallback_provider = "nebius"
+
     return HealthResponse(
         status="ok",
-        model=settings.llm_model,
+        model=active_model,
+        provider=active_provider,
         mock_llm=settings.mock_llm,
         ocr_available=is_ocr_available(),
         byok_supported=True,
-        fallback_configured=bool(settings.llm_fallback_api_key.strip()),
+        fallback_configured=fallback_configured,
+        fallback_provider=fallback_provider,
+        nebius_configured=nebius_configured,
+        nebius_model=nebius_model,
+        nebius_base_url=nebius_base_url,
         offline_privacy_mode=settings.offline_privacy_mode,
         shipmas_opt_in_enabled=bool(
             settings.shipmas_tracking_enabled
@@ -1383,6 +1751,7 @@ async def health_check(
             and not settings.offline_privacy_mode
         ),
         url_fetch_enabled=not (settings.offline_privacy_mode or settings.disable_url_fetch),
+        agent=_resolve_agent_info(),
         limits=HealthLimits(
             max_file_mb=settings.max_file_mb,
             max_pages=settings.max_pages,
@@ -1399,6 +1768,67 @@ async def health_check(
             upgrade_url=_safe_upgrade_url(),
         ),
     )
+
+
+@app.get("/api/metrics", response_model=AdoptionMetricsResponse)
+async def get_adoption_metrics(response: Response) -> AdoptionMetricsResponse:
+    """Return privacy-preserving aggregate visitor, returning-user, and audit completion counts."""
+    response.headers["Cache-Control"] = "no-store"
+    snap = await visitor_stats.get_adoption_metrics(enabled=_visitor_counter_enabled())
+    return _to_adoption_metrics_response(snap)
+
+
+@app.get("/api/benchmarks")
+async def get_benchmark_results(response: Response) -> dict[str, Any]:
+    """Return reproducible deterministic verifier benchmark artifacts with explicit evaluation scope."""
+    repo_root = Path(__file__).resolve().parents[2]
+    bench_file = repo_root / "eval" / "datasets" / "benchmark_results.json"
+    manifest_file = repo_root / "eval" / "datasets" / "manifest.json"
+    if not bench_file.is_file():
+        raise HTTPException(
+            status_code=404,
+            detail="Benchmark results artifact not found. Run 'python eval/run_benchmark.py --dataset eval/datasets/public_benchmark.jsonl' to generate it.",
+        )
+    results = json.loads(bench_file.read_text(encoding="utf-8"))
+    manifest = (
+        json.loads(manifest_file.read_text(encoding="utf-8"))
+        if manifest_file.is_file()
+        else None
+    )
+    response.headers["Cache-Control"] = "public, max-age=300"
+    return {
+        "evaluation_scope": {
+            "kind": "deterministic_verifier_gate",
+            "title": "Deterministic Verifier & Anti-Hallucination Gate Benchmark",
+            "description": (
+                "Measures the Python deterministic citation anchor, numeric-tampering guard, "
+                "cross-page re-anchoring, and omission filter across 23 public documents (390 test cases). "
+                "This suite evaluates the deterministic verifier layer and does NOT measure live LLM "
+                "end-to-end claim extraction or judgment accuracy."
+            ),
+            "reproduce_commands": [
+                "python eval/run_benchmark.py",
+                "python eval/run_benchmark.py --dataset eval/datasets/public_benchmark.jsonl",
+                "python scripts/smoke_nebius.py",
+            ],
+            "contains_user_uploads": False,
+        },
+        "deterministic_benchmark": results,
+        "manifest": (
+            {
+                "generated_at": manifest.get("generated_at"),
+                "seed": manifest.get("seed"),
+                "documents_count": manifest.get("documents_count"),
+                "total_pages": manifest.get("total_pages"),
+                "cases_count": manifest.get("cases_count"),
+                "cases_by_source": manifest.get("cases_by_source"),
+                "cases_by_task": manifest.get("cases_by_task"),
+                "cases_by_split": manifest.get("cases_by_split"),
+            }
+            if isinstance(manifest, dict)
+            else None
+        ),
+    }
 
 
 @app.get("/api/samples", response_model=SampleListResponse)
@@ -1475,9 +1905,12 @@ async def opt_in_shipmas(
     if is_new_cookie:
         _attach_visitor_cookie(http_response, visitor_id, request)
 
+    shipmas_project_id = (settings.shipmas_project_id or "").strip() or "claimaudit-builder-c9cdf8"
+    shipmas_channel = (settings.shipmas_channel or "").strip() or "linq"
+
     digest = hmac.new(
         ingest_key.encode("utf-8"),
-        f"claimaudit-builder-c9cdf8:linq:{visitor_id}".encode("utf-8"),
+        f"{shipmas_project_id}:{shipmas_channel}:{visitor_id}".encode("utf-8"),
         "sha256",
     ).hexdigest()
 
@@ -1490,8 +1923,8 @@ async def opt_in_shipmas(
                     "X-MS-Ingest-Key": ingest_key,
                 },
                 json={
-                    "project_id": "claimaudit-builder-c9cdf8",
-                    "channel": "linq",
+                    "project_id": shipmas_project_id,
+                    "channel": shipmas_channel,
                     "hashed_person_id": f"u_{digest[:24]}",
                 },
             )
@@ -1531,12 +1964,15 @@ async def run_audit(
     summary_text: Optional[str] = Form(default=None),
     auto_generate_summary: bool = Form(default=False),
     lens: str = Form(default="general"),
+    provider: Optional[str] = Form(default=None),
+    force_live: bool = Form(default=False),
     x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
     x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
     x_access_code: Optional[str] = Header(default=None, alias="X-Access-Code"),
     llm: LLMClient = Depends(get_llm_client),
 ) -> AuditResponse:
     """Run the full verifiable claim-audit pipeline and cache PDF bytes for PNG rendering."""
+    audit_t0 = time.perf_counter()
     visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
     if is_new_cookie:
         _attach_visitor_cookie(http_response, visitor_id, request)
@@ -1554,18 +1990,17 @@ async def run_audit(
         has_byok=has_byok,
         source_url=source_url,
         source_text=source_text,
+        force_live=force_live,
+        provider=provider,
     )
-    active_llm = (
-        LLMClient(
-            api_key=llm.api_key,
-            base_url=llm.base_url,
-            model=llm.model,
-            mock_llm=True,
-            max_concurrency=llm.max_concurrency,
-        )
-        if zero_cost_demo
-        else llm
+    active_llm, resolved_provider = _resolve_request_llm(
+        llm,
+        provider=provider,
+        force_live=force_live,
+        zero_cost_demo=zero_cost_demo,
+        has_byok=has_byok,
     )
+    active_llm.reset_telemetry()
 
     client_ip = extract_client_ip(request)
     charge_quota = (
@@ -1673,6 +2108,9 @@ async def run_audit(
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     audit_id = str(uuid.uuid4())
+    inference_meta = active_llm.build_inference_metadata(
+        total_elapsed_ms=(time.perf_counter() - audit_t0) * 1000.0
+    )
     response = build_audit_response(
         audit_id=audit_id,
         document=document,
@@ -1682,6 +2120,7 @@ async def run_audit(
         generated_summary=auto_generate_summary,
         model_used=active_llm.active_model_label,
         lens=active_lens,
+        inference=inference_meta,
     )
     response.source_page_range = applied_page_range
     response.original_page_count = original_page_count
@@ -1702,8 +2141,16 @@ async def run_audit(
         document=document,
         source_kind=source_kind,
         sample_id=resolved_sample_id,
+        preferred_provider=resolved_provider,
     )
     await audit_cache.persist_entry(entry, include_pdf=True)
+    await visitor_stats.record_audit_completion(
+        visitor_id=visitor_id,
+        mode=inference_meta.mode,
+        provider=inference_meta.provider,
+        is_reaudit=False,
+        enabled=_visitor_counter_enabled(),
+    )
     return response
 
 
@@ -1720,12 +2167,15 @@ async def run_audit_stream(
     summary_text: Optional[str] = Form(default=None),
     auto_generate_summary: bool = Form(default=False),
     lens: str = Form(default="general"),
+    provider: Optional[str] = Form(default=None),
+    force_live: bool = Form(default=False),
     x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
     x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
     x_access_code: Optional[str] = Header(default=None, alias="X-Access-Code"),
     llm: LLMClient = Depends(get_llm_client),
 ) -> StreamingResponse:
     """Real-time SSE streaming audit endpoint pushing stage progress and verified claims live."""
+    stream_t0 = time.perf_counter()
     visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
     active_lens = AuditLens.coerce(lens).value
     has_byok = bool((x_llm_api_key or "").strip())
@@ -1740,18 +2190,17 @@ async def run_audit_stream(
         has_byok=has_byok,
         source_url=source_url,
         source_text=source_text,
+        force_live=force_live,
+        provider=provider,
     )
-    active_llm = (
-        LLMClient(
-            api_key=llm.api_key,
-            base_url=llm.base_url,
-            model=llm.model,
-            mock_llm=True,
-            max_concurrency=llm.max_concurrency,
-        )
-        if zero_cost_demo
-        else llm
+    active_llm, resolved_provider = _resolve_request_llm(
+        llm,
+        provider=provider,
+        force_live=force_live,
+        zero_cost_demo=zero_cost_demo,
+        has_byok=has_byok,
     )
+    active_llm.reset_telemetry()
 
     client_ip = extract_client_ip(request)
     charge_quota = (
@@ -1979,6 +2428,9 @@ async def run_audit_stream(
 
             counts = tally_claim_counts(verified_claims)
             trust_score = compute_trust_score(counts)
+            inference_meta = active_llm.build_inference_metadata(
+                total_elapsed_ms=(time.perf_counter() - stream_t0) * 1000.0
+            )
             response = AuditResponse(
                 audit_id=audit_id,
                 document_title=document.title,
@@ -1991,6 +2443,7 @@ async def run_audit_stream(
                 summary_text=active_summary,
                 generated_summary=auto_generate_summary,
                 model_used=active_llm.active_model_label,
+                inference=inference_meta,
                 scanned_pdf_warning=document.is_scanned_warning,
                 ocr_used=document.ocr_used,
                 vision_ocr_used=document.vision_ocr_used,
@@ -2014,8 +2467,16 @@ async def run_audit_stream(
                 document=document,
                 source_kind=stream_source_kind,
                 sample_id=stream_sample_id,
+                preferred_provider=resolved_provider,
             )
             await audit_cache.persist_entry(entry, include_pdf=True)
+            await visitor_stats.record_audit_completion(
+                visitor_id=visitor_id,
+                mode=inference_meta.mode,
+                provider=inference_meta.provider,
+                is_reaudit=False,
+                enabled=_visitor_counter_enabled(),
+            )
 
             yield _format_sse("complete", response.model_dump(mode="json"))
 
@@ -2061,12 +2522,15 @@ async def rewrite_corrected_summary(
     audit_id: str,
     request: Request,
     http_response: Response,
+    provider: Optional[str] = Query(default=None),
+    force_live: bool = Query(default=False),
     x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
     x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
     x_access_code: Optional[str] = Header(default=None, alias="X-Access-Code"),
     llm: LLMClient = Depends(get_llm_client),
 ) -> CorrectedSummaryResponse:
     """Generate a verified corrected brief fixing contradictions, removing unsupported claims, and adding omissions."""
+    rewrite_t0 = time.perf_counter()
     visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
     if is_new_cookie:
         _attach_visitor_cookie(http_response, visitor_id, request)
@@ -2082,20 +2546,25 @@ async def rewrite_corrected_summary(
         )
 
     has_byok = bool((x_llm_api_key or "").strip())
-    if not has_byok and entry.cached_rewrite is not None:
+    explicit_override = bool((provider or "").strip()) or force_live
+    if not has_byok and not explicit_override and entry.cached_rewrite is not None:
         return entry.cached_rewrite
 
-    active_llm = (
-        LLMClient(
-            api_key=llm.api_key,
-            base_url=llm.base_url,
-            model=llm.model,
-            mock_llm=True,
-            max_concurrency=llm.max_concurrency,
-        )
-        if (entry.was_zero_cost_demo and not has_byok)
-        else llm
+    effective_provider = (provider or "").strip() or entry.preferred_provider
+    use_zero_cost_demo = (
+        entry.was_zero_cost_demo
+        and not has_byok
+        and not force_live
+        and not bool((provider or "").strip())
     )
+    active_llm, _ = _resolve_request_llm(
+        llm,
+        provider=effective_provider,
+        force_live=force_live,
+        zero_cost_demo=use_zero_cost_demo,
+        has_byok=has_byok,
+    )
+    active_llm.reset_telemetry()
 
     client_ip = extract_client_ip(request)
     charge_quota = (
@@ -2125,7 +2594,11 @@ async def rewrite_corrected_summary(
             quota_tracker.refund(client_ip, visitor_id)
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    if not has_byok:
+    result.inference = active_llm.build_inference_metadata(
+        total_elapsed_ms=(time.perf_counter() - rewrite_t0) * 1000.0
+    )
+
+    if not has_byok and not explicit_override:
         entry.cached_rewrite = result
         await audit_cache.persist_entry(entry)
     return result
@@ -2183,6 +2656,7 @@ async def reaudit_cached_document(
     llm: LLMClient = Depends(get_llm_client),
 ) -> AuditResponse:
     """Re-verify an edited or corrected brief against the same cached source PDF (closed loop)."""
+    reaudit_t0 = time.perf_counter()
     visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
     if is_new_cookie:
         _attach_visitor_cookie(http_response, visitor_id, request)
@@ -2203,17 +2677,21 @@ async def reaudit_cached_document(
 
     active_lens = AuditLens.coerce(payload.lens or entry.response.lens).value
     has_byok = bool((x_llm_api_key or "").strip())
-    active_llm = (
-        LLMClient(
-            api_key=llm.api_key,
-            base_url=llm.base_url,
-            model=llm.model,
-            mock_llm=True,
-            max_concurrency=llm.max_concurrency,
-        )
-        if (entry.was_zero_cost_demo and not has_byok)
-        else llm
+    effective_provider = (payload.provider or "").strip() or entry.preferred_provider
+    use_zero_cost_demo = (
+        entry.was_zero_cost_demo
+        and not has_byok
+        and not payload.force_live
+        and not bool((payload.provider or "").strip())
     )
+    active_llm, resolved_provider = _resolve_request_llm(
+        llm,
+        provider=effective_provider,
+        force_live=payload.force_live,
+        zero_cost_demo=use_zero_cost_demo,
+        has_byok=has_byok,
+    )
+    active_llm.reset_telemetry()
 
     client_ip = extract_client_ip(request)
     charge_quota = (
@@ -2264,6 +2742,9 @@ async def reaudit_cached_document(
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     new_audit_id = str(uuid.uuid4())
+    inference_meta = active_llm.build_inference_metadata(
+        total_elapsed_ms=(time.perf_counter() - reaudit_t0) * 1000.0
+    )
     response = build_audit_response(
         audit_id=new_audit_id,
         document=document,
@@ -2273,6 +2754,7 @@ async def reaudit_cached_document(
         generated_summary=False,
         model_used=active_llm.active_model_label,
         lens=active_lens,
+        inference=inference_meta,
     )
     response.source_page_range = entry.response.source_page_range
     response.original_page_count = entry.response.original_page_count
@@ -2280,13 +2762,21 @@ async def reaudit_cached_document(
         audit_id=new_audit_id,
         pdf_bytes=entry.pdf_bytes,
         response=response,
-        was_zero_cost_demo=entry.was_zero_cost_demo,
+        was_zero_cost_demo=use_zero_cost_demo,
         document=document,
         source_kind=entry.source_kind,
         sample_id=entry.sample_id,
         is_reaudit=True,
+        preferred_provider=resolved_provider or entry.preferred_provider,
     )
     await audit_cache.persist_entry(new_entry, include_pdf=True)
+    await visitor_stats.record_audit_completion(
+        visitor_id=visitor_id,
+        mode=inference_meta.mode,
+        provider=inference_meta.provider,
+        is_reaudit=True,
+        enabled=_visitor_counter_enabled(),
+    )
     return response
 
 
@@ -2302,6 +2792,7 @@ async def ask_cached_document(
     llm: LLMClient = Depends(get_llm_client),
 ) -> AskDocumentResponse:
     """Answer a document question with deterministically verified, highlightable PDF citations."""
+    ask_t0 = time.perf_counter()
     visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
     if is_new_cookie:
         _attach_visitor_cookie(http_response, visitor_id, request)
@@ -2321,17 +2812,21 @@ async def ask_cached_document(
         raise HTTPException(status_code=400, detail="Please enter a question.")
 
     has_byok = bool((x_llm_api_key or "").strip())
-    active_llm = (
-        LLMClient(
-            api_key=llm.api_key,
-            base_url=llm.base_url,
-            model=llm.model,
-            mock_llm=True,
-            max_concurrency=llm.max_concurrency,
-        )
-        if (entry.was_zero_cost_demo and not has_byok)
-        else llm
+    effective_provider = (payload.provider or "").strip() or entry.preferred_provider
+    use_zero_cost_demo = (
+        entry.was_zero_cost_demo
+        and not has_byok
+        and not payload.force_live
+        and not bool((payload.provider or "").strip())
     )
+    active_llm, _ = _resolve_request_llm(
+        llm,
+        provider=effective_provider,
+        force_live=payload.force_live,
+        zero_cost_demo=use_zero_cost_demo,
+        has_byok=has_byok,
+    )
+    active_llm.reset_telemetry()
 
     client_ip = extract_client_ip(request)
     charge_ask_quota = (
@@ -2405,6 +2900,9 @@ async def ask_cached_document(
     if verified_citations:
         await audit_cache.persist_entry(entry)
 
+    inference_meta = active_llm.build_inference_metadata(
+        total_elapsed_ms=(time.perf_counter() - ask_t0) * 1000.0
+    )
     return AskDocumentResponse(
         audit_id=audit_id,
         question=question,
@@ -2413,6 +2911,7 @@ async def ask_cached_document(
         citations=verified_citations,
         unverified_dropped=unverified_dropped,
         mode="deterministic" if active_llm.mock_llm else "live",
+        inference=inference_meta,
     )
 
 
@@ -2494,23 +2993,30 @@ async def _audit_single_summary(
     sample_id: Optional[str],
     applied_page_range: Optional[str],
     original_page_count: Optional[int],
+    preferred_provider: Optional[str] = None,
 ) -> AuditResponse:
-    decomposed = await llm_client.decompose_claims(
+    t0 = time.perf_counter()
+    isolated_llm = _clone_llm_client(llm_client)
+    isolated_llm.reset_telemetry()
+    decomposed = await isolated_llm.decompose_claims(
         summary_text, max_claims=settings.max_claims
     )
     proposals, omission_proposals = await asyncio.gather(
-        llm_client.verify_claims(
+        isolated_llm.verify_claims(
             claims=decomposed,
             document=document,
             retriever=retriever,
         ),
-        llm_client.detect_omissions(
+        isolated_llm.detect_omissions(
             summary_text=summary_text,
             document=document,
             retriever=retriever,
             max_omissions=5,
             lens=lens,
         ),
+    )
+    inference_meta = isolated_llm.build_inference_metadata(
+        total_elapsed_ms=(time.perf_counter() - t0) * 1000.0
     )
     res = build_audit_response(
         audit_id=audit_id,
@@ -2519,8 +3025,9 @@ async def _audit_single_summary(
         omission_proposals=omission_proposals,
         summary_text=summary_text,
         generated_summary=False,
-        model_used=llm_client.active_model_label,
+        model_used=isolated_llm.active_model_label,
         lens=lens,
+        inference=inference_meta,
     )
     res.source_page_range = applied_page_range
     res.original_page_count = original_page_count
@@ -2532,6 +3039,7 @@ async def _audit_single_summary(
         document=document,
         source_kind=source_kind,
         sample_id=sample_id,
+        preferred_provider=preferred_provider,
     )
     await audit_cache.persist_entry(entry, include_pdf=True)
     return res
@@ -2554,6 +3062,8 @@ async def battle_two_summaries(
     summary_b: Optional[str] = Form(default=None),
     lens: str = Form(default="general"),
     sample_battle: bool = Form(default=False),
+    provider: Optional[str] = Form(default=None),
+    force_live: bool = Form(default=False),
     x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
     x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
     x_access_code: Optional[str] = Header(default=None, alias="X-Access-Code"),
@@ -2580,20 +3090,19 @@ async def battle_two_summaries(
         use_sample_demo
         and settings.demo_samples_use_mock
         and not settings.mock_llm
-        and bool(settings.llm_api_key.strip())
+        and bool(settings.llm_api_key.strip() or settings.nebius_api_key.strip())
         and not has_byok
+        and not force_live
+        and not bool((provider or "").strip())
     )
-    active_llm = (
-        LLMClient(
-            api_key=llm.api_key,
-            base_url=llm.base_url,
-            model=llm.model,
-            mock_llm=True,
-            max_concurrency=llm.max_concurrency,
-        )
-        if zero_cost_demo
-        else llm
+    active_llm, resolved_provider = _resolve_request_llm(
+        llm,
+        provider=provider,
+        force_live=force_live,
+        zero_cost_demo=zero_cost_demo,
+        has_byok=has_byok,
     )
+    active_llm.reset_telemetry()
     client_ip = extract_client_ip(request)
     charge_quota = (
         (not active_llm.mock_llm)
@@ -2706,6 +3215,7 @@ async def battle_two_summaries(
                 sample_id=resolved_sample_id,
                 applied_page_range=applied_page_range,
                 original_page_count=original_page_count,
+                preferred_provider=resolved_provider,
             ),
             _audit_single_summary(
                 llm_client=active_llm,
@@ -2720,6 +3230,7 @@ async def battle_two_summaries(
                 sample_id=resolved_sample_id,
                 applied_page_range=applied_page_range,
                 original_page_count=original_page_count,
+                preferred_provider=resolved_provider,
             ),
         )
     except LLMConfigurationError as exc:
@@ -2730,6 +3241,16 @@ async def battle_two_summaries(
         if charge_quota:
             quota_tracker.refund(client_ip, visitor_id)
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    battle_inf = audit_a.inference or audit_b.inference
+    if battle_inf is not None:
+        await visitor_stats.record_audit_completion(
+            visitor_id=visitor_id,
+            mode=battle_inf.mode,
+            provider=battle_inf.provider,
+            is_reaudit=False,
+            enabled=_visitor_counter_enabled(),
+        )
 
     winner, score_gap, verdict_reason = _decide_battle_winner(
         clean_label_a, audit_a, clean_label_b, audit_b
@@ -2755,15 +3276,24 @@ async def compare_two_documents(
     http_response: Response,
     file_v1: Optional[UploadFile] = File(default=None),
     file_v2: Optional[UploadFile] = File(default=None),
+    text_v1: Optional[str] = Form(default=None),
+    text_v2: Optional[str] = Form(default=None),
+    url_v1: Optional[str] = Form(default=None),
+    url_v2: Optional[str] = Form(default=None),
+    title_v1: Optional[str] = Form(default=None),
+    title_v2: Optional[str] = Form(default=None),
     v1_page_range: Optional[str] = Form(default=None),
     v2_page_range: Optional[str] = Form(default=None),
     sample_compare: bool = Form(default=False),
+    provider: Optional[str] = Form(default=None),
+    force_live: bool = Form(default=False),
     x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
     x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
     x_access_code: Optional[str] = Header(default=None, alias="X-Access-Code"),
     llm: LLMClient = Depends(get_llm_client),
 ) -> DocumentCompareResponse:
     """Compare two document versions (v1 vs v2) and deterministically verify quotes on both sides."""
+    compare_t0 = time.perf_counter()
     visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
     if is_new_cookie:
         _attach_visitor_cookie(http_response, visitor_id, request)
@@ -2771,25 +3301,32 @@ async def compare_two_documents(
     has_byok = bool((x_llm_api_key or "").strip())
     is_owner = _is_owner_request(x_owner_code, x_access_code)
     _enforce_heavy_rate_limit(request, is_owner)
-    use_sample_demo = bool(sample_compare and file_v1 is None and file_v2 is None)
+    has_text_pair = bool((text_v1 or "").strip() and (text_v2 or "").strip())
+    has_url_pair = bool((url_v1 or "").strip() and (url_v2 or "").strip())
+    use_sample_demo = bool(
+        sample_compare
+        and file_v1 is None
+        and file_v2 is None
+        and not has_text_pair
+        and not has_url_pair
+    )
     zero_cost_demo = (
         use_sample_demo
         and settings.demo_samples_use_mock
         and not settings.mock_llm
-        and bool(settings.llm_api_key.strip())
+        and bool(settings.llm_api_key.strip() or settings.nebius_api_key.strip())
         and not has_byok
+        and not force_live
+        and not bool((provider or "").strip())
     )
-    active_llm = (
-        LLMClient(
-            api_key=llm.api_key,
-            base_url=llm.base_url,
-            model=llm.model,
-            mock_llm=True,
-            max_concurrency=llm.max_concurrency,
-        )
-        if zero_cost_demo
-        else llm
+    active_llm, _ = _resolve_request_llm(
+        llm,
+        provider=provider,
+        force_live=force_live,
+        zero_cost_demo=zero_cost_demo,
+        has_byok=has_byok,
     )
+    active_llm.reset_telemetry()
     client_ip = extract_client_ip(request)
     charge_quota = (
         (not active_llm.mock_llm)
@@ -2814,14 +3351,52 @@ async def compare_two_documents(
         v2_bytes = await asyncio.to_thread(build_sample_lease_v2_pdf)
         v2_title: Optional[str] = "Cedar Grove Student Residences — 2027 Renewal Lease (v2)"
         v2_is_photo = False
-    else:
-        if file_v1 is None or file_v2 is None:
-            raise HTTPException(
-                status_code=400,
-                detail="Upload both 'file_v1' (Original) and 'file_v2' (Revised), or set 'sample_compare=true'.",
-            )
+    elif file_v1 is not None and file_v2 is not None:
         v1_bytes, v1_title, v1_is_photo = await _single_upload_to_pdf(file_v1, label="v1")
         v2_bytes, v2_title, v2_is_photo = await _single_upload_to_pdf(file_v2, label="v2")
+    elif has_url_pair:
+        if settings.offline_privacy_mode or settings.disable_url_fetch:
+            raise HTTPException(
+                status_code=403,
+                detail="Outbound URL fetching is disabled in Local Privacy / Offline mode.",
+            )
+        try:
+            v1_bytes, v1_title = await fetch_url_as_pdf_bytes(
+                (url_v1 or "").strip(), max_pdf_bytes=settings.max_file_bytes
+            )
+            v2_bytes, v2_title = await fetch_url_as_pdf_bytes(
+                (url_v2 or "").strip(), max_pdf_bytes=settings.max_file_bytes
+            )
+        except PDFValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        v1_is_photo = False
+        v2_is_photo = False
+    elif has_text_pair:
+        try:
+            v1_bytes, v1_title = await asyncio.to_thread(
+                plain_text_to_pdf_bytes,
+                (text_v1 or "").strip(),
+                (title_v1 or "Document v1").strip(),
+                settings.max_pages,
+            )
+            v2_bytes, v2_title = await asyncio.to_thread(
+                plain_text_to_pdf_bytes,
+                (text_v2 or "").strip(),
+                (title_v2 or "Document v2").strip(),
+                settings.max_pages,
+            )
+        except PDFValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        v1_is_photo = False
+        v2_is_photo = False
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "Provide both 'file_v1' & 'file_v2', 'text_v1' & 'text_v2', "
+                "'url_v1' & 'url_v2', or set 'sample_compare=true'."
+            ),
+        )
 
     try:
         if not use_sample_demo:
@@ -2911,6 +3486,9 @@ async def compare_two_documents(
             )
         )
 
+    inference_meta = active_llm.build_inference_metadata(
+        total_elapsed_ms=(time.perf_counter() - compare_t0) * 1000.0
+    )
     response = DocumentCompareResponse(
         compare_id=compare_id,
         v1_title=doc_v1.title,
@@ -2925,8 +3503,16 @@ async def compare_two_documents(
         modified_count=sum(1 for c in verified_changes if c.change_type == "modified"),
         changes=verified_changes,
         model_used=active_llm.active_model_label,
+        inference=inference_meta,
     )
     compare_cache.put(compare_id, v1_bytes, v2_bytes, response)
+    await visitor_stats.record_audit_completion(
+        visitor_id=visitor_id,
+        mode=inference_meta.mode,
+        provider=inference_meta.provider,
+        is_reaudit=False,
+        enabled=_visitor_counter_enabled(),
+    )
     return response
 
 
@@ -3577,6 +4163,34 @@ async def serve_public_report_page(share_id: str) -> HTMLResponse:
 async def privacy_policy_page() -> HTMLResponse:
     """Serve the hosted Privacy Policy page required by the web app and Chrome Web Store."""
     return HTMLResponse(content=_PRIVACY_HTML, headers={"Cache-Control": "public, max-age=3600"})
+
+
+def _serve_spa_route_html(fallback_title: str) -> Response:
+    if FRONTEND_INDEX_FILE.is_file():
+        return FileResponse(
+            str(FRONTEND_INDEX_FILE),
+            headers={"Cache-Control": "no-cache"},
+        )
+    return HTMLResponse(
+        content=(
+            "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+            f"<title>{html_lib.escape(fallback_title)}</title></head>"
+            "<body><div id='root'></div></body></html>"
+        ),
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@app.api_route("/demo", methods=["GET", "HEAD"], include_in_schema=False)
+async def serve_judge_demo_page() -> Response:
+    """Serve the SPA entry for the lightweight /demo judge verification experience."""
+    return _serve_spa_route_html("ClaimAudit — Judge Demo & Live Verification")
+
+
+@app.api_route("/benchmark", methods=["GET", "HEAD"], include_in_schema=False)
+async def serve_benchmark_page() -> Response:
+    """Serve the SPA entry for the reproducible /benchmark evaluation dashboard."""
+    return _serve_spa_route_html("ClaimAudit — Reproducible Verification Benchmarks")
 
 
 # ---------------------------------------------------------------------------

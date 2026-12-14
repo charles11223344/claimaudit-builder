@@ -36,11 +36,13 @@ import {
 } from "./api";
 import { AskDocumentPanel } from "./components/AskDocumentPanel";
 import { BattleView } from "./components/BattleView";
+import { BenchmarkView } from "./components/BenchmarkView";
 import { ClaimCard } from "./components/ClaimCard";
 import { CompareView } from "./components/CompareView";
 import { CorrectedSummaryModal } from "./components/CorrectedSummaryModal";
 import { EmailDraftModal } from "./components/EmailDraftModal";
 import { EvidenceViewer } from "./components/EvidenceViewer";
+import { JudgeDemoView } from "./components/JudgeDemoView";
 import { LanguageSwitcher } from "./components/LanguageSwitcher";
 import { OmissionCard } from "./components/OmissionCard";
 import { PublicReportView } from "./components/PublicReportView";
@@ -132,39 +134,53 @@ function pickDefaultClaim(claims: AuditedClaim[]): AuditedClaim | null {
   );
 }
 
-function extractPublicReportShareId(): string | null {
-  if (typeof window === "undefined") return null;
-  const match = window.location.pathname.match(/^\/r\/([A-Za-z0-9_-]{8,32})\/?$/);
+function extractPublicReportShareId(pathname: string): string | null {
+  const match = pathname.match(/^\/r\/([A-Za-z0-9_-]{8,32})\/?$/);
   return match ? match[1] : null;
 }
 
+function getCurrentPathname(): string {
+  if (typeof window === "undefined") return "/";
+  return window.location.pathname || "/";
+}
+
 export default function App() {
-  const [publicShareId, setPublicShareId] = useState<string | null>(() =>
-    extractPublicReportShareId()
-  );
+  const [pathname, setPathname] = useState<string>(() => getCurrentPathname());
 
   useEffect(() => {
-    const onPopState = () => setPublicShareId(extractPublicReportShareId());
+    const onPopState = () => setPathname(getCurrentPathname());
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
+  const navigateTo = useCallback((targetPath: string) => {
+    window.history.pushState({}, "", targetPath);
+    setPathname(targetPath);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, []);
+
+  const publicShareId = extractPublicReportShareId(pathname);
   if (publicShareId) {
     return (
       <PublicReportView
         shareId={publicShareId}
-        onNavigateHome={() => {
-          window.history.pushState({}, "", "/");
-          setPublicShareId(null);
-        }}
+        onNavigateHome={() => navigateTo("/")}
       />
     );
   }
 
-  return <ClaimAuditWorkspace />;
+  if (/^\/demo\/?$/.test(pathname)) {
+    return <JudgeDemoView onNavigate={navigateTo} />;
+  }
+
+  if (/^\/benchmark\/?$/.test(pathname)) {
+    return <BenchmarkView onNavigate={navigateTo} />;
+  }
+
+  return <ClaimAuditWorkspace onNavigate={navigateTo} />;
 }
 
-function ClaimAuditWorkspace() {
+function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => void }) {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [samples, setSamples] = useState<SamplePackMetadata[]>([]);
   const [bootError, setBootError] = useState<string | null>(null);
@@ -1736,6 +1752,26 @@ function ClaimAuditWorkspace() {
                 )}
               </span>
             )}
+            <a
+              href="/demo"
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigate("/demo");
+              }}
+              className="text-[#6e6e73] hover:text-[#1d1d1f] transition-colors"
+            >
+              {t("Demo", "评审演示")}
+            </a>
+            <a
+              href="/benchmark"
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigate("/benchmark");
+              }}
+              className="text-[#6e6e73] hover:text-[#1d1d1f] transition-colors"
+            >
+              {t("Benchmarks", "评测基准")}
+            </a>
             <a
               href="/privacy"
               className="text-[#6e6e73] hover:text-[#1d1d1f] transition-colors"

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -299,6 +299,22 @@ class ClaimCounts(BaseModel):
     total_verifiable: int = 0
 
 
+class InferenceMetadata(BaseModel):
+    """Per-audit inference provenance, fallback status, and measured latency (never leaks keys)."""
+
+    mode: Literal["live", "mock"] = "live"
+    provider: str = "unknown"
+    configured_provider: Optional[str] = None
+    model: str = ""
+    fallback_used: bool = False
+    fallback_provider: Optional[str] = None
+    fallback_reason: Optional[str] = None
+    latency_ms: float = 0.0
+    llm_latency_ms: float = 0.0
+    llm_calls: int = 0
+    byok_used: bool = False
+
+
 class AuditResponse(BaseModel):
     """Strict top-level API response contract for POST /api/audit."""
 
@@ -313,6 +329,7 @@ class AuditResponse(BaseModel):
     summary_text: Optional[str] = None
     generated_summary: bool = False
     model_used: Optional[str] = None
+    inference: Optional[InferenceMetadata] = None
     scanned_pdf_warning: bool = False
     ocr_used: bool = False
     vision_ocr_used: bool = False
@@ -337,6 +354,8 @@ class AskDocumentRequest(BaseModel):
     """User question asked against an already-audited cached document."""
 
     question: str = Field(..., min_length=2, max_length=600)
+    provider: Optional[str] = None
+    force_live: bool = False
 
 
 class AskDocumentResponse(BaseModel):
@@ -349,6 +368,7 @@ class AskDocumentResponse(BaseModel):
     citations: list[AskCitation] = Field(default_factory=list)
     unverified_dropped: int = 0
     mode: str = "live"
+    inference: Optional[InferenceMetadata] = None
 
 
 class DocumentDiffChange(BaseModel):
@@ -387,6 +407,7 @@ class DocumentCompareResponse(BaseModel):
     modified_count: int = 0
     changes: list[DocumentDiffChange] = Field(default_factory=list)
     model_used: Optional[str] = None
+    inference: Optional[InferenceMetadata] = None
 
 
 class ReauditSummaryRequest(BaseModel):
@@ -394,6 +415,8 @@ class ReauditSummaryRequest(BaseModel):
 
     summary_text: str = Field(..., min_length=10, max_length=20000)
     lens: Optional[str] = None
+    provider: Optional[str] = None
+    force_live: bool = False
 
 
 class CorrectedSummaryResponse(BaseModel):
@@ -407,6 +430,7 @@ class CorrectedSummaryResponse(BaseModel):
     omissions_added: int = 0
     verified_claims_used: int = 0
     mode: str = "deterministic"
+    inference: Optional[InferenceMetadata] = None
 
 
 class FeedbackItemType(str, Enum):
