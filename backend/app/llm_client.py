@@ -12,6 +12,8 @@ import asyncio
 import json
 import logging
 import re
+import time
+from collections.abc import Sequence
 from typing import Any, Callable, Optional, TypeVar
 from urllib.parse import parse_qs, urlparse
 
@@ -34,6 +36,7 @@ from .schemas import (
     ClaimType,
     CorrectedSummaryResponse,
     ExtractedDocument,
+    InferenceMetadata,
     OmissionCategory,
     OmissionSeverity,
     RawDecomposedClaim,
@@ -58,6 +61,189 @@ class LLMClientError(RuntimeError):
 
 class LLMConfigurationError(LLMClientError):
     """Raised when real LLM mode is requested without a configured API key."""
+
+
+NEBIUS_DEFAULT_BASE_URL = "https://api.tokenfactory.nebius.com/v1/"
+
+# Preferred open-weight instruction models on Nebius Token Factory (verified dynamically
+# against GET /v1/models by list_available_models / select_supported_model).
+NEBIUS_PREFERRED_MODELS: tuple[str, ...] = (
+    "meta-llama/Llama-3.3-70B-Instruct",
+    "Qwen/Qwen3-30B-A3B-Instruct-2507",
+    "Qwen/Qwen3-235B-A22B-Instruct-2507",
+    "deepseek-ai/DeepSeek-V3-0324",
+    "meta-llama/Llama-3.1-8B-Instruct",
+)
+
+_NON_CHAT_MODEL_HINTS: tuple[str, ...] = (
+    "embed",
+    "embedding",
+    "rerank",
+    "whisper",
+    "tts",
+    "speech",
+    "audio",
+    "flux",
+    "sdxl",
+    "stable-diffusion",
+    "image",
+    "moderation",
+    "guard",
+)
+
+
+def detect_provider_name(base_url: str) -> str:
+    """Identify the OpenAI-compatible inference provider from its base URL (never logs keys)."""
+    cleaned = (base_url or "").strip()
+    if not cleaned:
+        return "openai"
+    parsed = urlparse(cleaned)
+    host = (parsed.hostname or "").lower().strip(".")
+    if not host:
+        return "custom"
+    if (
+        host == "api.tokenfactory.nebius.com"
+        or host == "api.studio.nebius.com"
+        or host.endswith(".nebius.com")
+        or host.endswith(".nebius.ai")
+    ):
+        return "nebius"
+    if host.endswith(
+        (
+            ".openai.azure.com",
+            ".cognitiveservices.azure.com",
+            ".services.ai.azure.com",
+            ".models.ai.azure.com",
+        )
+    ):
+        return "azure_openai"
+    if host == "api.groq.com" or host.endswith(".groq.com"):
+        return "groq"
+    if host == "openrouter.ai" or host.endswith(".openrouter.ai"):
+        return "openrouter"
+    if host == "api.openai.com" or host.endswith(".openai.com"):
+        return "openai"
+    if host == "generativelanguage.googleapis.com":
+        return "gemini"
+    if host == "api.deepseek.com" or host.endswith(".deepseek.com"):
+        return "deepseek"
+    if host in {"localhost", "127.0.0.1"}:
+        return "ollama"
+    return "custom"
+
+
+def normalize_openai_base_url(base_url: str) -> str:
+    """Normalize OpenAI-compatible base URLs, including Nebius Token Factory /v1/ paths."""
+    cleaned = (base_url or "").strip()
+    if not cleaned:
+        return "https://api.openai.com/v1"
+    parsed = urlparse(cleaned)
+    if detect_provider_name(cleaned) == "nebius":
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        path = re.sub(r"/chat/completions/?$", "", (parsed.path or "").rstrip("/"), flags=re.I)
+        if not path or path == "/":
+            return f"{origin}/v1/"
+        return f"{origin}{path.rstrip('/')}/"
+    return cleaned
+
+
+async def list_available_models(
+    base_url: str,
+    api_key: str,
+    *,
+    timeout: float = 15.0,
+    http_transport: Optional[httpx.AsyncBaseTransport] = None,
+) -> list[str]:
+    """Query GET /models on an OpenAI-compatible endpoint (e.g. Nebius Token Factory)."""
+    key = (api_key or "").strip()
+    if not key:
+        raise LLMConfigurationError("API key is required to query the model catalog.")
+    normalized = normalize_openai_base_url(base_url).rstrip("/")
+    models_url = f"{normalized}/models"
+    client_kwargs: dict[str, Any] = {
+        "timeout": timeout,
+        "follow_redirects": False,
+    }
+    if http_transport is not None:
+        client_kwargs["transport"] = http_transport
+    try:
+        async with httpx.AsyncClient(**client_kwargs) as client:
+            resp = await client.get(
+                models_url,
+                headers={
+                    "Authorization": f"Bearer {key}",
+                    "Accept": "application/json",
+                },
+            )
+    except httpx.RequestError as exc:
+        raise LLMClientError(
+            f"Could not query model catalog ({type(exc).__name__})."
+        ) from exc
+
+    if not resp.is_success:
+        raise LLMClientError(
+            f"Model catalog request failed with HTTP {resp.status_code}."
+        )
+    try:
+        payload = resp.json()
+    except ValueError as exc:
+        raise LLMClientError("Model catalog endpoint returned invalid JSON.") from exc
+
+    raw_items = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(raw_items, list):
+        raise LLMClientError("Model catalog response did not contain a 'data' list.")
+
+    seen: set[str] = set()
+    models: list[str] = []
+    for item in raw_items:
+        if isinstance(item, dict):
+            mid = str(item.get("id") or "").strip()
+            if mid and mid not in seen:
+                seen.add(mid)
+                models.append(mid)
+    return models
+
+
+def select_supported_model(
+    available_models: Sequence[str],
+    preferred: Optional[str] = None,
+    fallback_candidates: Sequence[str] = NEBIUS_PREFERRED_MODELS,
+) -> str:
+    """Pick a supported chat model from an actual catalog list."""
+    catalog = [m.strip() for m in available_models if m and m.strip()]
+    if not catalog:
+        raise LLMConfigurationError("Provider model catalog returned zero models.")
+
+    catalog_set = set(catalog)
+    lower_map = {m.lower(): m for m in catalog}
+
+    pref = (preferred or "").strip()
+    if pref:
+        if pref in catalog_set:
+            return pref
+        if pref.lower() in lower_map:
+            return lower_map[pref.lower()]
+
+    for candidate in fallback_candidates:
+        if candidate in catalog_set:
+            return candidate
+        if candidate.lower() in lower_map:
+            return lower_map[candidate.lower()]
+
+    # Otherwise select the first non-embedding/non-audio instruct/chat model in catalog
+    for mid in catalog:
+        low = mid.lower()
+        if any(hint in low for hint in _NON_CHAT_MODEL_HINTS):
+            continue
+        if "instruct" in low or "chat" in low or "llama" in low or "qwen" in low or "deepseek" in low:
+            return mid
+
+    for mid in catalog:
+        low = mid.lower()
+        if not any(hint in low for hint in _NON_CHAT_MODEL_HINTS):
+            return mid
+
+    return catalog[0]
 
 
 _DECOMPOSE_SYSTEM_PROMPT = """You are ClaimAudit's precision claim decomposer.
@@ -317,9 +503,12 @@ class LLMClient:
         fallback_base_url: Optional[str] = None,
         fallback_model: Optional[str] = None,
         fallback_openai_client: Optional[AsyncOpenAI] = None,
+        byok_used: bool = False,
     ) -> None:
         self.api_key = settings.llm_api_key if api_key is None else api_key
-        self.base_url = settings.llm_base_url if base_url is None else base_url
+        self.base_url = normalize_openai_base_url(
+            settings.llm_base_url if base_url is None else base_url
+        )
         self.model = settings.llm_model if model is None else model
         self.mock_llm = settings.mock_llm if mock_llm is None else mock_llm
         self.max_concurrency = (
@@ -329,18 +518,42 @@ class LLMClient:
         )
         self._client: Optional[AsyncOpenAI] = openai_client
         self.fallback_api_key = (fallback_api_key or "").strip()
-        self.fallback_base_url = (
+        self.fallback_base_url = normalize_openai_base_url(
             (fallback_base_url or "").strip() or settings.llm_fallback_base_url
         )
         self.fallback_model = (
             (fallback_model or "").strip() or settings.llm_fallback_model
         )
         self._fallback_client: Optional[AsyncOpenAI] = fallback_openai_client
+        self.byok_used = byok_used
+        self.primary_provider: str = detect_provider_name(self.base_url)
+        self.fallback_provider: Optional[str] = (
+            detect_provider_name(self.fallback_base_url) if self.has_fallback else None
+        )
         self._using_fallback: bool = False
+        self._fallback_reason: Optional[str] = None
+        self._llm_call_count: int = 0
+        self._llm_latency_ms: float = 0.0
 
     @property
     def has_fallback(self) -> bool:
         return bool(self._fallback_client is not None or self.fallback_api_key)
+
+    @property
+    def active_provider(self) -> str:
+        if self.mock_llm:
+            return "mock"
+        if self._using_fallback and self.has_fallback:
+            return self.fallback_provider or detect_provider_name(self.fallback_base_url)
+        return self.primary_provider
+
+    @property
+    def active_model(self) -> str:
+        if self.mock_llm:
+            return self.model
+        if self._using_fallback and self.has_fallback:
+            return self.fallback_model
+        return self.model
 
     @property
     def active_model_label(self) -> str:
@@ -350,9 +563,64 @@ class LLMClient:
             return f"{self.fallback_model} (fallback)"
         return self.model
 
+    def reset_telemetry(self) -> None:
+        """Reset per-audit inference timing and fallback counters."""
+        self._using_fallback = False
+        self._fallback_reason = None
+        self._llm_call_count = 0
+        self._llm_latency_ms = 0.0
+
+    def build_inference_metadata(
+        self,
+        *,
+        total_elapsed_ms: Optional[float] = None,
+    ) -> InferenceMetadata:
+        """Return structured provenance and measured latency for the current request."""
+        if self.mock_llm:
+            elapsed = round(max(0.0, total_elapsed_ms), 1) if total_elapsed_ms is not None else 0.0
+            return InferenceMetadata(
+                mode="mock",
+                provider="mock",
+                configured_provider=self.primary_provider,
+                model=self.model,
+                fallback_used=False,
+                fallback_provider=None,
+                fallback_reason=None,
+                latency_ms=elapsed,
+                llm_latency_ms=0.0,
+                llm_calls=0,
+                byok_used=self.byok_used,
+            )
+
+        used_fb = bool(self._using_fallback and self.has_fallback)
+        fb_provider = (
+            (self.fallback_provider or detect_provider_name(self.fallback_base_url))
+            if used_fb
+            else None
+        )
+        llm_ms = round(max(0.0, self._llm_latency_ms), 1)
+        total_ms = (
+            round(max(0.0, total_elapsed_ms), 1)
+            if total_elapsed_ms is not None
+            else llm_ms
+        )
+        return InferenceMetadata(
+            mode="live",
+            provider=self.active_provider,
+            configured_provider=self.primary_provider,
+            model=self.active_model,
+            fallback_used=used_fb,
+            fallback_provider=fb_provider,
+            fallback_reason=self._fallback_reason if used_fb else None,
+            latency_ms=total_ms,
+            llm_latency_ms=llm_ms,
+            llm_calls=self._llm_call_count,
+            byok_used=self.byok_used,
+        )
+
     @staticmethod
     def _build_async_client(api_key: str, base_url: str) -> AsyncOpenAI:
-        cleaned_url = (base_url or "").strip()
+        cleaned_url = normalize_openai_base_url(base_url)
         parsed = urlparse(cleaned_url)
         host = (parsed.hostname or "").lower()
         path = parsed.path or ""
@@ -453,16 +721,21 @@ class LLMClient:
         max_transient_attempts: int = 3,
     ) -> Any:
         for api_attempt in range(max_transient_attempts):
+            call_t0 = time.perf_counter()
             try:
-                return await client.chat.completions.create(
+                resp = await client.chat.completions.create(
                     model=model_name,
                     messages=messages,  # type: ignore[arg-type]
                     response_format={"type": "json_object"},
                     temperature=0.0,
                 )
+                self._llm_call_count += 1
+                self._llm_latency_ms += (time.perf_counter() - call_t0) * 1000.0
+                return resp
             except LLMConfigurationError:
                 raise
             except (RateLimitError, APITimeoutError, APIConnectionError) as exc:
+                self._llm_latency_ms += (time.perf_counter() - call_t0) * 1000.0
                 if api_attempt < max_transient_attempts - 1:
                     retry_delay = 1.5 * (api_attempt + 1)
                     resp_obj = getattr(exc, "response", None)
@@ -479,16 +752,22 @@ class LLMClient:
                     f"LLM provider is temporarily rate-limited or unreachable ({type(exc).__name__}). Please retry."
                 ) from exc
             except Exception as exc:
+                self._llm_latency_ms += (time.perf_counter() - call_t0) * 1000.0
                 err_text = str(exc).lower()
-                # Some OpenRouter free models reject json_object response_format; retry without it once
+                # Some OpenRouter / open-weight models reject json_object response_format; retry without it once
                 if "response_format" in err_text or "json_object" in err_text:
+                    retry_t0 = time.perf_counter()
                     try:
-                        return await client.chat.completions.create(
+                        resp = await client.chat.completions.create(
                             model=model_name,
                             messages=messages,  # type: ignore[arg-type]
                             temperature=0.0,
                         )
+                        self._llm_call_count += 1
+                        self._llm_latency_ms += (time.perf_counter() - retry_t0) * 1000.0
+                        return resp
                     except Exception as inner_exc:
+                        self._llm_latency_ms += (time.perf_counter() - retry_t0) * 1000.0
                         logger.warning(
                             "Upstream LLM retry without json_object failed (%s): %s",
                             type(inner_exc).__name__,
@@ -541,11 +820,12 @@ class LLMClient:
                         messages,
                         max_transient_attempts=primary_attempts,
                     )
-                except LLMClientError:
+                except LLMClientError as primary_exc:
                     fb_client = self._get_fallback_async_client()
                     if fb_client is None:
                         raise
                     self._using_fallback = True
+                    self._fallback_reason = str(primary_exc)[:160]
                     response = await self._create_completion(
                         fb_client, self.fallback_model, messages, max_transient_attempts=3
                     )
@@ -627,6 +907,7 @@ class LLMClient:
             },
         ]
 
+        vision_t0 = time.perf_counter()
         try:
             response = await client.chat.completions.create(
                 model=model_name,
@@ -634,16 +915,21 @@ class LLMClient:
                 response_format={"type": "json_object"},
                 temperature=0.0,
             )
+            self._llm_call_count += 1
+            self._llm_latency_ms += (time.perf_counter() - vision_t0) * 1000.0
         except Exception as exc:
             err_text = str(exc).lower()
             # Some vision endpoints accept multimodal input without json_object response_format
             if "response_format" in err_text or "json_object" in err_text:
+                retry_t0 = time.perf_counter()
                 try:
                     response = await client.chat.completions.create(
                         model=model_name,
                         messages=messages,  # type: ignore[arg-type]
                         temperature=0.0,
                     )
+                    self._llm_call_count += 1
+                    self._llm_latency_ms += (time.perf_counter() - retry_t0) * 1000.0
                 except Exception:
                     return None
             else:

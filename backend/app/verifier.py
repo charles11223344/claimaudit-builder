@@ -19,6 +19,7 @@ from .schemas import (
     ClaimType,
     ExtractedDocument,
     ExtractedPage,
+    InferenceMetadata,
     NumericDiff,
     QuoteAnchorResult,
     RawLLMOmission,
@@ -1622,6 +1623,7 @@ def build_audit_response(
     model_used: Optional[str] = None,
     threshold: Optional[float] = None,
     lens: str = "general",
+    inference: Optional[InferenceMetadata] = None,
 ) -> AuditResponse:
     """Verify all proposed claims and omissions deterministically and build AuditResponse."""
     audited_claims = [
@@ -1658,6 +1660,7 @@ def build_audit_response(
         summary_text=summary_text,
         generated_summary=generated_summary,
         model_used=model_used,
+        inference=inference,
         scanned_pdf_warning=document.is_scanned_warning,
         ocr_used=document.ocr_used,
         vision_ocr_used=document.vision_ocr_used,

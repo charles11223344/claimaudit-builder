@@ -1,0 +1,6 @@
+# Dedicated dependencies for the Fetch.ai uAgents + ASI:One Chat Protocol worker.
+# Recommended Python version: 3.11–3.13 (uagents wheels track CPython LTS releases).
+uagents>=0.22.0
+uagents-core>=0.3.0
+httpx>=0.27.0
+python-dotenv>=1.0.1

@@ -84,6 +84,20 @@ export interface ClaimCounts {
   total_verifiable: number;
 }
 
+export interface InferenceMetadata {
+  mode: "live" | "mock";
+  provider: string;
+  configured_provider?: string | null;
+  model: string;
+  fallback_used: boolean;
+  fallback_provider?: string | null;
+  fallback_reason?: string | null;
+  latency_ms: number;
+  llm_latency_ms: number;
+  llm_calls: number;
+  byok_used: boolean;
+}
+
 export interface AuditResponse {
   audit_id: string;
   document_title: string;
@@ -96,6 +110,7 @@ export interface AuditResponse {
   summary_text: string | null;
   generated_summary: boolean;
   model_used: string | null;
+  inference?: InferenceMetadata | null;
   scanned_pdf_warning: boolean;
   ocr_used?: boolean;
   vision_ocr_used?: boolean;
@@ -122,6 +137,7 @@ export interface AskDocumentResponse {
   citations: AskCitation[];
   unverified_dropped: number;
   mode: string;
+  inference?: InferenceMetadata | null;
 }
 
 export type DiffChangeType = "numeric_change" | "modified" | "added" | "removed";
@@ -158,6 +174,7 @@ export interface DocumentCompareResponse {
   modified_count: number;
   changes: DocumentDiffChange[];
   model_used: string | null;
+  inference?: InferenceMetadata | null;
 }
 
 export interface CorrectedSummaryResponse {
@@ -169,6 +186,7 @@ export interface CorrectedSummaryResponse {
   omissions_added: number;
   verified_claims_used: number;
   mode: string;
+  inference?: InferenceMetadata | null;
 }
 
 export interface ByokConfig {
@@ -200,22 +218,107 @@ export interface HealthQuota {
   upgrade_url?: string | null;
 }
 
+export interface HealthAgentInfo {
+  protocol: string;
+  registered: boolean;
+  address?: string | null;
+  agentverse_url?: string | null;
+  asione_url?: string | null;
+}
+
 export interface HealthResponse {
   status: string;
   model: string;
+  provider?: string;
   mock_llm: boolean;
   ocr_available?: boolean;
   byok_supported?: boolean;
   fallback_configured?: boolean;
+  fallback_provider?: string | null;
+  nebius_configured?: boolean;
+  nebius_model?: string | null;
+  nebius_base_url?: string | null;
   offline_privacy_mode?: boolean;
   shipmas_opt_in_enabled?: boolean;
   url_fetch_enabled?: boolean;
+  agent?: HealthAgentInfo | null;
   limits: {
     max_file_mb: number;
     max_pages: number;
     max_claims: number;
   };
   quota?: HealthQuota | null;
+}
+
+export interface AdoptionMetricsResponse {
+  enabled: boolean;
+  persistent: boolean;
+  backend: string;
+  unique_visitors: number;
+  returning_visitors: number;
+  total_views: number;
+  today_visitors: number;
+  today_views: number;
+  audits_completed: number;
+  live_audits_completed: number;
+  demo_audits_completed: number;
+  nebius_audits_completed: number;
+  reaudits_completed: number;
+  unique_auditors: number;
+  returning_auditors: number;
+}
+
+export interface BenchmarkBucket {
+  passed: number;
+  total: number;
+}
+
+export interface BenchmarkFailureCase {
+  case_id: string;
+  task_type: string;
+  source: string;
+  expected_kept?: boolean;
+  got_kept?: boolean;
+  key_value?: string | null;
+  quote?: string;
+}
+
+export interface BenchmarkApiResponse {
+  evaluation_scope: {
+    kind: string;
+    title: string;
+    description: string;
+    reproduce_commands: string[];
+    contains_user_uploads: boolean;
+  };
+  deterministic_benchmark: {
+    dataset: string;
+    documents: number;
+    total_cases: number;
+    total_passed: number;
+    overall_accuracy_pct: number;
+    elapsed_ms: number;
+    ms_per_case: number;
+    naive_tamper_baseline: {
+      caught: number;
+      total: number;
+      avg_raw_rapidfuzz_score: number;
+    };
+    by_task: Record<string, BenchmarkBucket>;
+    by_source: Record<string, BenchmarkBucket>;
+    failure_count: number;
+    sample_failures: BenchmarkFailureCase[];
+  };
+  manifest?: {
+    generated_at?: string;
+    seed?: number;
+    documents_count?: number;
+    total_pages?: number;
+    cases_count?: number;
+    cases_by_source?: Record<string, number>;
+    cases_by_task?: Record<string, number>;
+    cases_by_split?: Record<string, number>;
+  } | null;
 }
 
 export interface VisitorStatsResponse {
@@ -229,6 +332,8 @@ export interface VisitorStatsResponse {
   counted: boolean;
 }
 
+export type InferenceProviderOption = "default" | "nebius" | "mock";
+
 export interface RunAuditParams {
   file?: File | null;
   files?: File[] | null;
@@ -240,6 +345,8 @@ export interface RunAuditParams {
   summaryText?: string;
   autoGenerateSummary?: boolean;
   lens?: AuditLens;
+  provider?: InferenceProviderOption | null;
+  forceLive?: boolean;
   byok?: ByokConfig | null;
 }
 
@@ -306,6 +413,8 @@ export interface RunBattleParams {
   labelB?: string;
   summaryB?: string;
   sampleBattle?: boolean;
+  provider?: InferenceProviderOption | null;
+  forceLive?: boolean;
   byok?: ByokConfig | null;
 }
 
@@ -315,6 +424,8 @@ export interface RunCompareParams {
   v1PageRange?: string | null;
   v2PageRange?: string | null;
   sampleCompare?: boolean;
+  provider?: InferenceProviderOption | null;
+  forceLive?: boolean;
   byok?: ByokConfig | null;
 }
 
