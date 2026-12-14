@@ -121,7 +121,7 @@ var plainEnvVars = [
   { name: 'MAX_CLAIMS', value: '25' }
   { name: 'AUDIT_CACHE_MAX_MB', value: '120' }
   { name: 'COMPARE_CACHE_MAX_MB', value: '60' }
-  { name: 'DAILY_LIVE_LIMIT_PER_VISITOR', value: '3' }
+  { name: 'DAILY_LIVE_LIMIT_PER_VISITOR', value: '10' }
   { name: 'DAILY_GLOBAL_LIVE_LIMIT', value: '50' }
   { name: 'DEMO_SAMPLES_USE_MOCK', value: 'true' }
   { name: 'FEEDBACK_EMIT_STDOUT', value: 'true' }
