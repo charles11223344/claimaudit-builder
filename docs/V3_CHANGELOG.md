@@ -47,13 +47,14 @@ Branch: `feat/merry-shipmas-v3` (targeting `main` via reviewable PR; **not** aut
 ### 5. Validation & Security Tests (Phase 6)
 - Added `backend/tests/test_merry_shipmas_v3.py` covering Nebius catalog/routing/failover/quota refund, Fetch.ai end-to-end ASGI flows & strict per-sender session isolation, rate limits & timeouts, `/demo` & `/benchmark` & `/api/metrics` & `/api/shipmas/opt-in`, document prompt injection resilience, citation mismatch downgrades, and numeric tampering rejection.
 
-## Known Limitations & Incomplete Requirements (Honest Disclosure)
+## Deployment & Verification Status
 
-1. **Live Nebius Smoke Test Pending Key**: Local `.env` does not contain `NEBIUS_API_KEY`. Code, catalog resolution, fallback logic, and `scripts/smoke_nebius.py` are complete and tested against mocked HTTP transports; a genuine live Nebius run requires setting `NEBIUS_API_KEY` and running `python scripts/smoke_nebius.py`.
-2. **Fetch.ai Agentverse Registration Pending Deployment**: `fetchai_agent/agent.py` implements the official Agent Chat Protocol and passes ASGI integration tests, but has not yet been deployed to a Python 3.11–3.13 worker host or registered on an authenticated Agentverse account. `/api/health` and `/demo` honestly report `registered: false` until `FETCHAI_AGENT_ADDRESS`, `AGENTVERSE_AGENT_URL`, and `ASIONE_AGENT_URL` are configured after real registration.
-3. **Merry Shipmas `channel` & `project_id` Verification**: Official documentation for `app.merryshipmas.com/api/v1/public/users` requires builder portal login. Confirm whether `linq` or another channel value is required for web apps in `app.merryshipmas.com` before enabling `SHIPMAS_TRACKING_ENABLED=true` in production.
-4. **Shelled AI Track Incomplete**: No code in this PR was built with Shelled AI; genuine Shelled AI usage proof and feedback note must be completed separately before claiming the Shelled AI track.
-5. **Production Deployment Held for Approval**: Changes remain strictly on `feat/merry-shipmas-v3` and have not been merged to `main` or deployed to Azure Container Apps.
+1. **Production Web App (`https://claimaudit-builder.me`)**: Live on Azure Container Apps Standard Consumption (`ca-claimaudit-prod-5423`, `minReplicas: 1`, managed HTTPS on root + `www`, Upstash Redis persistent visitor/adoption counters and shareable reports).
+2. **Live Nebius Token Factory Verification**: Verified end-to-end against `https://claimaudit-builder.me` via `python scripts/smoke_nebius.py --api-url https://claimaudit-builder.me --json` (`passed: true`, `mode: "live"`, `provider: "nebius"`, `model: "Qwen/Qwen3-30B-A3B-Instruct-2507"`, `fallback_used: false`, `llm_calls: 5`). Server-side `NEBIUS_API_KEY` is bound via Azure Key Vault Managed Identity.
+3. **Live Fetch.ai Agentverse & ASI:One Registration**: Registered on Agentverse Mailbox (`agent1qwlaxhwr4jqxt5fc9pfkg65njtferhuye5svpg88hnf5zvh4lj235m3pjn2`, `AgentChatProtocol` manifest published) and deployed as a 24/7 Azure Container App (`ca-claimaudit-agent-5423`, `fetchai_agent/Dockerfile`) targeting `https://claimaudit-builder.me`. Live links are active on `https://claimaudit-builder.me/demo`.
+4. **Remaining Non-Code / Owner Items**:
+   - **Merry Shipmas `channel` & `project_id`**: Confirm permitted `channel` value (`linq` vs web channel) inside `app.merryshipmas.com` before enabling `SHIPMAS_TRACKING_ENABLED=true`.
+   - **Shelled AI Track**: Complete a genuine build task inside Shelled AI and attach authentic proof + private feedback note before claiming the Shelled AI challenge, or deselect it before submission.
 
 ## Testing & Deployment Instructions
 

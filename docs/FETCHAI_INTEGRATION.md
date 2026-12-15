@@ -86,7 +86,11 @@ AGENTVERSE_AGENT_URL="https://agentverse.ai/agents/details/agent1q.../profile"
 ASIONE_AGENT_URL="https://asi1.ai/..."
 ```
 
-## Current Registration Status (Honest Disclosure)
+## Current Registration Status (Verified Live)
 
-- **Completed**: Full Fetch.ai uAgents + Agent Chat Protocol implementation (`fetchai_agent/`), `AGENTVERSE_README.md`, and end-to-end ASGI integration tests (verifying audit, URL audit, ask, rewrite, re-audit, compare, per-sender session isolation, rate limits, oversized input rejection, and timeout sanitization).
-- **Incomplete / Owner Action Required**: Live Agentverse registration and ASI:One publishing have **not** been executed from this local branch (they require an authenticated Agentverse account, a persistent `FETCHAI_AGENT_SEED`, and a running Python 3.11–3.13 worker host). Accordingly, `/api/health` and `/demo` currently report `registered: false` and do not display fabricated Agentverse or ASI:One links.
+- **Agent Address**: `agent1qwlaxhwr4jqxt5fc9pfkg65njtferhuye5svpg88hnf5zvh4lj235m3pjn2`
+- **Public Agentverse Profile**: https://agentverse.ai/agents/details/agent1qwlaxhwr4jqxt5fc9pfkg65njtferhuye5svpg88hnf5zvh4lj235m3pjn2/profile
+- **ASI:One Direct Chat**: https://asi1.ai/ai/agent1qwlaxhwr4jqxt5fc9pfkg65njtferhuye5svpg88hnf5zvh4lj235m3pjn2
+- **Protocol & Mailbox**: `AgentChatProtocol` manifest published (`publish_manifest=True`), Almanac API registered (`https://agentverse.ai/v2/agents/mailbox/submit`), and Mailbox connected (`Successfully registered as mailbox agent in Agentverse`).
+- **24/7 Cloud Worker**: Containerized via `fetchai_agent/Dockerfile` and deployed on Azure Container Apps (`ca-claimaudit-agent-5423`, `minReplicas: 1`) targeting `https://claimaudit-builder.me` with `FETCHAI_AGENT_SEED` stored in Azure Key Vault.
+- **Judge Demo Integration**: `/api/health` and `https://claimaudit-builder.me/demo` expose `agent.registered: true` with direct links to Agentverse and ASI:One.

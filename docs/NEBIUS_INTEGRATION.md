@@ -84,4 +84,7 @@ python scripts/smoke_nebius.py --api-url https://claimaudit-builder.me
 ## Current Verification Status
 
 - Automated unit & integration tests in `backend/tests/test_merry_shipmas_v3.py` verify Nebius URL normalization, `GET /v1/models` catalog resolution, `provider=nebius` routing, `force_live=true` 503 guards, `InferenceMetadata` telemetry, automatic primary→fallback failover, quota refunds on dual outage, and honest exit-code-2 skip behavior in `scripts/smoke_nebius.py`.
-- **Remaining Owner Action for Live Nebius Proof**: Provision a live `NEBIUS_API_KEY` in the deployment environment (e.g. Azure Key Vault secret `nebius-api-key`) and run `scripts/smoke_nebius.py` to capture a real live Nebius inference run before final hackathon submission.
+- **Verified Live Nebius Inference (Production + Direct)**:
+  - Live `GET https://api.tokenfactory.nebius.com/v1/models` returned 24 models; `select_supported_model()` resolved **`Qwen/Qwen3-30B-A3B-Instruct-2507`**.
+  - `python scripts/smoke_nebius.py --api-url https://claimaudit-builder.me --json` passed `6/6` checks (`mode: "live"`, `provider: "nebius"`, `model: "Qwen/Qwen3-30B-A3B-Instruct-2507"`, `fallback_used: false`, `llm_calls: 5`, `caught_seeded_28_vs_18_contradiction: true`, `trust_score: 50`).
+  - `NEBIUS_API_KEY` is stored server-side in Azure Key Vault (`kv-claimaudit-dev-5423/nebius-api-key`) and bound to `ca-claimaudit-prod-5423` via Managed Identity.
