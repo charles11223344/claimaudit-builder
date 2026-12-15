@@ -1,0 +1,5 @@
+[33mdaf0328[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mmain[m[33m, [m[1;31morigin/main[m[33m, [m[1;31morigin/HEAD[m[33m)[m chore(infra): set DAILY_LIVE_LIMIT_PER_VISITOR to 10 in Azure Container App Bicep
+[33m7e3b01d[m feat: add direct arXiv/SEC/PDF URL auditing and shareable /r/{share_id} read-only audit reports
+[33m811f913[m fix(verifier): harden numeric override, rounding, units, hyphens, and prompts for Runs 26-30
+[33m08b2262[m ux: clarify supported factual claim types in hero one-liner (en/zh/fr/es)
+[33m3126cd5[m up
