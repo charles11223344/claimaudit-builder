@@ -26,7 +26,6 @@ infra/main.phase2.parameters.json
 Thumbs.db
 .vscode/
 .idea/
-.copilot-azure/
 
 # Local video recordings
 *.mp4

@@ -20,7 +20,7 @@ jobs:
     steps:
       - name: Check service health
         run: |
-          status=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 60 --retry 1 --retry-delay 5 "https://claimaudit-builder.onrender.com/api/health" || echo "000")
+          status=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 60 --retry 1 --retry-delay 5 "https://claimaudit-builder.me/api/health" || echo "000")
           echo "Health endpoint returned HTTP ${status}"
           if [ "${status}" != "200" ]; then
             echo "::warning::Service returned HTTP ${status} (may be restarting or waking up)."

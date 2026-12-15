@@ -2,15 +2,12 @@ targetScope = 'subscription'
 
 @minLength(1)
 @maxLength(64)
-@description('Environment prefix from prepare-plan.json (includes 4-char session suffix).')
+@description('Environment prefix used for naming and tagging Azure resources.')
 param environmentName string
 
 @minLength(1)
 @description('Azure region for all resources.')
 param location string
-
-@description('AppOnboard session identifier for resource tagging.')
-param sessionId string
 
 @description('Display name of the deploying user for resource tagging.')
 param deployedBy string
@@ -68,14 +65,13 @@ param accessCodes string = ''
 param writeSecretsToKeyVault bool = false
 
 var tags = {
-  'app-onboard-skill': 'true'
-  'app-onboard-session-id': sessionId
+  app: 'claimaudit'
   'created-at': createdAt
   environment: environmentName
   'deployed-by': deployedBy
 }
 
-// Resource names from prepare-plan.json.naming.resources[]
+// Azure resource names
 var resourceGroupName = 'rg-claimaudit-dev-5423'
 var managedIdentityName = 'id-claimaudit-dev-5423'
 var logAnalyticsName = 'log-claimaudit-dev-5423'
