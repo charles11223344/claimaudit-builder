@@ -33,6 +33,7 @@ export function saveAuditToHistory(audit: AuditResponse): SavedAuditRecord[] {
   const sanitized: AuditResponse = {
     ...audit,
     model_used: null, // never persist raw backend model names locally
+    inference: null,
   };
   const existing = loadAuditHistory().filter(
     (item) => item.audit.audit_id !== audit.audit_id

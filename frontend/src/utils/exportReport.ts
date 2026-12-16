@@ -178,7 +178,7 @@ export function downloadMarkdownReport(
 }
 
 export function downloadJsonReport(audit: AuditResponse): void {
-  const { model_used: _omitModel, ...sanitized } = audit;
+  const { model_used: _omitModel, inference: _omitInference, ...sanitized } = audit;
   const json = JSON.stringify(sanitized, null, 2);
   triggerDownload(json, `${slugify(audit.document_title)}-audit.json`, "application/json;charset=utf-8");
 }
@@ -255,7 +255,7 @@ export function downloadCompareMarkdownReport(data: DocumentCompareResponse): vo
 }
 
 export function downloadCompareJsonReport(data: DocumentCompareResponse): void {
-  const { model_used: _omitModel, ...sanitized } = data;
+  const { model_used: _omitModel, inference: _omitInference, ...sanitized } = data;
   const json = JSON.stringify(sanitized, null, 2);
   const name = slugify(`${data.v1_title}-vs-${data.v2_title}`);
   triggerDownload(json, `${name}-diff.json`, "application/json;charset=utf-8");

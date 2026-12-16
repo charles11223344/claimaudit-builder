@@ -180,6 +180,7 @@ def build_public_report_snapshot(
             "claims": sanitized_claims,
             "omissions": sanitized_omissions,
             "model_used": "Demo Mode" if (audit.model_used or "").startswith("mock") else "ClaimAudit Verified",
+            "inference": None,
         }
     )
 

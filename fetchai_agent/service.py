@@ -447,21 +447,18 @@ def parse_user_message(raw_text: str) -> ParsedCommand:
 
 def _format_inference_line(inference: Optional[dict[str, Any]], model_used: Optional[str]) -> str:
     if not inference:
-        return f"Model: `{model_used or 'unknown'}`"
+        return "Mode: `ClaimAudit Verified`"
     mode = inference.get("mode", "unknown")
     provider = inference.get("provider", "unknown")
-    model = inference.get("model") or model_used or "unknown"
-    latency = inference.get("latency_ms")
-    calls = inference.get("llm_calls")
-    fb = inference.get("fallback_used")
-    parts = [f"Mode: `{mode}`", f"Provider: `{provider}`", f"Model: `{model}`"]
-    if fb:
-        parts.append(f"Fallback: `yes` ({inference.get('fallback_provider') or 'secondary'})")
-    if isinstance(latency, (int, float)):
-        parts.append(f"Latency: `{latency:.0f} ms`")
-    if isinstance(calls, int) and calls > 0:
-        parts.append(f"LLM calls: `{calls}`")
-    return " · ".join(parts)
+    model = inference.get("model") or ""
+    if mode == "mock":
+        return "Mode: `mock` (synthetic demo)"
+    if provider == "nebius":
+        parts = ["Mode: `live`", "Provider: `nebius`"]
+        if model:
+            parts.append(f"Model: `{model}`")
+        return " · ".join(parts)
+    return "Mode: `live` · ClaimAudit Verified"
 
 
 def format_audit_markdown(

@@ -322,8 +322,9 @@ def test_both_providers_failing_refunds_quota(isolated_env, monkeypatch):
 
 
 def test_smoke_nebius_script_skips_honestly_without_key():
-    env = {k: v for k, v in os.environ.items() if k != "NEBIUS_API_KEY"}
-    # Also ensure .env in repo does not supply NEBIUS_API_KEY; script exits 2 when absent
+    env = dict(os.environ)
+    # Explicit empty string prevents load_dotenv(override=False) from picking up a local .env key
+    env["NEBIUS_API_KEY"] = ""
     proc = subprocess.run(
         [sys.executable, str(Path("scripts/smoke_nebius.py")), "--json"],
         capture_output=True,
@@ -331,11 +332,10 @@ def test_smoke_nebius_script_skips_honestly_without_key():
         env=env,
         timeout=30,
     )
-    if not os.getenv("NEBIUS_API_KEY"):
-        assert proc.returncode == 2
-        payload = json.loads(proc.stdout)
-        assert payload["skipped"] is True
-        assert payload["passed"] is False
+    assert proc.returncode == 2
+    payload = json.loads(proc.stdout)
+    assert payload["skipped"] is True
+    assert payload["passed"] is False
 
 
 # ---------------------------------------------------------------------------

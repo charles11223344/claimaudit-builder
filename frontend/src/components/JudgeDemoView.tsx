@@ -311,9 +311,13 @@ export function JudgeDemoView({ onNavigate }: JudgeDemoViewProps) {
                 <span>Server Inference Status</span>
               </div>
               <div className="flex items-center justify-between text-[#424245]">
-                <span>Default provider</span>
+                <span>Verification engine</span>
                 <span className="font-mono text-[11.5px] font-medium">
-                  {health ? `${health.provider ?? "default"} (${health.model})` : "Checking…"}
+                  {health
+                    ? health.mock_llm
+                      ? "Mock demo mode"
+                      : "Live verification ready"
+                    : "Checking…"}
                 </span>
               </div>
               <div className="flex items-center justify-between text-[#424245]">
@@ -334,7 +338,9 @@ export function JudgeDemoView({ onNavigate }: JudgeDemoViewProps) {
                 <span>Fallback chain</span>
                 <span className="font-mono text-[11.5px]">
                   {health?.fallback_configured
-                    ? health.fallback_provider || "Configured"
+                    ? health.fallback_provider === "nebius"
+                      ? "nebius"
+                      : "Configured"
                     : "None"}
                 </span>
               </div>
@@ -479,10 +485,11 @@ export function JudgeDemoView({ onNavigate }: JudgeDemoViewProps) {
                   )}
                 </div>
                 <div className="text-[13px] text-[#424245] font-mono">
-                  provider={beforeAudit.inference?.provider ?? "unknown"} · model=
-                  {beforeAudit.inference?.model ?? beforeAudit.model_used ?? "unknown"} · latency=
-                  {Math.round(beforeAudit.inference?.latency_ms ?? 0)}ms · llm_calls=
-                  {beforeAudit.inference?.llm_calls ?? 0}
+                  {beforeAudit.inference?.mode === "mock"
+                    ? "mode=mock · deterministic synthetic demo · llm_calls=0"
+                    : beforeAudit.inference?.provider === "nebius"
+                      ? `provider=nebius · model=${beforeAudit.inference.model} · llm_calls=${beforeAudit.inference.llm_calls}`
+                      : `mode=live · deterministic citation & numeric verification · llm_calls=${beforeAudit.inference?.llm_calls ?? 0}`}
                 </div>
               </div>
 
