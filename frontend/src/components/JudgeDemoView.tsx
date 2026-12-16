@@ -42,7 +42,6 @@ interface JudgeDemoViewProps {
 }
 
 const NEBIUS_DEFAULT_BASE = "https://api.tokenfactory.nebius.com/v1/";
-const NEBIUS_DEFAULT_MODEL = "meta-llama/Llama-3.3-70B-Instruct";
 
 function scoreColor(score: number): string {
   if (score >= 80) return "text-[#15803d]";
@@ -84,7 +83,7 @@ export function JudgeDemoView({ onNavigate }: JudgeDemoViewProps) {
   // Optional judge BYOK Nebius key (header-only, never persisted) if server NEBIUS_API_KEY is unset
   const [showByokNebius, setShowByokNebius] = useState(false);
   const [nebiusByokKey, setNebiusByokKey] = useState("");
-  const [nebiusByokModel, setNebiusByokModel] = useState(NEBIUS_DEFAULT_MODEL);
+  const [nebiusByokModel, setNebiusByokModel] = useState("");
   const [activeByokUsed, setActiveByokUsed] = useState<ByokConfig | null>(null);
 
   useEffect(() => {
@@ -95,7 +94,6 @@ export function JudgeDemoView({ onNavigate }: JudgeDemoViewProps) {
         if (!active) return;
         setHealth(h);
         setSamples(s);
-        if (h.nebius_model) setNebiusByokModel(h.nebius_model);
       } catch {
         // Non-blocking; individual actions surface errors explicitly
       }
@@ -163,7 +161,7 @@ export function JudgeDemoView({ onNavigate }: JudgeDemoViewProps) {
           ? {
               apiKey: nebiusByokKey.trim(),
               baseUrl: health?.nebius_base_url || NEBIUS_DEFAULT_BASE,
-              model: nebiusByokModel.trim() || NEBIUS_DEFAULT_MODEL,
+              model: nebiusByokModel.trim() || undefined,
             }
           : null;
 
@@ -329,7 +327,7 @@ export function JudgeDemoView({ onNavigate }: JudgeDemoViewProps) {
                 >
                   {health
                     ? health.nebius_configured
-                      ? `Configured (${health.nebius_model})`
+                      ? "Configured"
                       : "Server key unset (BYOK ok)"
                     : "Checking…"}
                 </span>
@@ -442,7 +440,7 @@ export function JudgeDemoView({ onNavigate }: JudgeDemoViewProps) {
                   type="text"
                   value={nebiusByokModel}
                   onChange={(e) => setNebiusByokModel(e.target.value)}
-                  placeholder={NEBIUS_DEFAULT_MODEL}
+                  placeholder="Optional Nebius model ID"
                   className="rounded-xl border border-black/12 bg-white px-3 py-2 font-mono text-[12px] text-[#1d1d1f] focus:border-[#0071e3] focus:outline-none"
                 />
               </div>
@@ -488,7 +486,7 @@ export function JudgeDemoView({ onNavigate }: JudgeDemoViewProps) {
                   {beforeAudit.inference?.mode === "mock"
                     ? "mode=mock · deterministic synthetic demo · llm_calls=0"
                     : beforeAudit.inference?.provider === "nebius"
-                      ? `provider=nebius · model=${beforeAudit.inference.model} · llm_calls=${beforeAudit.inference.llm_calls}`
+                      ? `provider=nebius · open-weight inference · llm_calls=${beforeAudit.inference.llm_calls}`
                       : `mode=live · deterministic citation & numeric verification · llm_calls=${beforeAudit.inference?.llm_calls ?? 0}`}
                 </div>
               </div>

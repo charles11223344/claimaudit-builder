@@ -450,14 +450,10 @@ def _format_inference_line(inference: Optional[dict[str, Any]], model_used: Opti
         return "Mode: `ClaimAudit Verified`"
     mode = inference.get("mode", "unknown")
     provider = inference.get("provider", "unknown")
-    model = inference.get("model") or ""
     if mode == "mock":
         return "Mode: `mock` (synthetic demo)"
     if provider == "nebius":
-        parts = ["Mode: `live`", "Provider: `nebius`"]
-        if model:
-            parts.append(f"Model: `{model}`")
-        return " · ".join(parts)
+        return "Mode: `live` · Provider: `nebius`"
     return "Mode: `live` · ClaimAudit Verified"
 
 
