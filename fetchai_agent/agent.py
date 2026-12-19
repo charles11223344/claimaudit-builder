@@ -12,6 +12,8 @@ See docs/FETCHAI_INTEGRATION.md for Agentverse registration and ASI:One setup.
 from __future__ import annotations
 
 import argparse
+import asyncio
+import inspect
 import logging
 import os
 import sys
@@ -77,6 +79,17 @@ def create_uagent(config: AgentConfig | None = None):
         "yes",
     }
     agent_endpoint = (os.getenv("FETCHAI_AGENT_ENDPOINT") or "").strip()
+    mark_inactive_on_shutdown = (
+        os.getenv("FETCHAI_MARK_INACTIVE_ON_SHUTDOWN") or "false"
+    ).strip().lower() in {"1", "true", "yes"}
+    status_heartbeat_seconds = max(
+        60.0,
+        float(os.getenv("FETCHAI_STATUS_HEARTBEAT_SECONDS") or "900"),
+    )
+    startup_reassert_delay_seconds = max(
+        0.0,
+        float(os.getenv("FETCHAI_STARTUP_REASSERT_DELAY_SECONDS") or "45"),
+    )
     readme_path = Path(__file__).resolve().parent / "AGENTVERSE_README.md"
 
     agent_kwargs: dict = {
@@ -86,6 +99,8 @@ def create_uagent(config: AgentConfig | None = None):
         "mailbox": use_mailbox,
         "publish_agent_details": True,
     }
+    if "mark_inactive_on_shutdown" in inspect.signature(Agent.__init__).parameters:
+        agent_kwargs["mark_inactive_on_shutdown"] = mark_inactive_on_shutdown
     if agent_endpoint and not use_mailbox:
         agent_kwargs["endpoint"] = [agent_endpoint]
     if readme_path.is_file():
@@ -94,11 +109,31 @@ def create_uagent(config: AgentConfig | None = None):
     agent = Agent(**agent_kwargs)
     chat_proto = Protocol(spec=chat_protocol_spec)
 
+    async def _refresh_active_status() -> None:
+        updater = getattr(agent, "_update_agent_status", None)
+        if callable(updater):
+            await updater(active=True)
+
     @agent.on_event("startup")
     async def _on_startup(ctx: Context) -> None:
         ctx.logger.info("ClaimAudit Fetch.ai agent started.")
         ctx.logger.info("Agent address: %s", agent.address)
         ctx.logger.info("ClaimAudit API target: %s", resolved_config.api_base_url)
+
+    heartbeat_state = {"first_tick": True}
+
+    @agent.on_interval(period=status_heartbeat_seconds)
+    async def _active_status_heartbeat(ctx: Context) -> None:
+        # On the first tick, wait briefly so any retiring replica from a rolling
+        # deployment finishes shutting down before we re-assert active=True.
+        if heartbeat_state["first_tick"]:
+            heartbeat_state["first_tick"] = False
+            if startup_reassert_delay_seconds > 0:
+                await asyncio.sleep(startup_reassert_delay_seconds)
+        try:
+            await _refresh_active_status()
+        except Exception as exc:
+            ctx.logger.warning("Failed to refresh active registration status: %s", exc)
 
     @chat_proto.on_message(ChatMessage)
     async def _handle_chat_message(ctx: Context, sender: str, msg: ChatMessage) -> None:

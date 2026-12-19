@@ -657,3 +657,103 @@ def test_citation_mismatch_and_numeric_tampering_caught_deterministically():
     assert res.claims[0].verdict == Verdict.NEEDS_REVIEW
     assert res.claims[0].unverified_citation is True
     assert res.claims[0].citation_verified is False
+
+
+def test_fetchai_uagent_disables_shutdown_inactivation_and_registers_heartbeat(monkeypatch):
+    """Rolling container deploys must not allow a retiring replica to mark the agent Stopped."""
+    import sys
+    import types
+
+    created_kwargs: dict = {}
+    interval_periods: list[float] = []
+    status_calls: list[bool] = []
+
+    class _FakeAgent:
+        def __init__(
+            self,
+            *,
+            name=None,
+            seed=None,
+            port=None,
+            mailbox=False,
+            publish_agent_details=True,
+            mark_inactive_on_shutdown=True,
+            **extra,
+        ):
+            created_kwargs.update(
+                name=name,
+                seed=seed,
+                port=port,
+                mailbox=mailbox,
+                publish_agent_details=publish_agent_details,
+                mark_inactive_on_shutdown=mark_inactive_on_shutdown,
+                **extra,
+            )
+            self.address = "agent1q_test_address"
+            self._interval_fn = None
+
+        def on_event(self, _event):
+            def _dec(fn):
+                return fn
+            return _dec
+
+        def on_interval(self, period):
+            interval_periods.append(period)
+            def _dec(fn):
+                self._interval_fn = fn
+                return fn
+            return _dec
+
+        def include(self, _proto, publish_manifest=False):
+            return None
+
+        async def _update_agent_status(self, active: bool):
+            status_calls.append(active)
+
+    class _FakeProtocol:
+        def __init__(self, spec=None):
+            self.spec = spec
+
+        def on_message(self, _model):
+            def _dec(fn):
+                return fn
+            return _dec
+
+    fake_uagents = types.ModuleType("uagents")
+    fake_uagents.Agent = _FakeAgent
+    fake_uagents.Context = object
+    fake_uagents.Protocol = _FakeProtocol
+
+    fake_chat = types.ModuleType("uagents_core.contrib.protocols.chat")
+    for sym in (
+        "ChatAcknowledgement",
+        "ChatMessage",
+        "EndSessionContent",
+        "StartSessionContent",
+        "TextContent",
+    ):
+        setattr(fake_chat, sym, type(sym, (), {}))
+    fake_chat.chat_protocol_spec = object()
+
+    monkeypatch.setitem(sys.modules, "uagents", fake_uagents)
+    monkeypatch.setitem(sys.modules, "uagents_core", types.ModuleType("uagents_core"))
+    monkeypatch.setitem(sys.modules, "uagents_core.contrib", types.ModuleType("uagents_core.contrib"))
+    monkeypatch.setitem(
+        sys.modules,
+        "uagents_core.contrib.protocols",
+        types.ModuleType("uagents_core.contrib.protocols"),
+    )
+    monkeypatch.setitem(sys.modules, "uagents_core.contrib.protocols.chat", fake_chat)
+    monkeypatch.setenv("FETCHAI_AGENT_SEED", "unit-test-deterministic-seed")
+    monkeypatch.setenv("FETCHAI_STARTUP_REASSERT_DELAY_SECONDS", "0")
+    monkeypatch.delenv("FETCHAI_MARK_INACTIVE_ON_SHUTDOWN", raising=False)
+
+    from fetchai_agent.agent import create_uagent
+
+    agent = create_uagent(AgentConfig(api_base_url="http://testserver"))
+    assert created_kwargs["mark_inactive_on_shutdown"] is False
+    assert interval_periods == [900.0]
+
+    dummy_ctx = types.SimpleNamespace(logger=types.SimpleNamespace(warning=lambda *a, **k: None))
+    asyncio.run(agent._interval_fn(dummy_ctx))
+    assert status_calls == [True]
