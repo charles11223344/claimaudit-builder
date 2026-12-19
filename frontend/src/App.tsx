@@ -1323,13 +1323,27 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
                   <button
                     type="button"
                     disabled={isAuditing}
+                    onClick={() => {
+                      setAuditError(null);
+                      setUploadInitialTab("upload");
+                      setUploadOpen(true);
+                    }}
+                    className="inline-flex items-center gap-2.5 rounded-full bg-[#1d1d1f] px-8 py-4 text-[16px] font-semibold tracking-[-0.01em] text-white shadow-[0_2px_6px_rgba(0,0,0,0.14),0_10px_24px_-10px_rgba(0,0,0,0.3)] hover:bg-[#2c2c2e] hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-45"
+                  >
+                    <FileUp className="h-[18px] w-[18px]" />
+                    <span>{t("Audit my document", "核验我的文档")}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isAuditing}
                     onClick={handleRunEarningsDemo}
-                    className="inline-flex items-center gap-2 rounded-full bg-[#1d1d1f] px-6 py-3.5 text-[14px] font-medium tracking-[-0.01em] text-white shadow-[0_2px_6px_rgba(0,0,0,0.14),0_10px_24px_-10px_rgba(0,0,0,0.3)] hover:bg-[#2c2c2e] hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-45"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-black/[0.1] bg-white/80 px-4 py-2 text-[12.5px] font-medium tracking-[-0.01em] text-[#424245] hover:bg-white hover:text-[#1d1d1f] active:scale-[0.98] transition-all cursor-pointer disabled:opacity-45"
                   >
                     {loadingSampleId === "earnings_q3" ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <Loader2 className="h-3 w-3 animate-spin" />
                     ) : (
-                      <Play className="h-3.5 w-3.5 fill-current" />
+                      <Play className="h-3 w-3 fill-current" />
                     )}
                     <span>
                       {t(
@@ -1337,20 +1351,6 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
                         "体验 28% vs. 18% 示例"
                       )}
                     </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={isAuditing}
-                    onClick={() => {
-                      setAuditError(null);
-                      setUploadInitialTab("upload");
-                      setUploadOpen(true);
-                    }}
-                    className="inline-flex items-center gap-2 rounded-full border border-black/[0.12] bg-white px-5 py-3.5 text-[14px] font-medium tracking-[-0.01em] text-[#1d1d1f] shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:bg-[#f5f5f7] active:scale-[0.98] transition-all cursor-pointer disabled:opacity-45"
-                  >
-                    <FileUp className="h-4 w-4 text-[#424245]" />
-                    <span>{t("Audit my document", "核验我的文档")}</span>
                   </button>
                 </div>
 
