@@ -202,14 +202,19 @@ export function ShareReportModal({
 
         <div className="p-6 space-y-5 max-h-[82vh] overflow-y-auto">
           {/* Privacy Assurance Banner */}
-          <div className="flex items-start gap-2.5 rounded-2xl border border-[#34c759]/20 bg-[#34c759]/[0.06] px-3.5 py-2.5 text-[12px] leading-relaxed text-[#14532d]">
+          <div className="flex items-start gap-2.5 rounded-2xl border border-[#34c759]/20 bg-[#34c759]/[0.06] px-3.5 py-3 text-[12px] leading-relaxed text-[#14532d]">
             <ShieldCheck className="h-4 w-4 text-[#15803d] shrink-0 mt-0.5" />
-            <span>
-              {t(
-                "Opt-in only. Read-only links are unlisted (noindex), never publish the raw source PDF, and can be revoked immediately.",
-                "仅在你主动点击后生成。只读报告链接默认禁止搜索引擎收录（noindex），绝不公开原始 PDF 文件，且可随时一键撤销。"
-              )}
-            </span>
+            <div className="space-y-1">
+              <div className="font-semibold text-[#14532d]">
+                {t("Before you create a link", "生成链接前须知")}
+              </div>
+              <p>
+                {t(
+                  `Private until you click Generate. Anyone with the link can view the verdicts, summary, verbatim quotes, and${includeEvidenceImages ? " highlighted evidence page excerpts" : " page numbers"} — never the full original PDF. Unlisted (noindex), auto-expires in ${ttlDays} days, and can be revoked permanently at any time.`,
+                  `默认不公开，仅在点击生成后生效。任何拿到链接的人都可以查看判定结论、摘要、核验引文${includeEvidenceImages ? "及证据页高亮截图" : "与页码"}——绝不包含完整原始 PDF。链接禁止搜索引擎收录（noindex），${ttlDays} 天后自动失效，且随时可一键永久撤销。`
+                )}
+              </p>
+            </div>
           </div>
 
           {error && (

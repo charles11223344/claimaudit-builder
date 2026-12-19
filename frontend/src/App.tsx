@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
+  ArrowRight,
+  Check,
   Clock,
   Download,
   FileJson,
   FileText,
   FileUp,
-  Globe,
   Link2,
   Loader2,
+  Play,
   RefreshCw,
+  RotateCcw,
   Share,
   ShieldCheck,
   Smartphone,
@@ -32,6 +35,7 @@ import {
   runSummaryBattle,
   setStoredAccessCode,
   submitAuditFeedback,
+  trackFunnelEvent,
   trackVisitOnce,
 } from "./api";
 import { AskDocumentPanel } from "./components/AskDocumentPanel";
@@ -87,10 +91,6 @@ import {
   downloadJsonReport,
   downloadMarkdownReport,
 } from "./utils/exportReport";
-import {
-  detectDocumentUrlSource,
-  isValidDocumentUrlInput,
-} from "./utils/urlSource";
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -197,11 +197,19 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
   );
   const [streamedClaims, setStreamedClaims] = useState<AuditedClaim[]>([]);
   const [auditError, setAuditError] = useState<string | null>(null);
-  const [homepageInputMode, setHomepageInputMode] = useState<"url" | "text">("url");
-  const [homepageSourceUrl, setHomepageSourceUrl] = useState<string>("");
-  const [homepageUrlSummary, setHomepageUrlSummary] = useState<string>("");
-  const [homepageUrlPageRange, setHomepageUrlPageRange] = useState<string>("");
-  const [homepageSourceText, setHomepageSourceText] = useState<string>("");
+  const [singleFixLoading, setSingleFixLoading] = useState<boolean>(false);
+  const [singleEditDelta, setSingleEditDelta] = useState<{
+    flippedClaimId: string;
+    prevScore: number;
+    newScore: number;
+    originalSummary: string;
+  } | null>(null);
+  const [isDesktop, setIsDesktop] = useState<boolean>(() =>
+    typeof window === "undefined"
+      ? true
+      : window.matchMedia("(min-width: 1024px)").matches
+  );
+  const evidenceTrackedRef = useRef<Set<string>>(new Set());
 
   const { t } = useI18n();
   const [byok, setByok] = useState<ByokConfig | null>(() => loadSavedByok());
@@ -261,6 +269,25 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
       window.removeEventListener("appinstalled", handleAppInstalled);
     };
   }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mql = window.matchMedia("(min-width: 1024px)");
+    const onChange = (event: MediaQueryListEvent) => setIsDesktop(event.matches);
+    setIsDesktop(mql.matches);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, []);
+
+  const markEvidenceOpened = useCallback(
+    (auditId: string | undefined) => {
+      if (!auditId || health?.offline_privacy_mode) return;
+      if (evidenceTrackedRef.current.has(auditId)) return;
+      evidenceTrackedRef.current.add(auditId);
+      trackFunnelEvent("evidence_opened");
+    },
+    [health?.offline_privacy_mode]
+  );
 
   const handleSubmitFeedback = useCallback(
     async (submission: FeedbackSubmission) => {
@@ -437,7 +464,22 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
       setStreamedClaims([]);
       setRewriteData(null);
       setRewriteError(null);
+      setSingleEditDelta(null);
       setLoadingSampleId(params.sampleId ?? null);
+
+      const isCustomAudit = Boolean(
+        params.file ||
+          (params.files && params.files.length > 0) ||
+          params.sourceUrl ||
+          params.sourceText
+      );
+      if (!health?.offline_privacy_mode) {
+        if (isCustomAudit) {
+          trackFunnelEvent("custom_audit_started");
+        } else if (params.sampleId) {
+          trackFunnelEvent("sample_clicked");
+        }
+      }
 
       const effectiveByok = params.byok !== undefined ? params.byok : byok;
       if (params.byok !== undefined) {
@@ -524,7 +566,7 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
         setStreamedClaims([]);
       }
     },
-    [byok]
+    [byok, health?.offline_privacy_mode]
   );
 
   // Support shareable deep links such as /?demo=student_lease&focus=o1
@@ -576,6 +618,123 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
     [executeAudit]
   );
 
+  const handleRunEarningsDemo = useCallback(() => {
+    void executeAudit({
+      sampleId: "earnings_q3",
+      autoGenerateSummary: false,
+    });
+  }, [executeAudit]);
+
+  const isEarnings28Claim = useCallback(
+    (currentAudit: AuditResponse, claim: AuditedClaim): boolean => {
+      if (claim.verdict !== "CONTRADICTED") return false;
+      const mentions28 =
+        /\b28%/.test(claim.claim_text) ||
+        /\b28%/.test(claim.claimed_value ?? "");
+      const summaryHas28 = /\b28%\s+year-over-year\b/i.test(
+        currentAudit.summary_text ?? ""
+      );
+      return mentions28 && summaryHas28;
+    },
+    []
+  );
+
+  const handleSingleNumberFix = useCallback(
+    async (claim: AuditedClaim) => {
+      if (!audit || singleFixLoading) return;
+      const originalSummary = audit.summary_text;
+      if (!originalSummary) return;
+      const editedSummary = originalSummary.replace(
+        /\b28%(\s+year-over-year\b)/i,
+        "18%$1"
+      );
+      if (editedSummary === originalSummary) return;
+
+      setSingleFixLoading(true);
+      setAuditError(null);
+      try {
+        const nextAudit = await reauditSummary(
+          audit.audit_id,
+          editedSummary,
+          audit.lens,
+          byok
+        );
+        const flippedClaim =
+          nextAudit.claims.find(
+            (c) =>
+              c.verdict === "SUPPORTED" &&
+              /\b18%/.test(c.claim_text) &&
+              /growth|year-over-year/i.test(c.claim_text)
+          ) ??
+          nextAudit.claims.find((c) => /\b18%/.test(c.claim_text)) ??
+          nextAudit.claims[0] ??
+          null;
+
+        setSingleEditDelta({
+          flippedClaimId: flippedClaim?.id ?? claim.id,
+          prevScore: audit.trust_score,
+          newScore: nextAudit.trust_score,
+          originalSummary,
+        });
+        setAudit(nextAudit);
+        setRecentHistory(saveAuditToHistory(nextAudit));
+        setRewriteData(null);
+        setActiveFilter("ALL");
+        setActiveWorkspaceTab("audit");
+        setSelectedCitation(null);
+        setSelectedOmissionId(null);
+        setSelectedClaimId(flippedClaim?.id ?? null);
+        setCurrentPage(flippedClaim?.page_number ?? 1);
+      } catch (err: unknown) {
+        setAuditError(
+          err instanceof ApiError
+            ? err.detail
+            : t(
+                "Could not re-verify the edited claim. If the 60-minute cache expired, re-run the demo.",
+                "无法重新核验修改后的陈述。如果 60 分钟缓存已过期，请重新运行示例。"
+              )
+        );
+      } finally {
+        setSingleFixLoading(false);
+      }
+    },
+    [audit, byok, singleFixLoading, t]
+  );
+
+  const handleResetSingleNumberDemo = useCallback(async () => {
+    if (!audit || !singleEditDelta || singleFixLoading) return;
+    if (!singleEditDelta.originalSummary) return;
+    setSingleFixLoading(true);
+    setAuditError(null);
+    try {
+      const restored = await reauditSummary(
+        audit.audit_id,
+        singleEditDelta.originalSummary,
+        audit.lens,
+        byok
+      );
+      setSingleEditDelta(null);
+      setAudit(restored);
+      setRecentHistory(saveAuditToHistory(restored));
+      setRewriteData(null);
+      setActiveFilter("ALL");
+      setActiveWorkspaceTab("audit");
+      setSelectedCitation(null);
+      setSelectedOmissionId(null);
+      const initialClaim = pickDefaultClaim(restored.claims);
+      setSelectedClaimId(initialClaim?.id ?? null);
+      setCurrentPage(initialClaim?.page_number ?? 1);
+    } catch (err: unknown) {
+      setAuditError(
+        err instanceof ApiError
+          ? err.detail
+          : t("Could not reset the demo summary.", "无法重置示例摘要。")
+      );
+    } finally {
+      setSingleFixLoading(false);
+    }
+  }, [audit, byok, singleEditDelta, singleFixLoading, t]);
+
   const filteredClaims = useMemo(() => {
     if (!audit || activeFilter === "OMISSIONS") return [];
     if (activeFilter === "ALL") return audit.claims;
@@ -610,6 +769,9 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
           ? "Comparing Cedar Grove 2026 lease vs. 2027 renewal…"
           : "Comparing v1 and v2 documents & verifying quotes…"
       );
+      if (!params.sampleCompare && !health?.offline_privacy_mode) {
+        trackFunnelEvent("custom_audit_started");
+      }
       const effectiveByok = params.byok !== undefined ? params.byok : byok;
       if (params.byok !== undefined) setByok(params.byok);
 
@@ -640,7 +802,7 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
         setIsAuditing(false);
       }
     },
-    [byok]
+    [byok, health?.offline_privacy_mode]
   );
 
   const executeBattle = useCallback(
@@ -653,6 +815,9 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
           ? "Running demo AI summary battle…"
           : "Scoring both summaries deterministically…"
       );
+      if (!params.sampleBattle && !health?.offline_privacy_mode) {
+        trackFunnelEvent("custom_audit_started");
+      }
       try {
         const res = await runSummaryBattle({
           ...params,
@@ -683,7 +848,7 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
         setIsAuditing(false);
       }
     },
-    [byok]
+    [byok, health?.offline_privacy_mode]
   );
 
   const handleDownloadAnnotatedPdf = useCallback(async () => {
@@ -715,6 +880,7 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
     setAudit(nextAudit);
     setRecentHistory(saveAuditToHistory(nextAudit));
     setRewriteData(null);
+    setSingleEditDelta(null);
     setActiveFilter("ALL");
     setActiveWorkspaceTab("audit");
     setSelectedCitation(null);
@@ -729,6 +895,7 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
     setCompareResult(null);
     setBattleResult(null);
     setAuditError(null);
+    setSingleEditDelta(null);
     setAudit(item.audit);
     setActiveSampleId(null);
     setActiveFilter("ALL");
@@ -742,28 +909,48 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
     setCurrentPage(initialClaim?.page_number ?? 1);
   }, []);
 
-  const handleSelectClaim = useCallback((claim: AuditedClaim) => {
-    setSelectedCitation(null);
-    setSelectedOmissionId(null);
-    setSelectedClaimId(claim.id);
-    if (claim.citation_verified && claim.page_number !== null) {
-      setCurrentPage(claim.page_number);
-    }
-  }, []);
+  const handleSelectClaim = useCallback(
+    (claim: AuditedClaim) => {
+      setSelectedCitation(null);
+      setSelectedOmissionId(null);
+      setSelectedClaimId(claim.id);
+      if (claim.citation_verified && claim.page_number !== null) {
+        setCurrentPage(claim.page_number);
+      }
+      markEvidenceOpened(audit?.audit_id);
+    },
+    [audit?.audit_id, markEvidenceOpened]
+  );
 
-  const handleSelectOmission = useCallback((omission: VerifiedOmission) => {
-    setSelectedCitation(null);
-    setSelectedClaimId(null);
-    setSelectedOmissionId(omission.id);
-    setCurrentPage(omission.page_number);
-  }, []);
+  const handleSelectOmission = useCallback(
+    (omission: VerifiedOmission) => {
+      setSelectedCitation(null);
+      setSelectedClaimId(null);
+      setSelectedOmissionId(omission.id);
+      setCurrentPage(omission.page_number);
+      markEvidenceOpened(audit?.audit_id);
+    },
+    [audit?.audit_id, markEvidenceOpened]
+  );
 
-  const handleSelectCitation = useCallback((citation: AskCitation) => {
-    setSelectedClaimId(null);
-    setSelectedOmissionId(null);
-    setSelectedCitation(citation);
-    setCurrentPage(citation.page_number);
-  }, []);
+  const handleSelectCitation = useCallback(
+    (citation: AskCitation) => {
+      setSelectedClaimId(null);
+      setSelectedOmissionId(null);
+      setSelectedCitation(citation);
+      setCurrentPage(citation.page_number);
+      markEvidenceOpened(audit?.audit_id);
+    },
+    [audit?.audit_id, markEvidenceOpened]
+  );
+
+  const handleEvidencePageChange = useCallback(
+    (page: number) => {
+      setCurrentPage(page);
+      markEvidenceOpened(audit?.audit_id);
+    },
+    [audit?.audit_id, markEvidenceOpened]
+  );
 
   const handleFilterChange = useCallback(
     (nextFilter: VerdictFilter) => {
@@ -815,6 +1002,7 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
               setCompareResult(null);
               setBattleResult(null);
               setActiveSampleId(null);
+              setSingleEditDelta(null);
               setAuditError(null);
             }}
             className="inline-flex items-center gap-2.5 text-left cursor-pointer group"
@@ -992,33 +1180,6 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
               <span className="break-words">{auditError}</span>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              {/PDF has \d+ pages/i.test(auditError) &&
-                homepageSourceUrl.trim() &&
-                isValidDocumentUrlInput(homepageSourceUrl) && (
-                  <button
-                    type="button"
-                    disabled={isAuditing}
-                    onClick={() => {
-                      const range = `1-${health?.limits.max_pages ?? 30}`;
-                      setHomepageUrlPageRange(range);
-                      const detected = detectDocumentUrlSource(homepageSourceUrl);
-                      const trimmedSum = homepageUrlSummary.trim();
-                      void executeAudit({
-                        sourceUrl: homepageSourceUrl.trim(),
-                        pageRange: range,
-                        summaryText: trimmedSum || undefined,
-                        autoGenerateSummary: !trimmedSum,
-                        lens: detected?.suggestedLens ?? "general",
-                      });
-                    }}
-                    className="inline-flex items-center gap-1 rounded-full bg-[#1d1d1f] px-3 py-1 text-[11.5px] font-medium text-white hover:bg-[#2c2c2e] cursor-pointer"
-                  >
-                    {t(
-                      `Audit pages 1–${health?.limits.max_pages ?? 30}`,
-                      `仅核验第 1–${health?.limits.max_pages ?? 30} 页`
-                    )}
-                  </button>
-                )}
               <button
                 type="button"
                 onClick={() => setAuditError(null)}
@@ -1128,267 +1289,87 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
             }}
           />
         ) : !audit ? (
-          /* Pure Apple-Style Minimalist Landing View */
-          <div className="mx-auto max-w-[960px] pt-12 pb-10 sm:pt-20 sm:pb-16 space-y-14 sm:space-y-18 animate-apple-fade-up">
-            <section className="text-center space-y-5">
-              <div className="inline-flex items-center gap-2 rounded-full border border-black/[0.06] bg-white/80 px-3.5 py-1 text-[12px] font-medium text-[#6e6e73] shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#34c759]" />
-                <span>
-                  {t(
-                    "PDF · Word · Photo · Web URL · Paste text",
-                    "PDF · Word · 拍照 OCR · 网页链接 · 纯文本粘贴"
-                  )}
-                </span>
-              </div>
-
-              <h1 className="mx-auto max-w-3xl text-[38px] sm:text-[58px] font-semibold tracking-[-0.04em] leading-[1.06] text-[#1d1d1f]">
-                {t("Verify AI summaries", "对照原文逐条核验")}
-                <br />
-                <span className="bg-gradient-to-b from-[#1d1d1f] to-[#6e6e73] bg-clip-text text-transparent">
-                  {t("against source PDFs.", "不再轻信 AI 总结。")}
-                </span>
-              </h1>
-
-              <p className="mx-auto max-w-[560px] text-[15.5px] sm:text-[18px] leading-[1.52] tracking-[-0.012em] text-[#6e6e73]">
-                {t(
-                  "Check every claim, spot altered numbers, catch hidden contract penalties, and export an annotated PDF.",
-                  "精准揪出被篡改的数字与隐藏违约条款，一键生成协商邮件，并导出带原生荧光笔批注的 PDF。"
-                )}
-              </p>
-
-              <p className="mx-auto max-w-[640px] text-[12.5px] sm:text-[13.5px] leading-relaxed text-[#86868b]">
-                {t(
-                  "Audits factual claims in AI summaries — numbers, quotes, dates, policy & contract terms (earnings reports, papers, leases; not insurance claims).",
-                  "核验 AI 摘要与文档中的事实陈述——数字、引文、日期与合同条款（适用于财报、论文、租约与政策文档，非保险理赔审核）。",
-                  "Vérifie les affirmations factuelles des résumés IA — chiffres, citations, dates et clauses contractuelles (rapports financiers, études, baux ; pas les sinistres d'assurance).",
-                  "Audita afirmaciones factuales en resúmenes de IA — cifras, citas, fechas y cláusulas contractuales (informes, estudios, contratos; no reclamaciones de seguros)."
-                )}
-              </p>
-
-              <div className="pt-3 flex w-full flex-col items-center gap-4">
-                <button
-                  type="button"
-                  disabled={isAuditing}
-                  onClick={() => {
-                    setAuditError(null);
-                    setUploadInitialTab("upload");
-                    setUploadOpen(true);
-                  }}
-                  className="inline-flex items-center gap-2 rounded-full bg-[#1d1d1f] px-8 py-3.5 text-[14.5px] font-medium tracking-[-0.01em] text-white shadow-[0_2px_6px_rgba(0,0,0,0.14),0_10px_24px_-10px_rgba(0,0,0,0.3)] hover:bg-[#2c2c2e] hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-45"
-                >
-                  <FileUp className="h-4 w-4" />
-                  <span>{t("Upload Document", "上传文档")}</span>
-                </button>
-
-                <div className="w-full max-w-160 rounded-[22px] border border-black/8 bg-white/75 p-4 text-left shadow-[0_8px_28px_-20px_rgba(0,0,0,0.22)] sm:p-5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="inline-flex rounded-full bg-black/[0.055] p-0.5 text-[12px] font-medium">
-                      <button
-                        type="button"
-                        onClick={() => setHomepageInputMode("url")}
-                        className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 transition-all cursor-pointer ${
-                          homepageInputMode === "url"
-                            ? "bg-white text-[#1d1d1f] shadow-[0_1px_2px_rgba(0,0,0,0.09)]"
-                            : "text-[#6e6e73] hover:text-[#1d1d1f]"
-                        }`}
-                      >
-                        <Globe className="h-3.5 w-3.5" />
-                        <span>
-                          {t("Paste link (arXiv · SEC · PDF)", "贴链接（arXiv · SEC · PDF）")}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setHomepageInputMode("text")}
-                        className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1 transition-all cursor-pointer ${
-                          homepageInputMode === "text"
-                            ? "bg-white text-[#1d1d1f] shadow-[0_1px_2px_rgba(0,0,0,0.09)]"
-                            : "text-[#6e6e73] hover:text-[#1d1d1f]"
-                        }`}
-                      >
-                        <FileText className="h-3.5 w-3.5" />
-                        <span>{t("Paste text", "粘贴原文")}</span>
-                      </button>
-                    </div>
-                    {homepageInputMode === "url" &&
-                      (() => {
-                        const detected = detectDocumentUrlSource(homepageSourceUrl);
-                        if (!detected) return null;
-                        return (
-                          <span
-                            className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${detected.badgeColor}`}
-                          >
-                            {t(detected.label, detected.labelZh)}
-                          </span>
-                        );
-                      })()}
-                  </div>
-
-                  {homepageInputMode === "url" ? (
-                    <div className="space-y-2.5">
-                      {health?.url_fetch_enabled === false && (
-                        <div className="rounded-xl border border-[#34c759]/30 bg-[#34c759]/[0.08] px-3 py-2 text-[11.5px] text-[#14532d]">
-                          {t(
-                            "Offline privacy mode is active — outbound URL fetching is disabled.",
-                            "当前处于本地断网隐私模式，已禁用外网链接抓取。"
-                          )}
-                        </div>
-                      )}
-                      <div className="relative">
-                        <Globe className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-[#86868b]" />
-                        <input
-                          id="homepage-source-url"
-                          type="text"
-                          inputMode="url"
-                          value={homepageSourceUrl}
-                          onChange={(event) => setHomepageSourceUrl(event.target.value)}
-                          disabled={isAuditing || health?.url_fetch_enabled === false}
-                          placeholder={t(
-                            "https://arxiv.org/abs/1409.4842 · sec.gov/ix?doc=... · any public .pdf",
-                            "贴入 arXiv 论文、SEC 财报（sec.gov/ix?doc=...）或任意公开 PDF 链接…"
-                          )}
-                          className="w-full rounded-[15px] border border-black/10 bg-[#f5f5f7]/60 pl-10 pr-3.5 py-3 text-[13px] text-[#1d1d1f] placeholder:text-[#86868b] focus:border-[#0071e3] focus:bg-white focus:outline-none focus:ring-3 focus:ring-[#0071e3]/15 disabled:opacity-60"
-                        />
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                        <input
-                          type="text"
-                          value={homepageUrlSummary}
-                          onChange={(event) => setHomepageUrlSummary(event.target.value)}
-                          disabled={isAuditing || health?.url_fetch_enabled === false}
-                          placeholder={t(
-                            "Optional: paste an AI summary to check (leave blank to auto-summarize & verify)",
-                            "可选：贴入要核验的 AI 摘要（留空则自动生成摘要并核验）"
-                          )}
-                          className="sm:col-span-9 rounded-[12px] border border-black/[0.08] bg-[#f5f5f7]/55 px-3 py-2 text-[12px] text-[#1d1d1f] placeholder:text-[#86868b] focus:border-[#0071e3] focus:bg-white focus:outline-none disabled:opacity-60"
-                        />
-                        <input
-                          type="text"
-                          value={homepageUrlPageRange}
-                          onChange={(event) => setHomepageUrlPageRange(event.target.value)}
-                          disabled={isAuditing || health?.url_fetch_enabled === false}
-                          placeholder={t(
-                            `Pages (e.g. 1-${health?.limits.max_pages ?? 30})`,
-                            `页码（如 1-${health?.limits.max_pages ?? 30}）`
-                          )}
-                          className="sm:col-span-3 rounded-[12px] border border-black/[0.08] bg-[#f5f5f7]/55 px-3 py-2 font-mono text-[11.5px] text-[#1d1d1f] placeholder:text-[#86868b] focus:border-[#0071e3] focus:bg-white focus:outline-none disabled:opacity-60"
-                        />
-                      </div>
-
-                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between pt-0.5">
-                        <span className="text-[11.5px] text-[#86868b]">
-                          {(() => {
-                            const detected = detectDocumentUrlSource(homepageSourceUrl);
-                            if (detected?.hint) {
-                              return t(detected.hint, detected.hintZh ?? detected.hint);
-                            }
-                            return t(
-                              "Works with arXiv (/abs or /pdf), SEC EDGAR (/ix?doc=...), OpenReview, GitHub PDFs, and public URLs.",
-                              "支持 arXiv 论文、SEC EDGAR 财报、OpenReview、GitHub PDF 及公开网页直跑。"
-                            );
-                          })()}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={
-                            isAuditing ||
-                            health?.url_fetch_enabled === false ||
-                            !isValidDocumentUrlInput(homepageSourceUrl)
-                          }
-                          onClick={() => {
-                            const cleanedUrl = homepageSourceUrl.trim();
-                            if (!isValidDocumentUrlInput(cleanedUrl)) {
-                              setAuditError(
-                                t(
-                                  "Enter a valid public link (arXiv, SEC EDGAR, PDF, or webpage).",
-                                  "请输入有效的公开链接（arXiv、SEC 财报、PDF 或网页）。"
-                                )
-                              );
-                              return;
-                            }
-                            const detected = detectDocumentUrlSource(cleanedUrl);
-                            const trimmedSum = homepageUrlSummary.trim();
-                            void executeAudit({
-                              sourceUrl: cleanedUrl,
-                              pageRange: homepageUrlPageRange.trim() || null,
-                              summaryText: trimmedSum || undefined,
-                              autoGenerateSummary: !trimmedSum,
-                              lens: detected?.suggestedLens ?? "general",
-                            });
-                          }}
-                          className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-[#1d1d1f] px-5 py-2.5 text-[12.5px] font-medium text-white transition-colors hover:bg-[#2c2c2e] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          {isAuditing ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Globe className="h-3.5 w-3.5" />
-                          )}
-                          <span>{t("Audit link", "一键核验链接")}</span>
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div>
-                      <textarea
-                        id="homepage-source-text"
-                        rows={5}
-                        value={homepageSourceText}
-                        onChange={(event) => setHomepageSourceText(event.target.value)}
-                        maxLength={200000}
-                        disabled={isAuditing}
-                        placeholder={t(
-                          "Paste the article, report, email, or contract text you want to verify…",
-                          "把想要核验的文章、报告、邮件或合同原文粘贴到这里…"
-                        )}
-                        className="w-full resize-y rounded-[15px] border border-black/10 bg-[#f5f5f7]/60 px-3.5 py-3 text-[13px] leading-relaxed text-[#1d1d1f] placeholder:text-[#86868b] focus:border-[#0071e3] focus:bg-white focus:outline-none focus:ring-3 focus:ring-[#0071e3]/15 disabled:opacity-60"
-                      />
-                      <div className="mt-2 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                        <span className="text-[11.5px] text-[#86868b]">
-                          {t(
-                            "Paste 20–200,000 characters. ClaimAudit will generate a summary to audit against this source.",
-                            "粘贴 20–200,000 个字符。ClaimAudit 会根据原文生成摘要并进行核验。"
-                          )}
-                          <span className="ml-2 font-mono tabular-nums">
-                            {homepageSourceText.length.toLocaleString()} / 200,000
-                          </span>
-                        </span>
-                        <button
-                          type="button"
-                          disabled={
-                            isAuditing || homepageSourceText.trim().length < 20
-                          }
-                          onClick={() => {
-                            const sourceText = homepageSourceText.trim();
-                            if (sourceText.length < 20 || sourceText.length > 200000) {
-                              setAuditError(
-                                t(
-                                  "Please paste between 20 and 200,000 characters of source text.",
-                                  "请粘贴 20 到 200,000 个字符的原文内容。"
-                                )
-                              );
-                              return;
-                            }
-                            void executeAudit({
-                              sourceText,
-                              autoGenerateSummary: true,
-                            });
-                          }}
-                          className="inline-flex shrink-0 items-center justify-center gap-2 rounded-full bg-[#1d1d1f] px-5 py-2.5 text-[12.5px] font-medium text-white transition-colors hover:bg-[#2c2c2e] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                          {isAuditing ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <FileText className="h-3.5 w-3.5" />
-                          )}
-                          <span>{t("Audit pasted text", "核验粘贴的原文")}</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
+          /* Proof-First Landing View: Hero Demo CTA + Zero-Backend Real Result Preview */
+          <div className="mx-auto max-w-[1080px] pt-8 pb-10 sm:pt-14 sm:pb-16 space-y-12 sm:space-y-16 animate-apple-fade-up">
+            <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
+              {/* Left: Crisp Value Prop & Single Primary Demo CTA */}
+              <div className="lg:col-span-6 text-center lg:text-left space-y-5">
+                <div className="inline-flex items-center gap-2 rounded-full border border-black/[0.06] bg-white/85 px-3.5 py-1 text-[12px] font-medium text-[#6e6e73] shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#34c759]" />
+                  <span>
+                    {t(
+                      "PDF · Word · Photo · Web URL · Paste text",
+                      "PDF · Word · 拍照 OCR · 网页链接 · 纯文本粘贴"
+                    )}
+                  </span>
                 </div>
 
-                <p className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-[13px] tracking-[-0.006em] text-[#86868b]">
+                <h1 className="text-[36px] sm:text-[50px] font-semibold tracking-[-0.04em] leading-[1.06] text-[#1d1d1f]">
+                  {t("Verify AI summaries", "对照原文逐条核验")}
+                  <br />
+                  <span className="bg-gradient-to-b from-[#1d1d1f] to-[#6e6e73] bg-clip-text text-transparent">
+                    {t("against the source.", "不再轻信 AI 总结。")}
+                  </span>
+                </h1>
+
+                <p className="mx-auto lg:mx-0 max-w-[490px] text-[15px] sm:text-[17px] leading-[1.52] tracking-[-0.012em] text-[#6e6e73]">
+                  {t(
+                    "See every altered number, unsupported claim, and omitted clause — anchored directly to the original page in your earnings report, paper, or contract.",
+                    "精准标出被改写的数字、缺乏依据的陈述与遗漏条款——直接锚定到财报、论文或合同的原始页码。"
+                  )}
+                </p>
+
+                <div className="pt-1 flex flex-wrap items-center justify-center lg:justify-start gap-3">
+                  <button
+                    type="button"
+                    disabled={isAuditing}
+                    onClick={handleRunEarningsDemo}
+                    className="inline-flex items-center gap-2 rounded-full bg-[#1d1d1f] px-6 py-3.5 text-[14px] font-medium tracking-[-0.01em] text-white shadow-[0_2px_6px_rgba(0,0,0,0.14),0_10px_24px_-10px_rgba(0,0,0,0.3)] hover:bg-[#2c2c2e] hover:-translate-y-[1px] active:translate-y-0 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-45"
+                  >
+                    {loadingSampleId === "earnings_q3" ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Play className="h-3.5 w-3.5 fill-current" />
+                    )}
+                    <span>
+                      {t(
+                        "Try the 28% vs. 18% demo",
+                        "体验 28% vs. 18% 示例"
+                      )}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isAuditing}
+                    onClick={() => {
+                      setAuditError(null);
+                      setUploadInitialTab("upload");
+                      setUploadOpen(true);
+                    }}
+                    className="inline-flex items-center gap-2 rounded-full border border-black/[0.12] bg-white px-5 py-3.5 text-[14px] font-medium tracking-[-0.01em] text-[#1d1d1f] shadow-[0_1px_2px_rgba(0,0,0,0.04)] hover:bg-[#f5f5f7] active:scale-[0.98] transition-all cursor-pointer disabled:opacity-45"
+                  >
+                    <FileUp className="h-4 w-4 text-[#424245]" />
+                    <span>{t("Audit my document", "核验我的文档")}</span>
+                  </button>
+                </div>
+
+                <p className="flex flex-wrap items-center justify-center lg:justify-start gap-x-2 gap-y-1 text-[12.5px] tracking-[-0.006em] text-[#86868b]">
+                  <button
+                    type="button"
+                    disabled={isAuditing}
+                    onClick={() => {
+                      setAuditError(null);
+                      setUploadInitialTab("url");
+                      setUploadOpen(true);
+                    }}
+                    className="text-[#6e6e73] hover:text-[#1d1d1f] underline-offset-4 hover:underline transition-colors cursor-pointer disabled:opacity-45"
+                  >
+                    {t("Paste link or text", "贴链接或文本")}
+                  </button>
+                  <span className="text-[#aeaeb2]" aria-hidden="true">
+                    ·
+                  </span>
                   <button
                     type="button"
                     disabled={isAuditing}
@@ -1397,7 +1378,7 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
                       setUploadInitialTab("compare");
                       setUploadOpen(true);
                     }}
-                    className="text-[#6e6e73] hover:text-[#1d1d1f] focus-visible:text-[#1d1d1f] underline-offset-4 hover:underline focus-visible:underline focus-visible:outline-none transition-colors cursor-pointer disabled:opacity-45"
+                    className="text-[#6e6e73] hover:text-[#1d1d1f] underline-offset-4 hover:underline transition-colors cursor-pointer disabled:opacity-45"
                   >
                     {t("Compare v1 vs v2", "对比两版合同")}
                   </button>
@@ -1412,11 +1393,122 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
                       setUploadInitialTab("battle");
                       setUploadOpen(true);
                     }}
-                    className="text-[#6e6e73] hover:text-[#1d1d1f] focus-visible:text-[#1d1d1f] underline-offset-4 hover:underline focus-visible:underline focus-visible:outline-none transition-colors cursor-pointer disabled:opacity-45"
+                    className="text-[#6e6e73] hover:text-[#1d1d1f] underline-offset-4 hover:underline transition-colors cursor-pointer disabled:opacity-45"
                   >
                     {t("Compare two AI summaries", "对比两个 AI 总结")}
                   </button>
                 </p>
+              </div>
+
+              {/* Right: Zero-Backend Static Real-Result Preview Card */}
+              <div className="lg:col-span-6">
+                <button
+                  type="button"
+                  disabled={isAuditing}
+                  onClick={handleRunEarningsDemo}
+                  className="group w-full text-left apple-surface rounded-[24px] border border-black/[0.07] p-5 sm:p-6 shadow-[0_12px_36px_-20px_rgba(0,0,0,0.22)] hover:border-black/[0.15] hover:shadow-[0_18px_42px_-20px_rgba(0,0,0,0.28)] transition-all cursor-pointer disabled:opacity-60 space-y-4"
+                >
+                  {/* Card Top Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-[#ff3b30]/10 px-2.5 py-0.5 font-semibold text-[#c81e1e]">
+                        <span className="h-1.5 w-1.5 rounded-full bg-[#ff3b30]" />
+                        {t("Contradicted", "与原文矛盾")}
+                      </span>
+                      <span className="truncate font-medium text-[#6e6e73]">
+                        {t(
+                          "Meridian Q3 2026 Earnings",
+                          "Meridian 2026 Q3 财报样例"
+                        )}
+                      </span>
+                    </div>
+                    <span className="inline-flex items-center gap-1 font-mono text-[11px] font-medium text-[#15803d] tabular-nums">
+                      <Check className="h-3 w-3 text-[#34c759]" strokeWidth={2.5} />
+                      {t("Page 1 verified", "第 1 页已锚定")}
+                    </span>
+                  </div>
+
+                  {/* Side-by-Side 28% -> 18% Mismatch Callout */}
+                  <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2.5 sm:gap-3">
+                    <div className="rounded-[16px] border border-[#ff3b30]/20 bg-[#ff3b30]/[0.06] px-3.5 py-3">
+                      <div className="text-[10.5px] font-semibold uppercase tracking-[0.04em] text-[#b91c1c]">
+                        {t("AI summary", "AI 摘要写了")}
+                      </div>
+                      <div className="mt-1 font-mono text-[26px] sm:text-[30px] font-bold tracking-[-0.03em] text-[#c81e1e] line-through decoration-[#ff3b30]/55 tabular-nums leading-none">
+                        28%
+                      </div>
+                      <div className="mt-1 text-[11px] text-[#7f1d1d]/80">
+                        {t("YoY revenue growth", "营收同比增长")}
+                      </div>
+                    </div>
+
+                    <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#f5f5f7] text-[#6e6e73]">
+                      <ArrowRight className="h-4 w-4" />
+                    </div>
+
+                    <div className="rounded-[16px] border border-[#34c759]/28 bg-[#34c759]/[0.08] px-3.5 py-3">
+                      <div className="text-[10.5px] font-semibold uppercase tracking-[0.04em] text-[#15803d]">
+                        {t("Source, page 1", "原文第 1 页")}
+                      </div>
+                      <div className="mt-1 font-mono text-[26px] sm:text-[30px] font-bold tracking-[-0.03em] text-[#15803d] tabular-nums leading-none">
+                        18%
+                      </div>
+                      <div className="mt-1 text-[11px] text-[#14532d]/80">
+                        {t("Verified verbatim", "原文原句核实")}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Verbatim Page 1 Excerpt */}
+                  <div className="rounded-[14px] border border-black/[0.06] bg-[#f5f5f7]/80 px-3.5 py-3 space-y-1">
+                    <div className="flex items-center justify-between text-[10.5px] font-medium text-[#6e6e73]">
+                      <span>
+                        {t(
+                          "Page 1 · Verbatim PDF excerpt",
+                          "第 1 页 · 原文原句定位"
+                        )}
+                      </span>
+                      <span className="font-mono text-[#86868b]">p.1 / 3</span>
+                    </div>
+                    <p className="text-[12px] leading-[1.55] text-[#1d1d1f]">
+                      “Total Q3 revenue reached $4.2 billion, representing{" "}
+                      <mark className="rounded bg-[#ff3b30]/15 px-1 py-0.5 font-semibold text-[#991b1b]">
+                        18% year-over-year growth
+                      </mark>{" "}
+                      compared with $3.56 billion in Q3 2025.”
+                    </p>
+                  </div>
+
+                  {/* Issues-First Summary Strip */}
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#ff3b30]/10 px-2.5 py-1 text-[#c81e1e] tabular-nums">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#ff3b30]" />
+                      {t("2 Contradicted", "2 处与原文矛盾")}
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#af52de]/10 px-2.5 py-1 text-[#7e22ce] tabular-nums">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#af52de]" />
+                      {t("3 Missing from summary", "3 处原文遗漏")}
+                    </span>
+                    <span className="inline-flex items-center gap-1 rounded-full bg-black/[0.055] px-2.5 py-1 text-[#424245] tabular-nums">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#8e8e93]" />
+                      {t("1 No evidence found", "1 处缺少证据")}
+                    </span>
+                  </div>
+
+                  {/* Interactive Footer Cue */}
+                  <div className="flex items-center justify-between border-t border-black/[0.06] pt-3 text-[11.5px]">
+                    <span className="text-[#86868b]">
+                      {t(
+                        "Sample result · Click to run & edit 28% → 18%",
+                        "真实样例结果 · 点此运行并亲手把 28% 改成 18%"
+                      )}
+                    </span>
+                    <span className="inline-flex items-center gap-1 font-semibold text-[#0071e3] group-hover:translate-x-0.5 transition-transform shrink-0">
+                      {t("Open live", "立即运行")}
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </span>
+                  </div>
+                </button>
               </div>
             </section>
 
@@ -1560,6 +1652,53 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
                   />
                 ) : (
                   <>
+                    {singleEditDelta && (
+                      <div
+                        role="status"
+                        className="rounded-[18px] border border-[#34c759]/30 bg-[#34c759]/[0.08] px-4 py-3 text-[12.5px] text-[#14532d] flex flex-wrap items-center justify-between gap-2.5 animate-apple-fade-up"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="font-semibold flex flex-wrap items-center gap-1.5">
+                            <Check className="h-3.5 w-3.5 text-[#15803d] shrink-0" strokeWidth={2.5} />
+                            <span>
+                              {t(
+                                `Updated 28% → 18%: this claim flipped Contradicted → Supported (Trust Score ${singleEditDelta.prevScore} → ${singleEditDelta.newScore}).`,
+                                `已将 28% 改为 18%：该条判定从「与原文矛盾」变为「原文已证实」（可信度 ${singleEditDelta.prevScore} → ${singleEditDelta.newScore}）。`
+                              )}
+                            </span>
+                          </div>
+                          <p className="text-[11.5px] text-[#15803d]/90">
+                            {t(
+                              "Only that one number changed — the other issues (72.4% margin, missing evidence, and omissions) stayed intact.",
+                              "仅修改了这一处数字，其余问题（72.4% 毛利率、缺少证据与遗漏项）均保持原样。"
+                            )}
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={singleFixLoading}
+                          onClick={() => void handleResetSingleNumberDemo()}
+                          className="inline-flex items-center gap-1 rounded-full border border-[#34c759]/35 bg-white px-3 py-1 text-[11.5px] font-medium text-[#15803d] hover:bg-[#34c759]/10 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+                        >
+                          {singleFixLoading ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <RotateCcw className="h-3 w-3" />
+                          )}
+                          <span>{t("Reset to 28%", "还原为 28%")}</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {!isDesktop && (
+                      <p className="text-[11.5px] text-[#6e6e73] px-1">
+                        {t(
+                          "Tap any issue card to expand its highlighted source page inline.",
+                          "点击任意问题卡片，即可在下方直接展开对应的原文高亮页。"
+                        )}
+                      </p>
+                    )}
+
                     {activeFilter !== "OMISSIONS" && (
                       <div className="space-y-2.5">
                         {filteredClaims.length === 0 ? (
@@ -1574,20 +1713,55 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
                             </button>
                           </div>
                         ) : (
-                          filteredClaims.map((claim) => (
-                            <ClaimCard
-                              key={claim.id}
-                              claim={claim}
-                              isSelected={
-                                selectedCitation === null &&
-                                selectedOmissionId === null &&
-                                claim.id === selectedClaimId
-                              }
-                              onSelect={handleSelectClaim}
-                              feedback={feedbackMap[`${audit.audit_id}:claim:${claim.id}`]}
-                              onFeedback={handleSubmitFeedback}
-                            />
-                          ))
+                          filteredClaims.map((claim) => {
+                            const isCardSelected =
+                              selectedCitation === null &&
+                              selectedOmissionId === null &&
+                              claim.id === selectedClaimId;
+                            const showSingleFix = isEarnings28Claim(audit, claim);
+                            const isJustFlipped =
+                              singleEditDelta?.flippedClaimId === claim.id &&
+                              claim.verdict === "SUPPORTED";
+                            return (
+                              <ClaimCard
+                                key={claim.id}
+                                claim={claim}
+                                isSelected={isCardSelected}
+                                onSelect={handleSelectClaim}
+                                feedback={feedbackMap[`${audit.audit_id}:claim:${claim.id}`]}
+                                onFeedback={handleSubmitFeedback}
+                                singleFixAction={
+                                  showSingleFix
+                                    ? {
+                                        label: t(
+                                          "Change 28% → 18% & re-verify",
+                                          "改成 18% 并重新核验"
+                                        ),
+                                        loading: singleFixLoading,
+                                        onTrigger: () =>
+                                          void handleSingleNumberFix(claim),
+                                      }
+                                    : undefined
+                                }
+                                justFlippedFrom={isJustFlipped ? "CONTRADICTED" : null}
+                                mobileInlineEvidence={
+                                  !isDesktop && isCardSelected ? (
+                                    <EvidenceViewer
+                                      compact
+                                      auditId={audit.audit_id}
+                                      documentTitle={audit.document_title}
+                                      pageCount={audit.page_count}
+                                      selectedClaim={claim}
+                                      selectedOmission={null}
+                                      selectedCitation={null}
+                                      currentPage={currentPage}
+                                      onPageChange={handleEvidencePageChange}
+                                    />
+                                  ) : undefined
+                                }
+                              />
+                            );
+                          })
                         )}
                       </div>
                     )}
@@ -1597,42 +1771,65 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
                         <div className="flex items-center justify-between px-1.5">
                           <span className="text-[12px] font-semibold tracking-[-0.01em] text-[#7e22ce]">
                             {t(
-                              `Omitted from summary (${visibleOmissions.length})`,
-                              `摘要遗漏的重要条款（${visibleOmissions.length}）`
+                              `In the source, missing from summary (${visibleOmissions.length})`,
+                              `原文有写，摘要遗漏（${visibleOmissions.length}）`
                             )}
                           </span>
                         </div>
-                        {visibleOmissions.map((omission) => (
-                          <OmissionCard
-                            key={omission.id}
-                            omission={omission}
-                            isSelected={
-                              selectedCitation === null && omission.id === selectedOmissionId
-                            }
-                            onSelect={handleSelectOmission}
-                            feedback={feedbackMap[`${audit.audit_id}:omission:${omission.id}`]}
-                            onFeedback={handleSubmitFeedback}
-                          />
-                        ))}
+                        {visibleOmissions.map((omission) => {
+                          const isCardSelected =
+                            selectedCitation === null &&
+                            omission.id === selectedOmissionId;
+                          return (
+                            <OmissionCard
+                              key={omission.id}
+                              omission={omission}
+                              isSelected={isCardSelected}
+                              onSelect={handleSelectOmission}
+                              feedback={
+                                feedbackMap[`${audit.audit_id}:omission:${omission.id}`]
+                              }
+                              onFeedback={handleSubmitFeedback}
+                              mobileInlineEvidence={
+                                !isDesktop && isCardSelected ? (
+                                  <EvidenceViewer
+                                    compact
+                                    auditId={audit.audit_id}
+                                    documentTitle={audit.document_title}
+                                    pageCount={audit.page_count}
+                                    selectedClaim={null}
+                                    selectedOmission={omission}
+                                    selectedCitation={null}
+                                    currentPage={currentPage}
+                                    onPageChange={handleEvidencePageChange}
+                                  />
+                                ) : undefined
+                              }
+                            />
+                          );
+                        })}
                       </div>
                     )}
                   </>
                 )}
               </div>
 
-              {/* Right: Source PDF Viewer (55%) */}
-              <div className="lg:col-span-7">
-                <EvidenceViewer
-                  auditId={audit.audit_id}
-                  documentTitle={audit.document_title}
-                  pageCount={audit.page_count}
-                  selectedClaim={selectedClaim}
-                  selectedOmission={selectedOmission}
-                  selectedCitation={selectedCitation}
-                  currentPage={currentPage}
-                  onPageChange={setCurrentPage}
-                />
-              </div>
+              {/* Right: Source PDF Viewer (55% on desktop; also shown on mobile Ask tab) */}
+              {(isDesktop || activeWorkspaceTab === "ask" || (!selectedClaim && !selectedOmission)) && (
+                <div className="lg:col-span-7">
+                  <EvidenceViewer
+                    compact={!isDesktop}
+                    auditId={audit.audit_id}
+                    documentTitle={audit.document_title}
+                    pageCount={audit.page_count}
+                    selectedClaim={selectedClaim}
+                    selectedOmission={selectedOmission}
+                    selectedCitation={selectedCitation}
+                    currentPage={currentPage}
+                    onPageChange={handleEvidencePageChange}
+                  />
+                </div>
+              )}
             </div>
           </div>
         )}

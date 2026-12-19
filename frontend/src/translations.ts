@@ -252,6 +252,53 @@ export const FR_TRANSLATIONS: Record<string, string> = {
   "Scoring both…": "Évaluation des deux…",
   "Start AI Battle": "Lancer le duel IA",
   "Run Audit": "Lancer l'audit",
+
+  // Proof-first hero, plain-language verdicts, single-number re-verify
+  "against the source.": "face à la source.",
+  "See every altered number, unsupported claim, and omitted clause — anchored directly to the original page in your earnings report, paper, or contract.":
+    "Repérez chaque chiffre modifié, affirmation non étayée et clause omise — ancrés directement sur la page d'origine de votre rapport, étude ou contrat.",
+  "Try the 28% vs. 18% demo": "Essayer la démo 28 % vs 18 %",
+  "Audit my document": "Vérifier mon document",
+  "Paste link or text": "Coller un lien ou du texte",
+  "Meridian Q3 2026 Earnings": "Résultats T3 2026 de Meridian",
+  "Page 1 verified": "Page 1 vérifiée",
+  "AI summary": "Résumé IA",
+  "Source, page 1": "Source, page 1",
+  "YoY revenue growth": "Croissance annuelle du chiffre d'affaires",
+  "Verified verbatim": "Vérifié mot pour mot",
+  "Page 1 · Verbatim PDF excerpt": "Page 1 · Extrait PDF mot pour mot",
+  "2 Contradicted": "2 contredites",
+  "3 Missing from summary": "3 absentes du résumé",
+  "1 No evidence found": "1 sans preuve trouvée",
+  "Sample result · Click to run & edit 28% → 18%":
+    "Résultat d'exemple · Cliquez pour lancer et modifier 28 % → 18 %",
+  "Open live": "Ouvrir en direct",
+  "Contradicted → Supported": "Contredit → Confirmé",
+  "No evidence found": "Aucune preuve trouvée",
+  "Needs manual review": "Relecture manuelle requise",
+  "Missing from summary": "Absent du résumé",
+  "In the source, missing from summary": "Dans la source, absent du résumé",
+  "Change 28% → 18% & re-verify": "Remplacer 28 % → 18 % et revérifier",
+  "Reset to 28%": "Revenir à 28 %",
+  "Tap any issue card to expand its highlighted source page inline.":
+    "Touchez une carte pour afficher en dessous la page source surlignée.",
+  "Weighted index · not a probability": "Indice pondéré · pas une probabilité",
+  "All checked claims match the source": "Toutes les affirmations vérifiées correspondent à la source",
+  "Click any item to jump straight to the source page":
+    "Cliquez sur un élément pour accéder directement à la page source",
+  "Share report": "Partager le rapport",
+  "Before you create a link": "Avant de créer un lien",
+  "Where your data goes:": "Où vont vos données :",
+  "Not found in this document — this means no supporting quote was located, not necessarily that it is false.":
+    "Introuvable dans ce document — aucune citation à l'appui n'a été localisée, ce qui ne signifie pas forcément que l'affirmation soit fausse.",
+  "Extraction or citation anchoring was uncertain — check this passage directly on the source page.":
+    "L'extraction ou l'ancrage de la citation est incertain — vérifiez ce passage directement sur la page source.",
+  "Weighted summary index — not an accuracy percentage or probability that the text is true.":
+    "Indice de synthèse pondéré — ce n'est ni un pourcentage d'exactitude ni la probabilité que le texte soit vrai.",
+  "Offline privacy mode is enabled: document text stays on this machine, outbound URL fetching is disabled, and session cache expires automatically after 60 minutes.":
+    "Mode confidentialité hors ligne activé : le texte reste sur cette machine, la récupération d'URL externes est désactivée et le cache de session expire après 60 minutes.",
+  "Extracted document text and summary are sent to our server-side verification model solely to check your claims (or to your own endpoint if BYOK is set). No login or permanent document database — session files stay in temporary cache for up to 60 minutes (for follow-ups & annotated PDF export), then expire automatically.":
+    "Le texte extrait et le résumé sont envoyés au modèle de vérification côté serveur uniquement pour contrôler vos affirmations (ou à votre propre point d'accès si BYOK est configuré). Pas de connexion ni de base documentaire permanente — les fichiers de session restent en cache temporaire jusqu'à 60 minutes (questions de suivi et export PDF annoté), puis expirent automatiquement.",
 };
 
 export const ES_TRANSLATIONS: Record<string, string> = {
@@ -500,6 +547,53 @@ export const ES_TRANSLATIONS: Record<string, string> = {
   "Scoring both…": "Evaluando ambos…",
   "Start AI Battle": "Iniciar duelo IA",
   "Run Audit": "Ejecutar auditoría",
+
+  // Proof-first hero, plain-language verdicts, single-number re-verify
+  "against the source.": "frente a la fuente.",
+  "See every altered number, unsupported claim, and omitted clause — anchored directly to the original page in your earnings report, paper, or contract.":
+    "Detecta cada cifra alterada, afirmación sin respaldo y cláusula omitida, ancladas directamente a la página original de tu informe, estudio o contrato.",
+  "Try the 28% vs. 18% demo": "Probar la demo 28 % vs. 18 %",
+  "Audit my document": "Auditar mi documento",
+  "Paste link or text": "Pegar enlace o texto",
+  "Meridian Q3 2026 Earnings": "Resultados del T3 2026 de Meridian",
+  "Page 1 verified": "Página 1 verificada",
+  "AI summary": "Resumen de IA",
+  "Source, page 1": "Fuente, página 1",
+  "YoY revenue growth": "Crecimiento interanual de ingresos",
+  "Verified verbatim": "Verificado textualmente",
+  "Page 1 · Verbatim PDF excerpt": "Página 1 · Extracto textual del PDF",
+  "2 Contradicted": "2 contradichas",
+  "3 Missing from summary": "3 omitidas en el resumen",
+  "1 No evidence found": "1 sin evidencia",
+  "Sample result · Click to run & edit 28% → 18%":
+    "Resultado de ejemplo · Haz clic para ejecutar y editar 28 % → 18 %",
+  "Open live": "Abrir en vivo",
+  "Contradicted → Supported": "Contradicho → Respaldado",
+  "No evidence found": "Sin evidencia encontrada",
+  "Needs manual review": "Requiere revisión manual",
+  "Missing from summary": "Omitido en el resumen",
+  "In the source, missing from summary": "En la fuente, omitido en el resumen",
+  "Change 28% → 18% & re-verify": "Cambiar 28 % → 18 % y reverificar",
+  "Reset to 28%": "Volver a 28 %",
+  "Tap any issue card to expand its highlighted source page inline.":
+    "Toca una tarjeta para ver debajo la página de origen resaltada.",
+  "Weighted index · not a probability": "Índice ponderado · no es una probabilidad",
+  "All checked claims match the source": "Todas las afirmaciones verificadas coinciden con la fuente",
+  "Click any item to jump straight to the source page":
+    "Haz clic en un elemento para ir directo a la página de origen",
+  "Share report": "Compartir informe",
+  "Before you create a link": "Antes de crear un enlace",
+  "Where your data goes:": "Adónde van tus datos:",
+  "Not found in this document — this means no supporting quote was located, not necessarily that it is false.":
+    "No se encontró en este documento: no se localizó ninguna cita de respaldo, lo que no implica necesariamente que sea falso.",
+  "Extraction or citation anchoring was uncertain — check this passage directly on the source page.":
+    "La extracción o el anclaje de la cita era incierto: revisa este pasaje directamente en la página de origen.",
+  "Weighted summary index — not an accuracy percentage or probability that the text is true.":
+    "Índice de resumen ponderado: no es un porcentaje de exactitud ni la probabilidad de que el texto sea cierto.",
+  "Offline privacy mode is enabled: document text stays on this machine, outbound URL fetching is disabled, and session cache expires automatically after 60 minutes.":
+    "Modo de privacidad sin conexión activado: el texto permanece en este equipo, la descarga de URL externas está desactivada y la caché de sesión caduca a los 60 minutos.",
+  "Extracted document text and summary are sent to our server-side verification model solely to check your claims (or to your own endpoint if BYOK is set). No login or permanent document database — session files stay in temporary cache for up to 60 minutes (for follow-ups & annotated PDF export), then expire automatically.":
+    "El texto extraído y el resumen se envían al modelo de verificación del servidor únicamente para comprobar tus afirmaciones (o a tu propio endpoint si usas BYOK). Sin inicio de sesión ni base documental permanente: los archivos de sesión permanecen en caché temporal hasta 60 minutos (para preguntas y exportación de PDF anotado), y luego caducan.",
 };
 
 interface DynamicRule {

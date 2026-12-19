@@ -1,4 +1,5 @@
-import { ArrowRight, Check } from "lucide-react";
+import type { ReactNode } from "react";
+import { ArrowRight, Check, Loader2, Sparkles } from "lucide-react";
 import { useI18n } from "../i18n";
 import type {
   AuditedClaim,
@@ -8,12 +9,21 @@ import type {
 } from "../types";
 import { FeedbackBar } from "./FeedbackBar";
 
+export interface SingleFixAction {
+  label: string;
+  loading?: boolean;
+  onTrigger: () => void;
+}
+
 interface ClaimCardProps {
   claim: AuditedClaim;
   isSelected: boolean;
   onSelect: (claim: AuditedClaim) => void;
   feedback?: FeedbackRecordState;
   onFeedback?: (submission: FeedbackSubmission) => Promise<void>;
+  singleFixAction?: SingleFixAction;
+  justFlippedFrom?: Verdict | null;
+  mobileInlineEvidence?: ReactNode;
 }
 
 const VERDICT_META: Record<
@@ -59,8 +69,8 @@ const VERDICT_META: Record<
       "bg-white border-[#ff9500]/45 ring-2 ring-[#ff9500]/16 shadow-[0_8px_24px_-12px_rgba(255,149,0,0.22)]",
   },
   UNSUPPORTED: {
-    label: "Unsupported",
-    labelZh: "无原文依据",
+    label: "No evidence found",
+    labelZh: "原文未找到依据",
     dot: "bg-[#8e8e93]",
     pillBg: "bg-black/[0.055]",
     pillText: "text-[#424245]",
@@ -69,8 +79,8 @@ const VERDICT_META: Record<
       "bg-white border-black/20 ring-2 ring-black/[0.06] shadow-[0_8px_24px_-14px_rgba(0,0,0,0.16)]",
   },
   NEEDS_REVIEW: {
-    label: "Needs review",
-    labelZh: "待复核",
+    label: "Needs manual review",
+    labelZh: "需人工复核",
     dot: "bg-[#ff9500]",
     pillBg: "bg-[#ff9500]/12",
     pillText: "text-[#b45309]",
@@ -96,6 +106,9 @@ export function ClaimCard({
   onSelect,
   feedback,
   onFeedback,
+  singleFixAction,
+  justFlippedFrom = null,
+  mobileInlineEvidence,
 }: ClaimCardProps) {
   const { t } = useI18n();
   const meta = VERDICT_META[claim.verdict];
@@ -138,13 +151,21 @@ export function ClaimCard({
 
       <div className="pl-5 pr-4 py-4 space-y-2.5">
         {/* Top Row: Verdict Pill + Verified Page Citation */}
-        <div className="flex items-center justify-between gap-2 text-[11.5px]">
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-medium ${meta.pillBg} ${meta.pillText}`}
-          >
-            <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
-            {t(meta.label, meta.labelZh)}
-          </span>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+          <div className="inline-flex flex-wrap items-center gap-1.5">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-medium ${meta.pillBg} ${meta.pillText}`}
+            >
+              <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
+              {t(meta.label, meta.labelZh)}
+            </span>
+            {justFlippedFrom === "CONTRADICTED" && claim.verdict === "SUPPORTED" && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#34c759]/18 px-2.5 py-0.5 text-[11px] font-semibold text-[#15803d]">
+                <Check className="h-3 w-3" strokeWidth={2.5} />
+                {t("Contradicted → Supported", "由矛盾变为已证实")}
+              </span>
+            )}
+          </div>
 
           {claim.citation_verified && claim.page_number !== null ? (
             <span
@@ -199,6 +220,45 @@ export function ClaimCard({
           {claim.explanation}
         </p>
 
+        {claim.verdict === "UNSUPPORTED" && (
+          <p className="text-[11.5px] leading-snug text-[#86868b]">
+            {t(
+              "Not found in this document — this means no supporting quote was located, not necessarily that it is false.",
+              "原文中未检索到支撑句——这表示文档里找不到依据，并不一定代表该说法为假。"
+            )}
+          </p>
+        )}
+
+        {claim.verdict === "NEEDS_REVIEW" && (
+          <p className="text-[11.5px] leading-snug text-[#92400e]">
+            {t(
+              "Extraction or citation anchoring was uncertain — check this passage directly on the source page.",
+              "扫描或引用锚定存在不确定性——建议直接对照原文页人工复核。"
+            )}
+          </p>
+        )}
+
+        {singleFixAction && (
+          <div className="pt-0.5">
+            <button
+              type="button"
+              disabled={singleFixAction.loading}
+              onClick={(e) => {
+                e.stopPropagation();
+                singleFixAction.onTrigger();
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#0071e3] px-3.5 py-1.5 text-[12px] font-medium text-white shadow-[0_2px_8px_-2px_rgba(0,113,227,0.45)] hover:bg-[#0077ed] active:scale-[0.98] transition-all cursor-pointer disabled:opacity-55"
+            >
+              {singleFixAction.loading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" />
+              )}
+              <span>{singleFixAction.label}</span>
+            </button>
+          </div>
+        )}
+
         {onFeedback && (
           <FeedbackBar
             itemId={claim.id}
@@ -207,6 +267,15 @@ export function ClaimCard({
             value={feedback}
             onSubmit={onFeedback}
           />
+        )}
+
+        {isSelected && mobileInlineEvidence && (
+          <div
+            className="lg:hidden pt-3 mt-2 border-t border-black/[0.07]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {mobileInlineEvidence}
+          </div>
         )}
       </div>
     </div>

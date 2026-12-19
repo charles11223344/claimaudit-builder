@@ -18,7 +18,7 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, AsyncGenerator, Optional
+from typing import Any, AsyncGenerator, Literal, Optional
 from urllib.parse import urlparse
 
 import httpx
@@ -26,7 +26,7 @@ from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, 
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from .config import settings
 from .doc_converters import (
@@ -614,6 +614,25 @@ class AdoptionMetricsResponse(BaseModel):
     returning_auditors: int
     persistent: bool
     backend: str
+    funnel_sample_clicked: int = 0
+    funnel_evidence_opened: int = 0
+    funnel_custom_audit_started: int = 0
+    funnel_unique_sample_clickers: int = 0
+    funnel_unique_evidence_openers: int = 0
+    funnel_unique_custom_auditors: int = 0
+
+
+class FunnelEventRequest(BaseModel):
+    """Strictly action-only funnel ping (forbids filenames, document text, or extra fields)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    event: Literal["sample_clicked", "evidence_opened", "custom_audit_started"]
+
+
+class FunnelEventResponse(BaseModel):
+    accepted: bool
+    recorded: bool
 
 
 class ShipmasOptInRequest(BaseModel):
@@ -635,6 +654,12 @@ def _to_adoption_metrics_response(snap: AdoptionMetricsSnapshot) -> AdoptionMetr
         returning_auditors=snap.returning_auditors,
         persistent=snap.persistent,
         backend=snap.backend,
+        funnel_sample_clicked=snap.funnel_sample_clicked,
+        funnel_evidence_opened=snap.funnel_evidence_opened,
+        funnel_custom_audit_started=snap.funnel_custom_audit_started,
+        funnel_unique_sample_clickers=snap.funnel_unique_sample_clickers,
+        funnel_unique_evidence_openers=snap.funnel_unique_evidence_openers,
+        funnel_unique_custom_auditors=snap.funnel_unique_custom_auditors,
     )
 
 
@@ -1776,6 +1801,29 @@ async def get_adoption_metrics(response: Response) -> AdoptionMetricsResponse:
     response.headers["Cache-Control"] = "no-store"
     snap = await visitor_stats.get_adoption_metrics(enabled=_visitor_counter_enabled())
     return _to_adoption_metrics_response(snap)
+
+
+@app.post("/api/funnel", response_model=FunnelEventResponse)
+async def record_funnel_action(
+    payload: FunnelEventRequest,
+    request: Request,
+    response: Response,
+) -> FunnelEventResponse:
+    """Record one anonymous action-only funnel step (sample_clicked -> evidence_opened -> custom_audit_started)."""
+    response.headers["Cache-Control"] = "no-store"
+    enabled = _visitor_counter_enabled()
+    if not enabled:
+        return FunnelEventResponse(accepted=True, recorded=False)
+    visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
+    if is_new_cookie:
+        _attach_visitor_cookie(response, visitor_id, request)
+    recorded = await visitor_stats.record_funnel_event(
+        event=payload.event,
+        visitor_id=visitor_id,
+        user_agent=request.headers.get("user-agent"),
+        enabled=True,
+    )
+    return FunnelEventResponse(accepted=True, recorded=recorded)
 
 
 @app.get("/api/benchmarks")

@@ -1709,9 +1709,10 @@ def _mock_decompose_claims(summary_text: str, max_claims: int = 25) -> list[RawD
     for sent in sentences:
         s_low = sent.lower()
         # Split Meridian's compound revenue/growth sentence into two atomic claims
-        if "$4.2 billion" in s_low and "28%" in s_low and "meridian" in s_low:
+        if "$4.2 billion" in s_low and "meridian" in s_low and ("28%" in s_low or "18%" in s_low):
+            growth_pct = "28%" if "28%" in s_low else "18%"
             atomic_texts.append("Meridian Cloud Systems reported total Q3 2026 revenue of $4.2 billion.")
-            atomic_texts.append("Q3 2026 revenue grew 28% year-over-year.")
+            atomic_texts.append(f"Q3 2026 revenue grew {growth_pct} year-over-year.")
             continue
         # Split Meridian's ARR + customer count sentence
         if "$2.9 billion" in s_low and "312" in s_low:
@@ -1768,7 +1769,7 @@ def _mock_sample_proposal(
 
     # --- Pack 1: Meridian Cloud Systems Earnings ---
     if "meridian cloud systems" in doc_text:
-        if "$4.2 billion" in c_low and "28%" not in c_low:
+        if "$4.2 billion" in c_low and "28%" not in c_low and "18%" not in c_low:
             return RawLLMVerification(
                 id=claim.id,
                 claim_text=claim.claim_text,
@@ -1791,6 +1792,20 @@ def _mock_sample_proposal(
                 page_number=1,
                 evidence_quote="Total Q3 revenue reached $4.2 billion, representing 18% year-over-year growth",
                 explanation="Source reports 18% year-over-year revenue growth, not 28%.",
+            )
+        if "18%" in c_low and (
+            "revenue" in c_low or "growth" in c_low or "grew" in c_low or "yoy" in c_low
+        ):
+            return RawLLMVerification(
+                id=claim.id,
+                claim_text=claim.claim_text,
+                claim_type=ClaimType.NUMERIC,
+                verdict=Verdict.SUPPORTED,
+                claimed_value="18% YoY",
+                source_value="18% YoY",
+                page_number=1,
+                evidence_quote="Total Q3 revenue reached $4.2 billion, representing 18% year-over-year growth",
+                explanation="Source confirms 18% year-over-year revenue growth on Page 1.",
             )
         if "$2.9 billion" in c_low and "24%" in c_low:
             return RawLLMVerification(

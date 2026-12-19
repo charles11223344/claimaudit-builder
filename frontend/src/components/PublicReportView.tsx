@@ -74,14 +74,14 @@ function verdictPillStyle(verdict: Verdict): {
     case "UNSUPPORTED":
       return {
         bg: "bg-black/[0.07] text-[#424245]",
-        label: "UNSUPPORTED",
-        labelZh: "原文无依据",
+        label: "No evidence found",
+        labelZh: "原文未找到依据",
       };
     case "NEEDS_REVIEW":
       return {
         bg: "bg-[#ff9500]/14 text-[#b45309]",
-        label: "NEEDS REVIEW",
-        labelZh: "待人工复核",
+        label: "Needs manual review",
+        labelZh: "需人工复核",
       };
     case "OPINION":
       return {

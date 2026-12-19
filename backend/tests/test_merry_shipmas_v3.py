@@ -757,3 +757,42 @@ def test_fetchai_uagent_disables_shutdown_inactivation_and_registers_heartbeat(m
     dummy_ctx = types.SimpleNamespace(logger=types.SimpleNamespace(warning=lambda *a, **k: None))
     asyncio.run(agent._interval_fn(dummy_ctx))
     assert status_calls == [True]
+
+
+def test_earnings_sample_single_number_reaudit_flips_only_28_to_18(isolated_env):
+    """Editing only 28% -> 18% in the Tech Earnings sample flips that single claim to SUPPORTED
+    while preserving the 72.4% vs 64.2% contradiction, unsupported claim, and all 3 omissions."""
+    client = TestClient(isolated_env)
+    initial = client.post("/api/audit", data={"sample_id": "earnings_q3", "provider": "mock"})
+    assert initial.status_code == 200
+    before = initial.json()
+    assert before["counts"]["contradicted"] == 2
+    assert before["counts"]["unsupported"] == 1
+    assert len(before["omissions"]) == 3
+    assert "28%" in before["summary_text"]
+
+    edited_summary = before["summary_text"].replace("28%", "18%", 1)
+    assert edited_summary != before["summary_text"]
+
+    reaudit = client.post(
+        f"/api/audit/{before['audit_id']}/reaudit",
+        json={"summary_text": edited_summary},
+    )
+    assert reaudit.status_code == 200
+    after = reaudit.json()
+
+    # Only the 28% -> 18% claim flipped from CONTRADICTED to SUPPORTED
+    assert after["counts"]["contradicted"] == 1
+    assert after["counts"]["supported"] == before["counts"]["supported"] + 1
+    assert after["counts"]["unsupported"] == before["counts"]["unsupported"]
+    assert len(after["omissions"]) == len(before["omissions"])
+    assert after["trust_score"] > before["trust_score"]
+
+    growth_claims = [c for c in after["claims"] if "18%" in c["claim_text"]]
+    assert len(growth_claims) == 1
+    assert growth_claims[0]["verdict"] == "SUPPORTED"
+    assert growth_claims[0]["citation_verified"] is True
+
+    margin_claims = [c for c in after["claims"] if "72.4%" in c["claim_text"]]
+    assert len(margin_claims) == 1
+    assert margin_claims[0]["verdict"] == "CONTRADICTED"

@@ -40,6 +40,7 @@ logger = logging.getLogger(__name__)
 MAX_STORED_DIGESTS = 100_000
 MAX_COOLDOWN_ENTRIES = 10_000
 _UPSTASH_TIMEOUT_SECONDS = 2.5
+VALID_FUNNEL_EVENTS = ("sample_clicked", "evidence_opened", "custom_audit_started")
 
 _BOT_UA_RE = re.compile(
     r"(?:"
@@ -92,6 +93,12 @@ class AdoptionMetricsSnapshot:
     returning_auditors: int
     persistent: bool
     backend: str
+    funnel_sample_clicked: int = 0
+    funnel_evidence_opened: int = 0
+    funnel_custom_audit_started: int = 0
+    funnel_unique_sample_clickers: int = 0
+    funnel_unique_evidence_openers: int = 0
+    funnel_unique_custom_auditors: int = 0
 
 
 class VisitorStatsStore:
@@ -151,6 +158,8 @@ class VisitorStatsStore:
         self._reaudits_completed: int = 0
         self._auditor_digests: set[str] = set()
         self._returning_auditor_digests: set[str] = set()
+        self._funnel_counts: dict[str, int] = {ev: 0 for ev in VALID_FUNNEL_EVENTS}
+        self._funnel_digests: dict[str, set[str]] = {ev: set() for ev in VALID_FUNNEL_EVENTS}
 
         # In-memory anti-spam cooldown maps (monotonic timestamps, keyed by hashed IDs only)
         self._recent_views: dict[str, float] = {}
@@ -267,6 +276,20 @@ class VisitorStatsStore:
                 self._returning_auditor_digests = {
                     str(d)[:24] for d in ret_aud[:MAX_STORED_DIGESTS] if isinstance(d, str) and d
                 }
+            funnel_counts = raw.get("funnel_counts")
+            if isinstance(funnel_counts, dict):
+                for ev in VALID_FUNNEL_EVENTS:
+                    self._funnel_counts[ev] = max(0, int(funnel_counts.get(ev, 0) or 0))
+            funnel_digests = raw.get("funnel_digests")
+            if isinstance(funnel_digests, dict):
+                for ev in VALID_FUNNEL_EVENTS:
+                    vals = funnel_digests.get(ev)
+                    if isinstance(vals, list):
+                        self._funnel_digests[ev] = {
+                            str(d)[:24]
+                            for d in vals[:MAX_STORED_DIGESTS]
+                            if isinstance(d, str) and d
+                        }
             today = self._current_day_key()
             if raw.get("day_key") == today:
                 self._day_key = today
@@ -301,6 +324,8 @@ class VisitorStatsStore:
             "reaudits_completed": self._reaudits_completed,
             "auditor_digests": sorted(self._auditor_digests),
             "returning_auditor_digests": sorted(self._returning_auditor_digests),
+            "funnel_counts": dict(self._funnel_counts),
+            "funnel_digests": {ev: sorted(self._funnel_digests[ev]) for ev in VALID_FUNNEL_EVENTS},
         }
         tmp_path: Optional[str] = None
         try:
@@ -408,6 +433,12 @@ class VisitorStatsStore:
             "reaudits_completed": f"{p}:metrics:reaudits_completed",
             "unique_auditors": f"{p}:metrics:unique_auditors",
             "returning_auditors": f"{p}:metrics:returning_auditors",
+            "funnel_sample_clicked": f"{p}:funnel:sample_clicked:count",
+            "funnel_evidence_opened": f"{p}:funnel:evidence_opened:count",
+            "funnel_custom_audit_started": f"{p}:funnel:custom_audit_started:count",
+            "funnel_unique_sample_clickers": f"{p}:funnel:sample_clicked:unique",
+            "funnel_unique_evidence_openers": f"{p}:funnel:evidence_opened:unique",
+            "funnel_unique_custom_auditors": f"{p}:funnel:custom_audit_started:unique",
         }
 
     async def get_snapshot(self, *, enabled: bool = True) -> VisitorStatsSnapshot:
@@ -578,6 +609,53 @@ class VisitorStatsStore:
             if self._file_path is not None:
                 self._save_file_locked()
 
+    async def record_funnel_event(
+        self,
+        *,
+        event: str,
+        visitor_id: str,
+        user_agent: Optional[str],
+        enabled: bool = True,
+    ) -> bool:
+        """Record one anonymous action-only funnel step (no filenames, text, or raw IDs)."""
+        if not enabled or event not in VALID_FUNNEL_EVENTS:
+            return False
+        if is_bot_user_agent(user_agent):
+            return False
+
+        actor_digest = self._digest("fnl", visitor_id or "anon")
+        count_key_map = {
+            "sample_clicked": "funnel_sample_clicked",
+            "evidence_opened": "funnel_evidence_opened",
+            "custom_audit_started": "funnel_custom_audit_started",
+        }
+        unique_key_map = {
+            "sample_clicked": "funnel_unique_sample_clickers",
+            "evidence_opened": "funnel_unique_evidence_openers",
+            "custom_audit_started": "funnel_unique_custom_auditors",
+        }
+
+        if self.uses_upstash:
+            mk = self._metric_redis_keys()
+            try:
+                await self._upstash_pipeline(
+                    [
+                        ["INCR", mk[count_key_map[event]]],
+                        ["PFADD", mk[unique_key_map[event]], actor_digest],
+                    ]
+                )
+                return True
+            except Exception as exc:
+                logger.warning("Upstash funnel increment failed; recording locally: %s", exc)
+
+        with self._lock:
+            self._funnel_counts[event] = self._funnel_counts.get(event, 0) + 1
+            if len(self._funnel_digests[event]) < MAX_STORED_DIGESTS:
+                self._funnel_digests[event].add(actor_digest)
+            if self._file_path is not None:
+                self._save_file_locked()
+        return True
+
     async def get_adoption_metrics(self, *, enabled: bool = True) -> AdoptionMetricsSnapshot:
         """Read privacy-preserving aggregate visit + audit completion counts."""
         if not enabled:
@@ -614,6 +692,12 @@ class VisitorStatsStore:
                         ["GET", mk["reaudits_completed"]],
                         ["PFCOUNT", mk["unique_auditors"]],
                         ["PFCOUNT", mk["returning_auditors"]],
+                        ["GET", mk["funnel_sample_clicked"]],
+                        ["GET", mk["funnel_evidence_opened"]],
+                        ["GET", mk["funnel_custom_audit_started"]],
+                        ["PFCOUNT", mk["funnel_unique_sample_clickers"]],
+                        ["PFCOUNT", mk["funnel_unique_evidence_openers"]],
+                        ["PFCOUNT", mk["funnel_unique_custom_auditors"]],
                     ]
                 )
                 return AdoptionMetricsSnapshot(
@@ -630,6 +714,12 @@ class VisitorStatsStore:
                     returning_auditors=self._safe_int(res[9]),
                     persistent=True,
                     backend="upstash",
+                    funnel_sample_clicked=self._safe_int(res[10]),
+                    funnel_evidence_opened=self._safe_int(res[11]),
+                    funnel_custom_audit_started=self._safe_int(res[12]),
+                    funnel_unique_sample_clickers=self._safe_int(res[13]),
+                    funnel_unique_evidence_openers=self._safe_int(res[14]),
+                    funnel_unique_custom_auditors=self._safe_int(res[15]),
                 )
             except Exception as exc:
                 logger.warning("Upstash metrics read failed; falling back locally: %s", exc)
@@ -651,6 +741,12 @@ class VisitorStatsStore:
                 returning_auditors=len(self._returning_auditor_digests),
                 persistent=persisted,
                 backend="file" if persisted else "memory",
+                funnel_sample_clicked=self._funnel_counts["sample_clicked"],
+                funnel_evidence_opened=self._funnel_counts["evidence_opened"],
+                funnel_custom_audit_started=self._funnel_counts["custom_audit_started"],
+                funnel_unique_sample_clickers=len(self._funnel_digests["sample_clicked"]),
+                funnel_unique_evidence_openers=len(self._funnel_digests["evidence_opened"]),
+                funnel_unique_custom_auditors=len(self._funnel_digests["custom_audit_started"]),
             )
 
     def reset(self) -> None:
@@ -670,5 +766,7 @@ class VisitorStatsStore:
             self._reaudits_completed = 0
             self._auditor_digests.clear()
             self._returning_auditor_digests.clear()
+            self._funnel_counts = {ev: 0 for ev in VALID_FUNNEL_EVENTS}
+            self._funnel_digests = {ev: set() for ev in VALID_FUNNEL_EVENTS}
             self._recent_views.clear()
             self._recent_new_cookie_ips.clear()

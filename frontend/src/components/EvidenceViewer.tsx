@@ -22,6 +22,7 @@ interface EvidenceViewerProps {
   selectedCitation?: AskCitation | null;
   currentPage: number;
   onPageChange: (page: number) => void;
+  compact?: boolean;
 }
 
 type HighlightTone = Verdict | "OMISSION" | "ASK";
@@ -86,6 +87,7 @@ export function EvidenceViewer({
   selectedCitation = null,
   currentPage,
   onPageChange,
+  compact = false,
 }: EvidenceViewerProps) {
   const { t } = useI18n();
   const [imageUrl, setImageUrl] = useState<string | null>(null);
@@ -93,7 +95,7 @@ export function EvidenceViewer({
   const [error, setError] = useState<string | null>(null);
   const [highlightApplied, setHighlightApplied] = useState<boolean>(false);
   const [zoomIndex, setZoomIndex] = useState<number>(0);
-  const [excerptOpen, setExcerptOpen] = useState<boolean>(false);
+  const [excerptOpen, setExcerptOpen] = useState<boolean>(compact);
   const [retryCounter, setRetryCounter] = useState<number>(0);
 
   const activeCitationMatchesPage = Boolean(
@@ -199,7 +201,13 @@ export function EvidenceViewer({
       : selectedClaim?.evidence_quote ?? null;
 
   return (
-    <div className="apple-surface flex flex-col rounded-[22px] overflow-hidden lg:sticky lg:top-[72px]">
+    <div
+      className={
+        compact
+          ? "flex flex-col rounded-[16px] border border-black/[0.08] bg-white overflow-hidden"
+          : "apple-surface flex flex-col rounded-[22px] overflow-hidden lg:sticky lg:top-[72px]"
+      }
+    >
       {/* macOS Preview-style Single-Row Toolbar */}
       <div className="flex items-center justify-between gap-2 border-b border-black/[0.06] bg-white/85 backdrop-blur-md px-4 py-2.5">
         <div className="flex items-center gap-2">
@@ -266,7 +274,13 @@ export function EvidenceViewer({
       </div>
 
       {/* Rendered PDF Page Canvas */}
-      <div className="relative bg-[#ebebf0]/80 p-4 sm:p-5 overflow-auto max-h-[72vh] min-h-[420px] flex justify-center items-start">
+      <div
+        className={`relative bg-[#ebebf0]/80 overflow-auto flex justify-center items-start ${
+          compact
+            ? "p-3 max-h-[48vh] min-h-[240px]"
+            : "p-4 sm:p-5 max-h-[72vh] min-h-[420px]"
+        }`}
+      >
         {loading && (
           <div className="w-full max-w-[680px] aspect-[8.5/11] rounded-xl bg-white p-6 flex flex-col gap-3 shadow-[0_4px_20px_rgba(0,0,0,0.06)]">
             <div className="h-7 w-2/3 rounded-lg animate-shimmer" />

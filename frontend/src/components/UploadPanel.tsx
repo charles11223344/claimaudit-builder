@@ -1520,6 +1520,22 @@ export function UploadPanel({
             </div>
           )}
 
+          {/* Clear pre-upload data handling & retention disclosure (aligned with actual backend implementation) */}
+          <div className="rounded-2xl border border-[#34c759]/20 bg-[#34c759]/[0.055] px-3.5 py-2.5 text-[11.5px] leading-relaxed text-[#14532d]">
+            <span className="font-semibold text-[#14532d]">
+              {t("Where your data goes:", "数据流向与保留说明：")}
+            </span>{" "}
+            {urlFetchEnabled
+              ? t(
+                  "Extracted document text and summary are sent to our server-side verification model solely to check your claims (or to your own endpoint if BYOK is set). No login or permanent document database — session files stay in temporary cache for up to 60 minutes (for follow-ups & annotated PDF export), then expire automatically.",
+                  "提取出的文档文本与摘要仅用于本次核验并发送至后端推理接口（若填了 BYOK 则仅发往你的接口）。无需登录、不存永久文档库，会话与文件仅在临时缓存中保留最长 60 分钟（用于追问与导出批注 PDF），到期自动清除。"
+                )
+              : t(
+                  "Offline privacy mode is enabled: document text stays on this machine, outbound URL fetching is disabled, and session cache expires automatically after 60 minutes.",
+                  "当前已开启本地离线隐私模式：文档内容不出本机、已禁用外网链接抓取，临时会话缓存 60 分钟后自动清除。"
+                )}
+          </div>
+
           <div className="flex items-center justify-end gap-2 border-t border-black/[0.06] pt-4 mt-auto">
             <button
               type="button"

@@ -266,6 +266,12 @@ export interface AdoptionMetricsResponse {
   reaudits_completed: number;
   unique_auditors: number;
   returning_auditors: number;
+  funnel_sample_clicked?: number;
+  funnel_evidence_opened?: number;
+  funnel_custom_audit_started?: number;
+  funnel_unique_sample_clickers?: number;
+  funnel_unique_evidence_openers?: number;
+  funnel_unique_custom_auditors?: number;
 }
 
 export interface BenchmarkBucket {

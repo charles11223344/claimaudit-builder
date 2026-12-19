@@ -197,6 +197,26 @@ export async function fetchAdoptionMetrics(): Promise<AdoptionMetricsResponse> {
   return (await res.json()) as AdoptionMetricsResponse;
 }
 
+export type FunnelEventType =
+  | "sample_clicked"
+  | "evidence_opened"
+  | "custom_audit_started";
+
+export function trackFunnelEvent(event: FunnelEventType): void {
+  try {
+    void fetch(`${API_BASE}/api/funnel`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event }),
+      keepalive: true,
+    }).catch(() => {
+      // Never interrupt user workflows if analytics ping fails
+    });
+  } catch {
+    // ignore
+  }
+}
+
 export async function trackVisitOnce(): Promise<VisitorStatsResponse> {
   if (visitStatsInFlight) return visitStatsInFlight;
 

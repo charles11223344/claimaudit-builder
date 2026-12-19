@@ -330,3 +330,59 @@ def test_upstash_redis_pipeline_and_graceful_fallback():
     assert fb.backend == "memory"
     assert fb.unique_visitors == 1
     assert fb.total_views == 1
+
+
+def test_funnel_endpoint_forbids_pii_and_tracks_three_steps(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from backend.app import main as main_mod
+
+    monkeypatch.setattr(main_mod.settings, "offline_privacy_mode", False)
+    monkeypatch.setattr(main_mod.settings, "visitor_counter_enabled", True)
+    main_mod.visitor_stats.reset()
+
+    client = TestClient(main_mod.app)
+    headers = {"User-Agent": "Mozilla/5.0 Chrome/131.0"}
+
+    # Extra fields like filename or document_text must be rejected (422)
+    bad = client.post(
+        "/api/funnel",
+        json={"event": "custom_audit_started", "filename": "secret_contract.pdf"},
+        headers=headers,
+    )
+    assert bad.status_code == 422
+
+    # Valid action-only events increment funnel counters & unique actor sets
+    assert client.post("/api/funnel", json={"event": "sample_clicked"}, headers=headers).json() == {
+        "accepted": True,
+        "recorded": True,
+    }
+    assert client.post("/api/funnel", json={"event": "evidence_opened"}, headers=headers).json() == {
+        "accepted": True,
+        "recorded": True,
+    }
+    assert client.post("/api/funnel", json={"event": "evidence_opened"}, headers=headers).json() == {
+        "accepted": True,
+        "recorded": True,
+    }
+    assert client.post(
+        "/api/funnel", json={"event": "custom_audit_started"}, headers=headers
+    ).json() == {"accepted": True, "recorded": True}
+
+    metrics = client.get("/api/metrics").json()
+    assert metrics["funnel_sample_clicked"] == 1
+    assert metrics["funnel_evidence_opened"] == 2
+    assert metrics["funnel_custom_audit_started"] == 1
+    assert metrics["funnel_unique_sample_clickers"] == 1
+    assert metrics["funnel_unique_evidence_openers"] == 1
+    assert metrics["funnel_unique_custom_auditors"] == 1
+
+    # Bots are ignored
+    bot_res = client.post(
+        "/api/funnel",
+        json={"event": "sample_clicked"},
+        headers={"User-Agent": "Googlebot/2.1"},
+    )
+    assert bot_res.status_code == 200
+    assert bot_res.json()["recorded"] is False
+    assert client.get("/api/metrics").json()["funnel_sample_clicked"] == 1

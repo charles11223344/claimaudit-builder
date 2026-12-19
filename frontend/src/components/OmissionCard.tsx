@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Check } from "lucide-react";
 import { useI18n } from "../i18n";
 import type {
@@ -13,6 +14,7 @@ interface OmissionCardProps {
   onSelect: (omission: VerifiedOmission) => void;
   feedback?: FeedbackRecordState;
   onFeedback?: (submission: FeedbackSubmission) => Promise<void>;
+  mobileInlineEvidence?: ReactNode;
 }
 
 export function OmissionCard({
@@ -21,6 +23,7 @@ export function OmissionCard({
   onSelect,
   feedback,
   onFeedback,
+  mobileInlineEvidence,
 }: OmissionCardProps) {
   const { t } = useI18n();
   return (
@@ -50,11 +53,11 @@ export function OmissionCard({
 
       <div className="pl-5 pr-4 py-4 space-y-2.5">
         {/* Top Row: Omitted Pill + Verified Page */}
-        <div className="flex items-center justify-between gap-2 text-[11.5px]">
-          <div className="inline-flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+          <div className="inline-flex flex-wrap items-center gap-1.5">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-[#af52de]/12 px-2.5 py-0.5 font-medium text-[#7e22ce]">
               <span className="h-1.5 w-1.5 rounded-full bg-[#af52de]" />
-              {t("Omitted", "遗漏风险")}
+              {t("In the source, missing from summary", "原文有写，摘要遗漏")}
             </span>
             {omission.severity === "HIGH" && (
               <span className="text-[11px] font-medium text-[#c81e1e]">
@@ -105,6 +108,15 @@ export function OmissionCard({
             value={feedback}
             onSubmit={onFeedback}
           />
+        )}
+
+        {isSelected && mobileInlineEvidence && (
+          <div
+            className="lg:hidden pt-3 mt-2 border-t border-black/[0.07]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {mobileInlineEvidence}
+          </div>
         )}
       </div>
     </div>
