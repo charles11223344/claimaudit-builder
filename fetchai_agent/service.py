@@ -45,6 +45,7 @@ _SAMPLE_ALIASES: dict[str, str] = {
 CommandAction = Literal[
     "help",
     "reset",
+    "search_audit",
     "audit_url",
     "audit_text",
     "audit_demo",
@@ -129,6 +130,8 @@ class ParsedCommand:
     source_text: Optional[str] = None
     summary_text: Optional[str] = None
     question: Optional[str] = None
+    search_query: Optional[str] = None
+    source_hint: Optional[str] = None
     sample_id: Optional[str] = None
     lens: str = "general"
     provider: Optional[str] = None
@@ -680,6 +683,14 @@ class ClaimAuditAgentService:
             )
             return AgentResponse(markdown=msg, ok=True, action="reset")
 
+        if cmd.action == "search_audit":
+            return await self._run_search_audit(
+                client,
+                sender_id=sender_id,
+                cmd=cmd,
+                provider=effective_provider,
+                force_live=effective_force_live,
+            )
         if cmd.action in {"audit_url", "audit_text", "audit_demo"}:
             return await self._run_audit(
                 client,
@@ -834,6 +845,8 @@ class ClaimAuditAgentService:
                         source_text=route.get("source_text"),
                         summary_text=route.get("summary_text"),
                         question=route.get("question"),
+                        search_query=route.get("search_query"),
+                        source_hint=route.get("source_hint"),
                         lens=route.get("lens") or cmd.lens,
                         provider=effective_provider,
                         force_live=effective_force_live,
@@ -885,6 +898,64 @@ class ClaimAuditAgentService:
                 action=cmd.action,
                 error_code="upstream_unreachable",
             )
+
+    async def _run_search_audit(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        sender_id: str,
+        cmd: ParsedCommand,
+        provider: Optional[str],
+        force_live: bool,
+    ) -> AgentResponse:
+        query = (cmd.search_query or cmd.summary_text or "").strip()
+        if len(query) < 3:
+            return AgentResponse(
+                markdown="Please include a company name, paper title, or claim to search and verify.",
+                ok=False,
+                action="search_audit",
+                error_code="query_too_short",
+            )
+        payload: dict[str, Any] = {"query": query}
+        if cmd.lens and cmd.lens != "general":
+            payload["lens"] = cmd.lens
+        if provider:
+            payload["provider"] = provider
+        if force_live:
+            payload["force_live"] = True
+
+        resp = await client.post("/api/search-audit", json=payload, headers=self._headers())
+        if not resp.is_success:
+            return AgentResponse(
+                markdown=f"**Search & audit failed ({resp.status_code}):** {self._extract_error_detail(resp)}",
+                ok=False,
+                action="search_audit",
+                error_code=f"http_{resp.status_code}",
+            )
+
+        data = resp.json()
+        audit = data.get("audit") or {}
+        self._sessions.upsert(
+            sender_id,
+            last_audit_id=audit.get("audit_id"),
+            last_document_title=data.get("resolved_title") or audit.get("document_title"),
+            last_trust_score=audit.get("trust_score"),
+            last_lens=audit.get("lens") or cmd.lens,
+            last_provider=provider,
+            last_corrected_summary=None,
+        )
+        source_banner = (
+            f"_Resolved authoritative source ({data.get('search_provider') or 'search'}): "
+            f"[{data.get('resolved_title')}]({data.get('resolved_url')})_"
+        )
+        report = format_audit_markdown(audit, web_url=self.config.public_web_url)
+        return AgentResponse(
+            markdown=f"{source_banner}\n\n{report}",
+            ok=True,
+            action="search_audit",
+            audit_id=audit.get("audit_id"),
+            trust_score=audit.get("trust_score"),
+        )
 
     async def _run_audit(
         self,

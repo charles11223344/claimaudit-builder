@@ -583,6 +583,7 @@ class AgentChatRouteResponse(BaseModel):
 
     action: Literal[
         "reply",
+        "search_audit",
         "audit_demo",
         "audit_url",
         "audit_text",
@@ -600,9 +601,58 @@ class AgentChatRouteResponse(BaseModel):
     source_text: Optional[str] = None
     summary_text: Optional[str] = None
     question: Optional[str] = None
+    search_query: Optional[str] = None
+    source_hint: Optional[str] = None
     lens: str = "general"
     v1_url: Optional[str] = None
     v2_url: Optional[str] = None
     v1_text: Optional[str] = None
     v2_text: Optional[str] = None
     mode: str = "live"
+
+
+class SearchAuditPlan(BaseModel):
+    """Structured search + verification plan decomposed from a natural-language query."""
+
+    source_hint: Literal["sec_edgar", "arxiv", "web", "auto"] = "auto"
+    company_or_topic: str = ""
+    preferred_forms: list[str] = Field(default_factory=lambda: ["10-Q", "10-K", "20-F", "8-K"])
+    search_query: str = ""
+    focus_query: str = ""
+    claim_to_verify: Optional[str] = None
+    lens: str = "general"
+
+
+class SearchAuditCandidate(BaseModel):
+    """Public document candidate returned from SEC EDGAR, arXiv, or Keenable Search."""
+
+    title: str
+    url: str
+    source_kind: str
+    search_provider: str
+    snippet: str = ""
+    filing_date: Optional[str] = None
+    form_type: Optional[str] = None
+
+
+class SearchAuditRequest(BaseModel):
+    """Natural-language query asking ClaimAudit to search a public source and verify a claim."""
+
+    query: str = Field(..., min_length=3, max_length=2000)
+    lens: Optional[str] = None
+    provider: Optional[str] = None
+    force_live: bool = False
+
+
+class SearchAuditResponse(BaseModel):
+    """Full audit result paired with provenance of the searched authoritative source."""
+
+    query: str
+    resolved_url: str
+    resolved_title: str
+    source_kind: str
+    search_provider: str
+    extracted_claim: Optional[str] = None
+    focus_query: str = ""
+    alternatives: list[SearchAuditCandidate] = Field(default_factory=list)
+    audit: AuditResponse

@@ -17,6 +17,7 @@ import type {
   RunBattleParams,
   RunCompareParams,
   SamplePackMetadata,
+  SearchAuditResponse,
   ShareReportRequest,
   ShareReportResponse,
   SummaryBattleResponse,
@@ -693,4 +694,20 @@ export function resolveApiAssetUrl(pathOrUrl: string | null | undefined): string
   if (!pathOrUrl) return null;
   if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
   return `${API_BASE}${pathOrUrl}`;
+}
+
+export async function runSearchAudit(
+  query: string,
+  byok?: ByokConfig | null
+): Promise<SearchAuditResponse> {
+  const res = await fetch(`${API_BASE}/api/search-audit`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...buildRequestHeaders(byok),
+    },
+    body: JSON.stringify({ query: query.trim() }),
+  });
+  if (!res.ok) throw await parseErrorResponse(res);
+  return (await res.json()) as SearchAuditResponse;
 }

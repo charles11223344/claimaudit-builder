@@ -44,6 +44,7 @@ from .schemas import (
     RawDecomposedClaim,
     RawLLMOmission,
     RawLLMVerification,
+    SearchAuditPlan,
     Verdict,
 )
 from .verifier import (
@@ -472,38 +473,66 @@ Allowed `action` values:
    - Be direct, natural, and genuinely helpful — answer their actual question rather than dumping a robotic template menu.
    - If relevant, suggest a quick next step (e.g. trying `demo earnings`, pasting a public arXiv/SEC/PDF URL, or sending `Source:` + `Claims:` text).
    - NEVER claim you verified numbers or quotes unless an audit tool actually ran, and NEVER mention internal model names or backend provider names.
-2. "audit_demo": User asks to see or run a built-in demo/sample (e.g., "run the earnings demo", "体验一下财报样例", "试试租约合同").
+2. "search_audit": User asks ClaimAudit to find/search a named company's earnings/SEC filing, a named research paper, or a news article/event by name/topic WITHOUT giving a URL, and verify a claim or analyze it (e.g., "帮我查下微软最新财报，新闻说它云业务增长了 35%，是真的吗？", "Check Nvidia's latest 10-Q on data center revenue", "Look up Attention Is All You Need BLEU score").
+   - Set `search_query` to the full user lookup/verification query, and `source_hint` to "sec_edgar", "arxiv", "web", or "auto".
+3. "audit_demo": User asks to see or run a built-in demo/sample (e.g., "run the earnings demo", "体验一下财报样例", "试试租约合同").
    - Set `sample_id` to "earnings_q3" (financial/earnings), "clinical_ml" (research/medical/paper), or "student_lease" (lease/contract/rental). Default to "earnings_q3".
-3. "audit_url": User shares or refers to a public document URL (`http://` or `https://`), optionally alongside claims/summary to verify.
+4. "audit_url": User shares or refers to a public document URL (`http://` or `https://`), optionally alongside claims/summary to verify.
    - Put the URL in `source_url` and any claims/summary in `summary_text` (or null to auto-summarize).
-4. "audit_text": User provides source document prose AND optionally claims/summary to check against that source (even if written conversationally in one paragraph or in Chinese).
+5. "audit_text": User provides source document prose AND optionally claims/summary to check against that source (even if written conversationally in one paragraph or in Chinese).
    - Extract the source passage into `source_text` and any claims/summary into `summary_text` (or null if they only pasted source text).
-5. "ask": ONLY when `has_active_audit` is `true` and the user asks a follow-up question about the currently loaded document (e.g. "what is the late fee?", "违约金是多少？", "what did page 2 say?").
+6. "ask": ONLY when `has_active_audit` is `true` and the user asks a follow-up question about the currently loaded document (e.g. "what is the late fee?", "违约金是多少？", "what did page 2 say?").
    - Put the clean standalone question in `question`.
-6. "rewrite": ONLY when `has_active_audit` is `true` and the user wants a corrected, evidence-grounded summary ("fix it", "帮我改成对的", "rewrite cleanly").
-7. "reaudit": ONLY when `has_active_audit` is `true` and the user asks to re-check/re-audit (optionally supplying edited prose in `summary_text`).
-8. "compare_demo": User asks to see a v1-vs-v2 contract/document comparison demo ("对比两版合同例子").
-9. "compare_urls": User provides TWO URLs (`v1_url`, `v2_url`) to compare.
-10. "compare_text": User provides BOTH `v1_text` and `v2_text` to diff.
-11. "reset": User asks to clear/restart the active session ("清掉重来", "start over").
+7. "rewrite": ONLY when `has_active_audit` is `true` and the user wants a corrected, evidence-grounded summary ("fix it", "帮我改成对的", "rewrite cleanly").
+8. "reaudit": ONLY when `has_active_audit` is `true` and the user asks to re-check/re-audit (optionally supplying edited prose in `summary_text`).
+9. "compare_demo": User asks to see a v1-vs-v2 contract/document comparison demo ("对比两版合同例子").
+10. "compare_urls": User provides TWO URLs (`v1_url`, `v2_url`) to compare.
+11. "compare_text": User provides BOTH `v1_text` and `v2_text` to diff.
+12. "reset": User asks to clear/restart the active session ("清掉重来", "start over").
 
 Strict Rules:
-- If `has_active_audit` is `false`, NEVER return "ask", "rewrite", or "reaudit" — use "reply" or an audit/demo/compare action instead.
+- If `has_active_audit` is `false`, NEVER return "ask", "rewrite", or "reaudit" — use "reply", "search_audit", or an audit/demo/compare action instead.
 - Set `lens` to one of "general", "legal", "financial", "research" based on context (default "general").
 - Return ONLY valid JSON matching:
 {
-  "action": "reply|audit_demo|audit_url|audit_text|ask|rewrite|reaudit|compare_demo|compare_urls|compare_text|reset",
+  "action": "reply|search_audit|audit_demo|audit_url|audit_text|ask|rewrite|reaudit|compare_demo|compare_urls|compare_text|reset",
   "reply_markdown": "Natural helpful answer when action is 'reply' (empty string for tool actions).",
   "sample_id": "earnings_q3|clinical_ml|student_lease|null",
   "source_url": null,
   "source_text": null,
   "summary_text": null,
   "question": null,
+  "search_query": null,
+  "source_hint": "sec_edgar|arxiv|web|auto|null",
   "lens": "general",
   "v1_url": null,
   "v2_url": null,
   "v1_text": null,
   "v2_text": null
+}"""
+
+
+_SEARCH_PLAN_SYSTEM_PROMPT = """You are ClaimAudit's source-discovery planner.
+Given a user's natural-language verification request (in English, Chinese, or other languages), extract a clean search & claim-verification plan.
+
+Rules:
+1. Choose `source_hint`:
+   - "sec_edgar" for public company earnings, 10-Q, 10-K, 8-K, revenue, margin, guidance, cloud/segment growth (e.g., Microsoft/微软, Apple/苹果, Nvidia/英伟达, Tesla/特斯拉, Alphabet/Google, Amazon, Meta, etc.).
+   - "arxiv" for academic/ML papers, scientific studies, benchmarks, preprints.
+   - "web" for general news articles, public announcements, non-SEC company blogs, policies, or when source type is broad.
+2. Put the company ticker/name or paper title into `company_or_topic` (in English/canonical form when obvious, e.g., "Microsoft" or "MSFT" for 微软).
+3. Put concise English search keywords in `search_query`, and retrieval focus keywords in `focus_query` (e.g. "Microsoft Azure Intelligent Cloud revenue growth 35%" so long 10-Q/10-K tables match cleanly).
+4. Extract ONLY the specific rumor, news claim, or statistic the user wants verified into `claim_to_verify` (null if the user only asked to summarize/inspect the document without asserting a specific claim). IMPORTANT: when `source_hint` is "sec_edgar" or "arxiv", translate `claim_to_verify` cleanly into concise English preserving exact numbers/dates/percentages (e.g. "Microsoft Intelligent Cloud / Azure revenue grew 35% year-over-year.").
+5. `preferred_forms`: default ["10-Q", "10-K", "20-F", "8-K"] (put "10-K" first if user explicitly asks for annual report/年报).
+6. Return ONLY valid JSON matching:
+{
+  "source_hint": "sec_edgar|arxiv|web|auto",
+  "company_or_topic": "Microsoft",
+  "preferred_forms": ["10-Q", "10-K"],
+  "search_query": "Microsoft Azure Intelligent Cloud revenue growth",
+  "focus_query": "Azure Intelligent Cloud revenue growth percentage",
+  "claim_to_verify": "Microsoft cloud business revenue grew 35% year-over-year.",
+  "lens": "financial"
 }"""
 
 
@@ -1703,6 +1732,7 @@ class LLMClient:
 
         allowed_actions = {
             "reply",
+            "search_audit",
             "audit_demo",
             "audit_url",
             "audit_text",
@@ -1758,6 +1788,8 @@ class LLMClient:
                 source_text=_opt(data, "source_text"),
                 summary_text=_opt(data, "summary_text"),
                 question=_opt(data, "question"),
+                search_query=_opt(data, "search_query") or (message.strip() if action == "search_audit" else None),
+                source_hint=_opt(data, "source_hint"),
                 lens=lens,
                 v1_url=_opt(data, "v1_url"),
                 v2_url=_opt(data, "v2_url"),
@@ -1767,6 +1799,42 @@ class LLMClient:
             )
 
         return await self._call_json_with_retry(_AGENT_CHAT_SYSTEM_PROMPT, user_prompt, _parse)
+
+    async def plan_search_audit(self, query: str) -> SearchAuditPlan:
+        """Convert a natural-language search+verify query into SEC/arXiv/Keenable parameters."""
+        if self.mock_llm:
+            return _mock_plan_search_audit(query)
+
+        user_prompt = f"User Request:\n{query.strip()[:2000]}"
+        allowed_hints = {"sec_edgar", "arxiv", "web", "auto"}
+        allowed_lenses = {"general", "legal", "financial", "research"}
+
+        def _parse(data: dict[str, Any]) -> SearchAuditPlan:
+            hint = str(data.get("source_hint") or "auto").strip().lower()
+            if hint not in allowed_hints:
+                hint = "auto"
+            lens = str(data.get("lens") or "general").strip().lower()
+            if lens not in allowed_lenses:
+                lens = "general"
+            raw_forms = data.get("preferred_forms")
+            forms = [str(f).strip().upper() for f in raw_forms if str(f).strip()] if isinstance(raw_forms, list) else []
+            if not forms:
+                forms = ["10-Q", "10-K", "20-F", "8-K"]
+            claim_raw = data.get("claim_to_verify")
+            claim = str(claim_raw).strip() if claim_raw is not None else None
+            if claim == "":
+                claim = None
+            return SearchAuditPlan(
+                source_hint=hint,  # type: ignore[arg-type]
+                company_or_topic=str(data.get("company_or_topic") or "").strip(),
+                preferred_forms=forms[:5],
+                search_query=str(data.get("search_query") or query).strip()[:300],
+                focus_query=str(data.get("focus_query") or query).strip()[:300],
+                claim_to_verify=claim,
+                lens=lens,
+            )
+
+        return await self._call_json_with_retry(_SEARCH_PLAN_SYSTEM_PROMPT, user_prompt, _parse)
 
 
 # ---------------------------------------------------------------------------
@@ -3041,6 +3109,87 @@ def _mock_compare_documents(
     return summary, generic_changes
 
 
+def _mock_plan_search_audit(query: str) -> SearchAuditPlan:
+    """Deterministic query planner for MOCK_LLM search-and-verify tests & fallback."""
+    cleaned = (query or "").strip()
+    low = cleaned.lower()
+
+    company_map = {
+        "微软": ("Microsoft", "MSFT"),
+        "microsoft": ("Microsoft", "MSFT"),
+        "msft": ("Microsoft", "MSFT"),
+        "苹果": ("Apple", "AAPL"),
+        "apple": ("Apple", "AAPL"),
+        "aapl": ("Apple", "AAPL"),
+        "英伟达": ("Nvidia", "NVDA"),
+        "nvidia": ("Nvidia", "NVDA"),
+        "nvda": ("Nvidia", "NVDA"),
+        "特斯拉": ("Tesla", "TSLA"),
+        "tesla": ("Tesla", "TSLA"),
+        "tsla": ("Tesla", "TSLA"),
+        "亚马逊": ("Amazon", "AMZN"),
+        "amazon": ("Amazon", "AMZN"),
+        "amzn": ("Amazon", "AMZN"),
+        "谷歌": ("Alphabet", "GOOGL"),
+        "alphabet": ("Alphabet", "GOOGL"),
+        "google": ("Alphabet", "GOOGL"),
+        "meta": ("Meta", "META"),
+    }
+    matched_company = ""
+    for alias, (cname, _ticker) in company_map.items():
+        if alias in low:
+            matched_company = cname
+            break
+
+    is_earnings = bool(matched_company) or any(
+        k in low for k in ("财报", "年报", "季报", "earnings", "10-q", "10-k", "8-k", "sec")
+    )
+    is_paper = any(k in low for k in ("arxiv", "paper", "study", "bleu", "论文", "研究", "学术"))
+
+    nums = extract_parsed_numbers(cleaned)
+    claim: Optional[str] = None
+    if nums or any(
+        k in low
+        for k in ("是真的吗", "对吗", "真的", "新闻说", "据说", "reportedly", "claimed", "grew", "is it true")
+    ):
+        claim = cleaned
+        if matched_company == "Microsoft" and any(k in cleaned for k in ("云业务", "微软")):
+            pct_str = nums[0].raw if nums else "35%"
+            claim = f"Microsoft Intelligent Cloud / Azure revenue grew {pct_str}."
+        elif matched_company and any("\u4e00" <= ch <= "\u9fff" for ch in cleaned) and nums:
+            claim = f"{matched_company} reported {nums[0].raw} in the latest filing."
+
+    forms = ["10-K", "10-Q", "20-F"] if any(k in low for k in ("10-k", "annual", "年报")) else ["10-Q", "10-K", "20-F", "8-K"]
+    if is_earnings:
+        focus = f"{matched_company} revenue cloud growth gross margin {' '.join(n.raw for n in nums)}".strip()
+        return SearchAuditPlan(
+            source_hint="sec_edgar",
+            company_or_topic=matched_company or cleaned[:80],
+            preferred_forms=forms,
+            search_query=f"{matched_company} SEC 10-Q 10-K revenue growth".strip(),
+            focus_query=focus,
+            claim_to_verify=claim,
+            lens="financial",
+        )
+    if is_paper:
+        return SearchAuditPlan(
+            source_hint="arxiv",
+            company_or_topic=cleaned[:120],
+            search_query=cleaned[:180],
+            focus_query=cleaned[:180],
+            claim_to_verify=claim,
+            lens="research",
+        )
+    return SearchAuditPlan(
+        source_hint="web",
+        company_or_topic=cleaned[:120],
+        search_query=cleaned[:200],
+        focus_query=cleaned[:200],
+        claim_to_verify=claim,
+        lens="general",
+    )
+
+
 def _mock_route_agent_chat(
     *,
     message: str,
@@ -3099,6 +3248,45 @@ def _mock_route_agent_chat(
             action="audit_url",
             source_url=first_url,
             summary_text=rem if len(rem) >= 12 else None,
+            mode="deterministic",
+        )
+
+    search_plan = _mock_plan_search_audit(cleaned)
+    explicit_search_verb = any(
+        k in lower
+        for k in (
+            "查下",
+            "查一下",
+            "搜下",
+            "搜一下",
+            "搜索",
+            "帮我查",
+            "look up",
+            "search",
+            "find",
+            "latest filing",
+            "latest earnings",
+            "10-q",
+            "10-k",
+            "微软",
+            "英伟达",
+            "苹果",
+            "特斯拉",
+            "nvidia",
+            "microsoft",
+            "apple",
+            "tesla",
+        )
+    )
+    if (search_plan.source_hint in {"sec_edgar", "arxiv"} or explicit_search_verb) and not any(
+        k in cleaned for k in ("你能帮我核验什么", "你能做什么", "what can you")
+    ):
+        return AgentChatRouteResponse(
+            action="search_audit",
+            search_query=cleaned,
+            source_hint=search_plan.source_hint,
+            summary_text=search_plan.claim_to_verify,
+            lens=search_plan.lens,
             mode="deterministic",
         )
 

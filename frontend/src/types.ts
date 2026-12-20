@@ -462,3 +462,25 @@ export interface PublicReportResponse {
   corrected_summary?: string | null;
   audit: AuditResponse;
 }
+
+export interface SearchAuditCandidate {
+  title: string;
+  url: string;
+  source_kind: string;
+  search_provider: string;
+  snippet: string;
+  filing_date?: string | null;
+  form_type?: string | null;
+}
+
+export interface SearchAuditResponse {
+  query: string;
+  resolved_url: string;
+  resolved_title: string;
+  source_kind: string;
+  search_provider: string;
+  extracted_claim: string | null;
+  focus_query: string;
+  alternatives: SearchAuditCandidate[];
+  audit: AuditResponse;
+}

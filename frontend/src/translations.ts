@@ -334,6 +334,16 @@ export const FR_TRANSLATIONS: Record<string, string> = {
   "Needs review": "À relire",
   "Benchmarks": "Benchmarks",
   "Demo": "Démo",
+  "Ask by voice or text: “Did Microsoft cloud grow 35%?”":
+    "Parlez ou écrivez : « Le cloud de Microsoft a-t-il crû de 35 % ? »",
+  "Listening… say a company filing or claim to check":
+    "Écoute… énoncez un rapport ou une affirmation à vérifier",
+  "Listening… speak your question": "Écoute… posez votre question",
+  "Speak claim to search & verify": "Dicter une affirmation à rechercher et vérifier",
+  "Speak question": "Poser la question à la voix",
+  "Search": "Vérifier",
+  "Auto-resolved source:": "Source officielle trouvée :",
+  "Open original": "Ouvrir l'original",
 };
 
 export const ES_TRANSLATIONS: Record<string, string> = {
@@ -664,6 +674,16 @@ export const ES_TRANSLATIONS: Record<string, string> = {
   "Needs review": "Revisar",
   "Benchmarks": "Benchmarks",
   "Demo": "Demo",
+  "Ask by voice or text: “Did Microsoft cloud grow 35%?”":
+    "Habla o escribe: «¿Creció un 35 % la nube de Microsoft?»",
+  "Listening… say a company filing or claim to check":
+    "Escuchando… di un informe o afirmación para verificar",
+  "Listening… speak your question": "Escuchando… di tu pregunta",
+  "Speak claim to search & verify": "Dictar afirmación para buscar y verificar",
+  "Speak question": "Preguntar por voz",
+  "Search": "Verificar",
+  "Auto-resolved source:": "Fuente oficial encontrada:",
+  "Open original": "Ver original",
 };
 
 interface DynamicRule {

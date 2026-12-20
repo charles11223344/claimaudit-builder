@@ -85,6 +85,10 @@ from .schemas import (
     PublicReportResponse,
     ReauditSummaryRequest,
     SamplePackMetadata,
+    SearchAuditCandidate,
+    SearchAuditPlan,
+    SearchAuditRequest,
+    SearchAuditResponse,
     ShareReportRequest,
     ShareReportResponse,
     SummaryBattleEntry,
@@ -92,6 +96,10 @@ from .schemas import (
     VerifiedOmission,
 )
 from .shared_audit_sessions import SharedAuditSessionError, SharedAuditSessionStore
+from .source_search import (
+    resolve_source_candidates,
+    select_focused_pdf_pages,
+)
 from .verifier import (
     build_audit_response,
     compute_trust_score,
@@ -1384,7 +1392,7 @@ class _SecurityHeadersMiddleware:
                     raw_headers.append((b"referrer-policy", b"strict-origin-when-cross-origin"))
                 if b"permissions-policy" not in existing_keys:
                     raw_headers.append(
-                        (b"permissions-policy", b"camera=(self), microphone=(), geolocation=()")
+                        (b"permissions-policy", b"camera=(self), microphone=(self), geolocation=()")
                     )
                 if is_https and b"strict-transport-security" not in existing_keys:
                     raw_headers.append(
@@ -4243,6 +4251,247 @@ async def agent_chat_route(
         if charge_quota:
             ask_quota_tracker.refund(client_ip, visitor_id)
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+def _url_fetch_enabled() -> bool:
+    return not (settings.offline_privacy_mode or settings.disable_url_fetch)
+
+
+async def _run_search_and_audit_core(
+    *,
+    query: str,
+    active_llm: LLMClient,
+    resolved_provider: Optional[str],
+    requested_lens: Optional[str] = None,
+    was_zero_cost_demo: bool = False,
+) -> SearchAuditResponse:
+    """Resolve an authoritative URL via SEC EDGAR/arXiv/Keenable, trim long PDFs, and run ClaimAudit."""
+    if not _url_fetch_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="Outbound web search & URL fetching is disabled in Local Privacy / Offline mode.",
+        )
+
+    search_t0 = time.perf_counter()
+    plan = await active_llm.plan_search_audit(query)
+    active_lens = AuditLens.coerce(requested_lens or plan.lens).value
+
+    candidates = await resolve_source_candidates(
+        source_hint=plan.source_hint,
+        company_or_topic=plan.company_or_topic,
+        search_query=plan.search_query or query,
+        preferred_forms=tuple(plan.preferred_forms or ("10-Q", "10-K", "20-F", "8-K")),
+        objective=query[:300],
+    )
+    if not candidates:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                "Could not locate a matching public SEC filing, arXiv paper, or webpage for that query. "
+                "Try including the company name/ticker or pasting a direct URL."
+            ),
+        )
+
+    chosen = None
+    pdf_bytes = b""
+    fetched_title = ""
+    last_fetch_err = "Could not fetch any candidate document."
+
+    for cand in candidates[:3]:
+        try:
+            pdf_bytes, fetched_title = await fetch_url_as_pdf_bytes(
+                cand.url,
+                max_pdf_bytes=settings.max_file_bytes,
+                focus_query=plan.focus_query or query,
+            )
+            chosen = cand
+            break
+        except PDFValidationError as exc:
+            last_fetch_err = str(exc)
+            continue
+
+    if chosen is None or not pdf_bytes:
+        raise HTTPException(status_code=400, detail=last_fetch_err)
+
+    try:
+        pdf_bytes, original_page_count, applied_page_range = await asyncio.to_thread(
+            select_focused_pdf_pages,
+            pdf_bytes,
+            focus_query=plan.focus_query or plan.claim_to_verify or query,
+            max_pages=min(15, settings.max_pages),
+            max_file_bytes=settings.max_file_bytes,
+        )
+        document = await asyncio.to_thread(
+            extract_pdf,
+            pdf_bytes,
+            fallback_title=fetched_title or chosen.title,
+            max_file_bytes=settings.max_file_bytes,
+            max_pages=settings.max_pages,
+        )
+    except PDFValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    retriever = DocumentRetriever(document, full_doc_page_limit=5)
+    auto_summary = not bool((plan.claim_to_verify or "").strip())
+    active_summary = (
+        await active_llm.generate_summary(document, lens=active_lens)
+        if auto_summary
+        else str(plan.claim_to_verify).strip()
+    )
+    decomposed_claims = await active_llm.decompose_claims(
+        active_summary,
+        max_claims=settings.max_claims,
+    )
+    proposals, omission_proposals = await asyncio.gather(
+        active_llm.verify_claims(
+            claims=decomposed_claims,
+            document=document,
+            retriever=retriever,
+        ),
+        active_llm.detect_omissions(
+            summary_text=active_summary,
+            document=document,
+            retriever=retriever,
+            max_omissions=5,
+            lens=active_lens,
+        ),
+    )
+
+    audit_id = str(uuid.uuid4())
+    inference_meta = active_llm.build_inference_metadata(
+        total_elapsed_ms=(time.perf_counter() - search_t0) * 1000.0
+    )
+    audit_resp = build_audit_response(
+        audit_id=audit_id,
+        document=document,
+        proposals=proposals,
+        omission_proposals=omission_proposals,
+        summary_text=active_summary,
+        generated_summary=auto_summary,
+        model_used=active_llm.active_model_label,
+        lens=active_lens,
+        inference=inference_meta,
+    )
+    audit_resp.source_page_range = applied_page_range
+    audit_resp.original_page_count = original_page_count
+
+    entry = audit_cache.put(
+        audit_id=audit_id,
+        pdf_bytes=pdf_bytes,
+        response=audit_resp,
+        was_zero_cost_demo=was_zero_cost_demo,
+        document=document,
+        source_kind=chosen.source_kind,
+        sample_id=None,
+        preferred_provider=resolved_provider,
+    )
+    await audit_cache.persist_entry(entry, include_pdf=True)
+
+    return SearchAuditResponse(
+        query=query,
+        resolved_url=chosen.url,
+        resolved_title=chosen.title or audit_resp.document_title,
+        source_kind=chosen.source_kind,
+        search_provider=chosen.search_provider,
+        extracted_claim=plan.claim_to_verify,
+        focus_query=plan.focus_query,
+        alternatives=[
+            SearchAuditCandidate(
+                title=c.title,
+                url=c.url,
+                source_kind=c.source_kind,
+                search_provider=c.search_provider,
+                snippet=c.snippet,
+                filing_date=c.filing_date,
+                form_type=c.form_type,
+            )
+            for c in candidates[1:4]
+        ],
+        audit=audit_resp,
+    )
+
+
+@app.post("/api/search-audit", response_model=SearchAuditResponse)
+async def search_and_audit(
+    payload: SearchAuditRequest,
+    request: Request,
+    http_response: Response,
+    x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
+    x_llm_base_url: Optional[str] = Header(default=None, alias="X-LLM-Base-Url"),
+    x_llm_model: Optional[str] = Header(default=None, alias="X-LLM-Model"),
+    x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
+    x_access_code: Optional[str] = Header(default=None, alias="X-Access-Code"),
+    llm: LLMClient = Depends(get_llm_client),
+) -> SearchAuditResponse:
+    """Search SEC EDGAR, arXiv, or Keenable for an authoritative document and verify a spoken/text claim."""
+    visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
+    if is_new_cookie:
+        _attach_visitor_cookie(http_response, visitor_id, request)
+
+    if not _url_fetch_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="Outbound web search & URL fetching is disabled in Local Privacy / Offline mode.",
+        )
+
+    is_owner = _is_owner_request(x_owner_code, x_access_code)
+    _enforce_heavy_rate_limit(request, is_owner)
+    has_byok = bool((x_llm_api_key or "").strip())
+    active_llm, resolved_provider = _resolve_request_llm(
+        llm,
+        provider=payload.provider,
+        force_live=payload.force_live,
+        zero_cost_demo=False,
+        has_byok=has_byok,
+    )
+    active_llm.reset_telemetry()
+
+    client_ip = extract_client_ip(request)
+    charge_quota = (
+        (not active_llm.mock_llm)
+        and (not has_byok)
+        and (not is_owner)
+        and _quota_enabled()
+    )
+    if charge_quota:
+        allowed, reason, _ = quota_tracker.check_and_consume(
+            ip=client_ip,
+            visitor_id=visitor_id,
+            per_visitor_limit=settings.daily_live_limit_per_visitor,
+            global_limit=settings.daily_global_live_limit,
+        )
+        if not allowed:
+            raise HTTPException(status_code=429, detail=reason)
+
+    try:
+        res = await _run_search_and_audit_core(
+            query=payload.query.strip(),
+            active_llm=active_llm,
+            resolved_provider=resolved_provider,
+            requested_lens=payload.lens,
+            was_zero_cost_demo=False,
+        )
+    except HTTPException:
+        if charge_quota:
+            quota_tracker.refund(client_ip, visitor_id)
+        raise
+    except LLMConfigurationError as exc:
+        if charge_quota:
+            quota_tracker.refund(client_ip, visitor_id)
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except LLMClientError as exc:
+        if charge_quota:
+            quota_tracker.refund(client_ip, visitor_id)
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    await visitor_stats.record_audit_completion(
+        visitor_id=visitor_id,
+        mode=res.audit.inference.mode if res.audit.inference else "live",
+        provider=res.audit.inference.provider if res.audit.inference else None,
+        is_reaudit=False,
+        enabled=_visitor_counter_enabled(),
+    )
+    return res
 
 
 @app.api_route("/r/{share_id}", methods=["GET", "HEAD"], response_class=HTMLResponse, include_in_schema=False)

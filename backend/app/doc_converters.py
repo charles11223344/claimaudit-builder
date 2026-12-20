@@ -27,7 +27,7 @@ from .pdf_engine import PDFValidationError
 
 _WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _MAX_URL_HTML_BYTES = 2 * 1024 * 1024  # 2 MB HTML cap for general webpages
-_MAX_SEC_HTML_BYTES = 6 * 1024 * 1024  # 6 MB cap for SEC EDGAR iXBRL filings
+_MAX_SEC_HTML_BYTES = 10 * 1024 * 1024  # 10 MB cap for SEC EDGAR iXBRL filings
 _MAX_DOCX_XML_BYTES = 15 * 1024 * 1024  # 15 MB decompressed DOCX XML cap
 _MAX_CONVERTED_PAGES = 30
 _MAX_REDIRECTS = 6
@@ -731,7 +731,70 @@ class _ReadableHTMLParser(HTMLParser):
             self._div_buf.append(data)
 
 
-def html_to_pdf_bytes(html_text: str, source_url: str) -> tuple[bytes, str]:
+def _select_focused_html_blocks(
+    blocks: list[tuple[str, Any]],
+    focus_query: Optional[str],
+    limit: int = 600,
+) -> list[tuple[str, Any]]:
+    """Keep header blocks plus the highest-scoring blocks/tables for long filings."""
+    if len(blocks) <= limit or not (focus_query or "").strip():
+        return blocks[:limit]
+
+    raw_terms = {
+        tok
+        for tok in re.findall(r"[a-z0-9]{2,}", focus_query.lower())
+        if tok not in {"the", "and", "for", "with", "that", "this", "from", "are", "was", "did", "true", "false"}
+    }
+    if not raw_terms:
+        return blocks[:limit]
+
+    lead_count = min(60, limit // 6)
+    selected_indices: set[int] = set(range(lead_count))
+    scored: list[tuple[float, int]] = []
+
+    def _block_text(item: tuple[str, Any]) -> str:
+        kind, payload = item
+        if kind in ("h", "p"):
+            return str(payload[1])
+        if kind == "tbl":
+            return " ".join(" ".join(str(c) for c in row) for row in payload)
+        return ""
+
+    for idx in range(lead_count, len(blocks)):
+        txt = _block_text(blocks[idx]).lower()
+        if not txt:
+            continue
+        hits = sum(1 for t in raw_terms if t in txt)
+        if hits == 0:
+            continue
+        score = float(hits) * 2.0
+        if blocks[idx][0] == "tbl":
+            score += 1.5
+        if "%" in txt or "$" in txt:
+            score += 0.6
+        scored.append((score, idx))
+
+    scored.sort(key=lambda pair: (-pair[0], pair[1]))
+    budget = limit - len(selected_indices)
+    for _, idx in scored:
+        if len(selected_indices) >= limit:
+            break
+        # Include immediately preceding heading & adjacent row context for coherent quotes
+        for neighbor in (idx - 1, idx, idx + 1):
+            if lead_count <= neighbor < len(blocks) and len(selected_indices) < limit:
+                selected_indices.add(neighbor)
+        if budget <= 0:
+            break
+
+    return [blocks[i] for i in sorted(selected_indices)]
+
+
+def html_to_pdf_bytes(
+    html_text: str,
+    source_url: str,
+    *,
+    focus_query: Optional[str] = None,
+) -> tuple[bytes, str]:
     """Convert raw HTML / SEC iXBRL text into a clean multi-page PDF with headings, text, and tables."""
     parser = _ReadableHTMLParser()
     parser.feed(html_text)
@@ -766,7 +829,8 @@ def html_to_pdf_bytes(html_text: str, source_url: str) -> tuple[bytes, str]:
         subtitle=f"Source URL: {source_url[:140]}",
         max_pages=_MAX_CONVERTED_PAGES,
     )
-    for kind, payload in blocks[:600]:
+    selected_blocks = _select_focused_html_blocks(blocks, focus_query, limit=600)
+    for kind, payload in selected_blocks:
         if kind == "h":
             lvl, txt = payload  # type: ignore[misc]
             builder.add_heading(txt, level=max(2, int(lvl)))
@@ -808,7 +872,12 @@ def _derive_pdf_title(url: str, source_kind: str) -> str:
     return tail or parsed.netloc or "Remote PDF"
 
 
-async def fetch_url_as_pdf_bytes(url: str, max_pdf_bytes: int = 30 * 1024 * 1024) -> tuple[bytes, str]:
+async def fetch_url_as_pdf_bytes(
+    url: str,
+    max_pdf_bytes: int = 30 * 1024 * 1024,
+    *,
+    focus_query: Optional[str] = None,
+) -> tuple[bytes, str]:
     """Fetch a public webpage, arXiv paper, SEC EDGAR filing, or direct remote .pdf safely via bounded streaming."""
     normalized_url, source_kind = normalize_document_source_url(url)
     current_url = validate_public_fetch_url(normalized_url)
@@ -917,7 +986,7 @@ async def fetch_url_as_pdf_bytes(url: str, max_pdf_bytes: int = 30 * 1024 * 1024
             builder.add_paragraph(ln)
         return builder.finalize_bytes(), title
 
-    return html_to_pdf_bytes(decoded, current_url)
+    return html_to_pdf_bytes(decoded, current_url, focus_query=focus_query)
 
 
 # ---------------------------------------------------------------------------

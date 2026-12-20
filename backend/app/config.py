@@ -88,6 +88,12 @@ class Settings(BaseSettings):
     offline_privacy_mode: bool = False
     disable_url_fetch: bool = False
 
+    # Optional Web / Document Search (Serper Google Search, Keenable REST API, SEC EDGAR & arXiv)
+    keenable_api_key: str = ""
+    keenable_base_url: str = "https://api.keenable.ai"
+    serper_api_key: str = ""
+    serper_base_url: str = "https://google.serper.dev"
+
     # Paths
     sample_pdf_dir: Path = Path(__file__).resolve().parent / "sample_pdfs"
 

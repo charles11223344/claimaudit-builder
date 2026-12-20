@@ -5,14 +5,18 @@ import {
   Check,
   Clock,
   Download,
+  ExternalLink,
   FileJson,
   FileText,
   FileUp,
   Link2,
   Loader2,
+  Mic,
+  MicOff,
   Play,
   RefreshCw,
   RotateCcw,
+  Search,
   Share,
   ShieldCheck,
   Smartphone,
@@ -32,6 +36,7 @@ import {
   requestCorrectedSummary,
   runAuditStream,
   runDocumentCompare,
+  runSearchAudit,
   runSummaryBattle,
   setStoredAccessCode,
   submitAuditFeedback,
@@ -58,6 +63,7 @@ import {
   loadSavedByok,
   type UploadSourceMode,
 } from "./components/UploadPanel";
+import { useVoiceInput } from "./hooks/useVoiceInput";
 import { useI18n } from "./i18n";
 import type {
   AskCitation,
@@ -211,7 +217,15 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
   );
   const evidenceTrackedRef = useRef<Set<string>>(new Set());
 
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const [voiceQuery, setVoiceQuery] = useState<string>("");
+  const [searchProvenance, setSearchProvenance] = useState<{
+    title: string;
+    url: string;
+    sourceKind: string;
+    searchProvider: string;
+    claim: string | null;
+  } | null>(null);
   const [byok, setByok] = useState<ByokConfig | null>(() => loadSavedByok());
   const [byokPromptExpand, setByokPromptExpand] = useState<boolean>(false);
   const [rewriteOpen, setRewriteOpen] = useState<boolean>(false);
@@ -501,6 +515,7 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
         );
         setCompareResult(null);
         setBattleResult(null);
+        setSearchProvenance(null);
         setAudit(result);
         setRecentHistory(saveAuditToHistory(result));
         setActiveWorkspaceTab("audit");
@@ -624,6 +639,86 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
       autoGenerateSummary: false,
     });
   }, [executeAudit]);
+
+  const executeSearchAudit = useCallback(
+    async (rawQuery: string) => {
+      const cleaned = rawQuery.trim();
+      if (cleaned.length < 3 || isAuditing) return;
+      setIsAuditing(true);
+      setAuditError(null);
+      setAuditProgress(28);
+      setAuditProgressMessage(
+        t(
+          "Searching SEC EDGAR, arXiv & web sources and verifying claim…",
+          "正在检索 SEC 财报、arXiv 论文或权威网页并核验真伪…"
+        )
+      );
+      setStreamedClaims([]);
+      setRewriteData(null);
+      setRewriteError(null);
+      setSingleEditDelta(null);
+
+      if (!health?.offline_privacy_mode) {
+        trackFunnelEvent("custom_audit_started");
+      }
+
+      try {
+        const res = await runSearchAudit(cleaned, byok);
+        setAuditProgress(100);
+        setCompareResult(null);
+        setBattleResult(null);
+        setActiveSampleId(null);
+        setSearchProvenance({
+          title: res.resolved_title,
+          url: res.resolved_url,
+          sourceKind: res.source_kind,
+          searchProvider: res.search_provider,
+          claim: res.extracted_claim,
+        });
+        setAudit(res.audit);
+        setRecentHistory(saveAuditToHistory(res.audit));
+        setActiveWorkspaceTab("audit");
+        setSelectedCitation(null);
+        setAskHistory([]);
+        setActiveFilter("ALL");
+        const initialClaim = pickDefaultClaim(res.audit.claims);
+        setSelectedClaimId(initialClaim?.id ?? null);
+        setSelectedOmissionId(null);
+        setCurrentPage(initialClaim?.page_number ?? 1);
+        setByokPromptExpand(false);
+        void fetchHealth().then(setHealth).catch(() => {});
+      } catch (err: unknown) {
+        if (err instanceof ApiError && err.status === 429) {
+          setAuditError(err.detail);
+          setByokPromptExpand(true);
+          setUploadOpen(true);
+          void fetchHealth().then(setHealth).catch(() => {});
+        } else {
+          setAuditError(
+            err instanceof ApiError
+              ? err.detail
+              : t(
+                  "Could not find or verify a source for that query.",
+                  "未能检索或核验到对应的权威来源，请尝试换个问法或直接贴链接。"
+                )
+          );
+        }
+      } finally {
+        setIsAuditing(false);
+      }
+    },
+    [byok, health?.offline_privacy_mode, isAuditing, t]
+  );
+
+  const heroVoice = useVoiceInput({
+    locale,
+    onTranscript: (text) => setVoiceQuery(text),
+    onFinalTranscript: (text) => {
+      if (text.trim().length >= 3 && health?.url_fetch_enabled !== false) {
+        void executeSearchAudit(text);
+      }
+    },
+  });
 
   const isEarnings28Claim = useCallback(
     (currentAudit: AuditResponse, claim: AuditedClaim): boolean => {
@@ -1003,6 +1098,7 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
               setBattleResult(null);
               setActiveSampleId(null);
               setSingleEditDelta(null);
+              setSearchProvenance(null);
               setAuditError(null);
             }}
             className="inline-flex items-center gap-2.5 text-left cursor-pointer group"
@@ -1398,6 +1494,68 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
                     {t("Compare two AI summaries", "对比两个 AI 总结")}
                   </button>
                 </p>
+
+                {health?.url_fetch_enabled !== false && (
+                  <div className="pt-1 max-w-[520px] mx-auto lg:mx-0 space-y-1.5">
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void executeSearchAudit(voiceQuery);
+                      }}
+                      className="flex items-center gap-1.5 rounded-full border border-black/[0.1] bg-white/90 pl-3.5 pr-1.5 py-1.5 shadow-[0_6px_18px_-14px_rgba(0,0,0,0.22)] focus-within:border-[#0071e3] focus-within:ring-3 focus-within:ring-[#0071e3]/15 transition-all"
+                    >
+                      <Search className="h-3.5 w-3.5 text-[#86868b] shrink-0" aria-hidden="true" />
+                      <input
+                        type="text"
+                        value={voiceQuery}
+                        disabled={isAuditing}
+                        onChange={(e) => setVoiceQuery(e.target.value)}
+                        placeholder={
+                          heroVoice.listening
+                            ? t(
+                                "Listening… say a company filing or claim to check",
+                                "正在聆听…请说出要查的财报或传闻"
+                              )
+                            : t(
+                                "Ask by voice or text: “Did Microsoft cloud grow 35%?”",
+                                "语音或输入查证：“微软最新财报云业务增长 35% 是真的吗？”"
+                              )
+                        }
+                        className="min-w-0 flex-1 bg-transparent text-[12.5px] text-[#1d1d1f] placeholder:text-[#86868b] focus:outline-none"
+                      />
+                      {heroVoice.supported && (
+                        <button
+                          type="button"
+                          disabled={isAuditing}
+                          onClick={() => heroVoice.toggle()}
+                          title={t("Speak claim to search & verify", "点击语音输入要核验的问题")}
+                          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-all cursor-pointer ${
+                            heroVoice.listening
+                              ? "bg-[#ff3b30] text-white animate-pulse"
+                              : "bg-black/[0.045] text-[#424245] hover:bg-black/[0.09] hover:text-[#1d1d1f]"
+                          }`}
+                          aria-label={heroVoice.listening ? "Stop voice input" : "Start voice input"}
+                        >
+                          {heroVoice.listening ? (
+                            <MicOff className="h-3.5 w-3.5" />
+                          ) : (
+                            <Mic className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={isAuditing || voiceQuery.trim().length < 3}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-black/[0.06] px-3 py-1 text-[11.5px] font-medium text-[#1d1d1f] hover:bg-[#1d1d1f] hover:text-white transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      >
+                        {t("Search", "检索核验")}
+                      </button>
+                    </form>
+                    {heroVoice.error && (
+                      <p className="text-[11px] text-[#b91c1c] px-2">{heroVoice.error}</p>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Right: Zero-Backend Static Real-Result Preview Card */}
@@ -1620,6 +1778,33 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
         ) : (
           /* Clean Split-Screen Audit View */
           <div className="space-y-5 animate-apple-fade-up">
+            {searchProvenance && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-[16px] border border-[#0071e3]/20 bg-white/90 px-4 py-2.5 text-[12px] text-[#1d1d1f] shadow-2xs">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center rounded-full bg-[#0071e3]/10 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-[0.03em] text-[#0071e3]">
+                    {searchProvenance.searchProvider === "sec_edgar"
+                      ? "SEC EDGAR"
+                      : searchProvenance.searchProvider === "arxiv"
+                        ? "arXiv"
+                        : "Web Search"}
+                  </span>
+                  <span className="truncate font-medium">
+                    {t("Auto-resolved source:", "已自动定位权威原文：")}{" "}
+                    {searchProvenance.title}
+                  </span>
+                </div>
+                <a
+                  href={searchProvenance.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-medium text-[#0071e3] hover:underline shrink-0"
+                >
+                  <span>{t("Open original", "查看原文链接")}</span>
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              </div>
+            )}
+
             <ScoreHeader
               audit={audit}
               isSampleDemo={activeSampleId !== null}
