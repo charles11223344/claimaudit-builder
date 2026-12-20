@@ -336,9 +336,15 @@ export const FR_TRANSLATIONS: Record<string, string> = {
   "Demo": "Démo",
   "Ask by voice or text: “Did Microsoft cloud grow 35%?”":
     "Parlez ou écrivez : « Le cloud de Microsoft a-t-il crû de 35 % ? »",
-  "Listening… say a company filing or claim to check":
-    "Écoute… énoncez un rapport ou une affirmation à vérifier",
-  "Listening… speak your question": "Écoute… posez votre question",
+  "Listening… keep speaking freely, then click Search":
+    "Écoute… parlez librement puis cliquez sur Vérifier",
+  "Listening… finish speaking, then press Send":
+    "Écoute… terminez puis cliquez sur Envoyer",
+  "Stop recording (keeps text so you can edit)":
+    "Arrêter l'enregistrement (garde le texte pour modification)",
+  "Recording continues across pauses — click the red mic to pause/edit, or click Search when ready.":
+    "L'écoute continue pendant les pauses — cliquez sur le micro rouge pour modifier, ou sur Vérifier une fois prêt.",
+  "Stop recording": "Arrêter l'enregistrement",
   "Speak claim to search & verify": "Dicter une affirmation à rechercher et vérifier",
   "Speak question": "Poser la question à la voix",
   "Search": "Vérifier",
@@ -676,9 +682,15 @@ export const ES_TRANSLATIONS: Record<string, string> = {
   "Demo": "Demo",
   "Ask by voice or text: “Did Microsoft cloud grow 35%?”":
     "Habla o escribe: «¿Creció un 35 % la nube de Microsoft?»",
-  "Listening… say a company filing or claim to check":
-    "Escuchando… di un informe o afirmación para verificar",
-  "Listening… speak your question": "Escuchando… di tu pregunta",
+  "Listening… keep speaking freely, then click Search":
+    "Escuchando… habla con calma y pulsa Verificar al terminar",
+  "Listening… finish speaking, then press Send":
+    "Escuchando… termina de hablar y pulsa Enviar",
+  "Stop recording (keeps text so you can edit)":
+    "Detener grabación (conserva el texto para editarlo)",
+  "Recording continues across pauses — click the red mic to pause/edit, or click Search when ready.":
+    "La grabación continúa entre pausas — pulsa el micro rojo para pausar/editar, o Verificar al terminar.",
+  "Stop recording": "Detener grabación",
   "Speak claim to search & verify": "Dictar afirmación para buscar y verificar",
   "Speak question": "Preguntar por voz",
   "Search": "Verificar",

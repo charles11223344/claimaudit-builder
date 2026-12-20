@@ -70,11 +70,6 @@ export function AskDocumentPanel({
   const voice = useVoiceInput({
     locale,
     onTranscript: (txt) => setQuestion(txt),
-    onFinalTranscript: (txt) => {
-      if (txt.trim().length >= 3) {
-        void submitQuestion(txt);
-      }
-    },
   });
 
   const suggestions = useMemo(() => {
@@ -188,6 +183,7 @@ export function AskDocumentPanel({
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            voice.stop();
             void submitQuestion(question);
           }}
           className="flex items-center gap-1.5 rounded-full border border-black/[0.09] bg-[#f5f5f7]/70 pl-4 pr-1.5 py-1.5 focus-within:bg-white focus-within:border-[#0071e3] focus-within:ring-3 focus-within:ring-[#0071e3]/15 transition-all"
@@ -199,7 +195,7 @@ export function AskDocumentPanel({
             onChange={(e) => setQuestion(e.target.value)}
             placeholder={
               voice.listening
-                ? t("Listening… speak your question", "正在聆听…请说出问题")
+                ? t("Listening… finish speaking, then press Send", "正在聆听…说完后点发送")
                 : t("Ask a question about this document…", "针对这份文档提问…")
             }
             className="min-w-0 flex-1 bg-transparent text-[13px] text-[#1d1d1f] placeholder:text-[#86868b] focus:outline-none"
@@ -208,8 +204,12 @@ export function AskDocumentPanel({
             <button
               type="button"
               disabled={loading}
-              onClick={() => voice.toggle()}
-              title={t("Speak question", "语音提问")}
+              onClick={() => voice.toggle({ initialText: question })}
+              title={
+                voice.listening
+                  ? t("Stop recording", "停止录音")
+                  : t("Speak question", "语音提问")
+              }
               className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-all cursor-pointer ${
                 voice.listening
                   ? "bg-[#ff3b30] text-white animate-pulse"

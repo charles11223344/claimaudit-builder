@@ -48,45 +48,57 @@ export function localeToSpeechLang(locale: Locale): string {
   return "en-US";
 }
 
+function joinSegments(prefix: string, sessionParts: string[]): string {
+  const parts: string[] = [];
+  const trimmedPrefix = prefix.trim();
+  if (trimmedPrefix) parts.push(trimmedPrefix);
+  for (const raw of sessionParts) {
+    const clean = raw.trim();
+    if (clean) parts.push(clean);
+  }
+  return parts.join(" ");
+}
+
 interface UseVoiceInputOptions {
   locale: Locale;
   onTranscript: (text: string) => void;
-  onFinalTranscript?: (text: string) => void;
 }
 
-export function useVoiceInput({
-  locale,
-  onTranscript,
-  onFinalTranscript,
-}: UseVoiceInputOptions) {
+interface ToggleVoiceOptions {
+  initialText?: string;
+  overrideLang?: string;
+}
+
+export function useVoiceInput({ locale, onTranscript }: UseVoiceInputOptions) {
   const [supported] = useState<boolean>(() => getSpeechCtor() !== null);
   const [listening, setListening] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const listeningRef = useRef<boolean>(false);
   const onTranscriptRef = useRef(onTranscript);
-  const onFinalRef = useRef(onFinalTranscript);
 
   useEffect(() => {
     onTranscriptRef.current = onTranscript;
-    onFinalRef.current = onFinalTranscript;
-  }, [onTranscript, onFinalTranscript]);
+  }, [onTranscript]);
 
   const stop = useCallback(() => {
+    listeningRef.current = false;
+    setListening(false);
     try {
       recognitionRef.current?.stop();
     } catch {
       // ignore stop errors on idle recognition
     }
-    setListening(false);
   }, []);
 
   const toggle = useCallback(
-    (overrideLang?: string) => {
+    (options?: ToggleVoiceOptions | string) => {
       setError(null);
-      if (listening) {
+      if (listeningRef.current) {
         stop();
         return;
       }
+
       const Ctor = getSpeechCtor();
       if (!Ctor) {
         setError("Voice input requires Chrome, Edge, or Safari.");
@@ -99,24 +111,26 @@ export function useVoiceInput({
         // ignore abort errors
       }
 
-      const rec = new Ctor();
-      rec.continuous = false;
-      rec.interimResults = true;
-      rec.lang = overrideLang || localeToSpeechLang(locale);
+      const normalized =
+        typeof options === "string"
+          ? { overrideLang: options, initialText: "" }
+          : (options ?? {});
+      const basePrefix = (normalized.initialText ?? "").trim();
 
-      let latestText = "";
+      const rec = new Ctor();
+      // Keep listening across pauses so users can finish multi-clause claims before searching.
+      rec.continuous = true;
+      rec.interimResults = true;
+      rec.lang = normalized.overrideLang || localeToSpeechLang(locale);
+
       rec.onresult = (event) => {
-        let combined = "";
+        const parts: string[] = [];
         for (let i = 0; i < event.results.length; i += 1) {
-          combined += event.results[i][0]?.transcript ?? "";
+          parts.push(event.results[i][0]?.transcript ?? "");
         }
-        latestText = combined.trim();
-        if (latestText) {
-          onTranscriptRef.current(latestText);
-        }
-        const last = event.results[event.results.length - 1];
-        if (last?.isFinal && latestText && onFinalRef.current) {
-          onFinalRef.current(latestText);
+        const combined = joinSegments(basePrefix, parts);
+        if (combined) {
+          onTranscriptRef.current(combined);
         }
       };
 
@@ -127,27 +141,32 @@ export function useVoiceInput({
         } else if (code !== "aborted" && code !== "no-speech") {
           setError(`Speech recognition error (${code}).`);
         }
+        listeningRef.current = false;
         setListening(false);
       };
 
       rec.onend = () => {
+        listeningRef.current = false;
         setListening(false);
       };
 
       recognitionRef.current = rec;
       try {
-        rec.start();
+        listeningRef.current = true;
         setListening(true);
+        rec.start();
       } catch {
-        setError("Could not start microphone listening.");
+        listeningRef.current = false;
         setListening(false);
+        setError("Could not start microphone listening.");
       }
     },
-    [listening, locale, stop]
+    [locale, stop]
   );
 
   useEffect(() => {
     return () => {
+      listeningRef.current = false;
       try {
         recognitionRef.current?.abort();
       } catch {

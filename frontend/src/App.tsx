@@ -713,11 +713,6 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
   const heroVoice = useVoiceInput({
     locale,
     onTranscript: (text) => setVoiceQuery(text),
-    onFinalTranscript: (text) => {
-      if (text.trim().length >= 3 && health?.url_fetch_enabled !== false) {
-        void executeSearchAudit(text);
-      }
-    },
   });
 
   const isEarnings28Claim = useCallback(
@@ -1500,6 +1495,7 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
+                        heroVoice.stop();
                         void executeSearchAudit(voiceQuery);
                       }}
                       className="flex items-center gap-1.5 rounded-full border border-black/[0.1] bg-white/90 pl-3.5 pr-1.5 py-1.5 shadow-[0_6px_18px_-14px_rgba(0,0,0,0.22)] focus-within:border-[#0071e3] focus-within:ring-3 focus-within:ring-[#0071e3]/15 transition-all"
@@ -1513,8 +1509,8 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
                         placeholder={
                           heroVoice.listening
                             ? t(
-                                "Listening… say a company filing or claim to check",
-                                "正在聆听…请说出要查的财报或传闻"
+                                "Listening… keep speaking freely, then click Search",
+                                "正在聆听…请放心说完，结束后点「检索核验」"
                               )
                             : t(
                                 "Ask by voice or text: “Did Microsoft cloud grow 35%?”",
@@ -1523,12 +1519,27 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
                         }
                         className="min-w-0 flex-1 bg-transparent text-[12.5px] text-[#1d1d1f] placeholder:text-[#86868b] focus:outline-none"
                       />
+                      {voiceQuery.length > 0 && !heroVoice.listening && !isAuditing && (
+                        <button
+                          type="button"
+                          onClick={() => setVoiceQuery("")}
+                          title={t("Clear", "清空")}
+                          aria-label={t("Clear", "清空")}
+                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#86868b] hover:bg-black/[0.06] hover:text-[#1d1d1f] transition-colors cursor-pointer"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      )}
                       {heroVoice.supported && (
                         <button
                           type="button"
                           disabled={isAuditing}
-                          onClick={() => heroVoice.toggle()}
-                          title={t("Speak claim to search & verify", "点击语音输入要核验的问题")}
+                          onClick={() => heroVoice.toggle({ initialText: voiceQuery })}
+                          title={
+                            heroVoice.listening
+                              ? t("Stop recording (keeps text so you can edit)", "停止录音（保留文字方便修改）")
+                              : t("Speak claim to search & verify", "点击语音输入要核验的问题")
+                          }
                           className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-all cursor-pointer ${
                             heroVoice.listening
                               ? "bg-[#ff3b30] text-white animate-pulse"
@@ -1551,6 +1562,14 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
                         {t("Search", "检索核验")}
                       </button>
                     </form>
+                    {heroVoice.listening && (
+                      <p className="text-[11px] text-[#0071e3] px-2">
+                        {t(
+                          "Recording continues across pauses — click the red mic to pause/edit, or click Search when ready.",
+                          "停顿不会打断录音或提前搜索；说完请点红色按钮暂停修改，或直接点「检索核验」。"
+                        )}
+                      </p>
+                    )}
                     {heroVoice.error && (
                       <p className="text-[11px] text-[#b91c1c] px-2">{heroVoice.error}</p>
                     )}
