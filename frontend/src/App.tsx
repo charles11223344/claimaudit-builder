@@ -11,8 +11,6 @@ import {
   FileUp,
   Link2,
   Loader2,
-  Mic,
-  MicOff,
   Play,
   RefreshCw,
   RotateCcw,
@@ -63,7 +61,6 @@ import {
   loadSavedByok,
   type UploadSourceMode,
 } from "./components/UploadPanel";
-import { SPEECH_LANGUAGE_OPTIONS, useVoiceInput } from "./hooks/useVoiceInput";
 import { useI18n } from "./i18n";
 import type {
   AskCitation,
@@ -217,8 +214,8 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
   );
   const evidenceTrackedRef = useRef<Set<string>>(new Set());
 
-  const { locale, t } = useI18n();
-  const [voiceQuery, setVoiceQuery] = useState<string>("");
+  const { t } = useI18n();
+  const [searchQuery, setSearchQuery] = useState<string>("");
   const [searchProvenance, setSearchProvenance] = useState<{
     title: string;
     url: string;
@@ -709,11 +706,6 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
     },
     [byok, health?.offline_privacy_mode, isAuditing, t]
   );
-
-  const heroVoice = useVoiceInput({
-    locale,
-    onTranscript: (text) => setVoiceQuery(text),
-  });
 
   const isEarnings28Claim = useCallback(
     (currentAudit: AuditResponse, claim: AuditedClaim): boolean => {
@@ -1491,38 +1483,30 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
                 </p>
 
                 {health?.url_fetch_enabled !== false && (
-                  <div className="pt-1 max-w-[520px] mx-auto lg:mx-0 space-y-1.5">
+                  <div className="pt-1 max-w-[520px] mx-auto lg:mx-0">
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
-                        heroVoice.stop();
-                        void executeSearchAudit(voiceQuery);
+                        void executeSearchAudit(searchQuery);
                       }}
                       className="flex items-center gap-1.5 rounded-full border border-black/[0.1] bg-white/90 pl-3.5 pr-1.5 py-1.5 shadow-[0_6px_18px_-14px_rgba(0,0,0,0.22)] focus-within:border-[#0071e3] focus-within:ring-3 focus-within:ring-[#0071e3]/15 transition-all"
                     >
                       <Search className="h-3.5 w-3.5 text-[#86868b] shrink-0" aria-hidden="true" />
                       <input
                         type="text"
-                        value={voiceQuery}
+                        value={searchQuery}
                         disabled={isAuditing}
-                        onChange={(e) => setVoiceQuery(e.target.value)}
-                        placeholder={
-                          heroVoice.listening
-                            ? t(
-                                "Listening… keep speaking freely, then click Search",
-                                "正在聆听…请放心说完，结束后点「检索核验」"
-                              )
-                            : t(
-                                "Ask by voice or text: “Did Microsoft cloud grow 35%?”",
-                                "语音或输入查证：“微软最新财报云业务增长 35% 是真的吗？”"
-                              )
-                        }
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder={t(
+                          "Search filings, papers, or check a claim: “Did Microsoft cloud grow 35%?”",
+                          "搜索财报、论文或查证传闻：“微软最新财报云业务增长 35% 是真的吗？”"
+                        )}
                         className="min-w-0 flex-1 bg-transparent text-[12.5px] text-[#1d1d1f] placeholder:text-[#86868b] focus:outline-none"
                       />
-                      {voiceQuery.length > 0 && !heroVoice.listening && !isAuditing && (
+                      {searchQuery.length > 0 && !isAuditing && (
                         <button
                           type="button"
-                          onClick={() => setVoiceQuery("")}
+                          onClick={() => setSearchQuery("")}
                           title={t("Clear", "清空")}
                           aria-label={t("Clear", "清空")}
                           className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#86868b] hover:bg-black/[0.06] hover:text-[#1d1d1f] transition-colors cursor-pointer"
@@ -1530,65 +1514,14 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
                           <X className="h-3 w-3" />
                         </button>
                       )}
-                      {heroVoice.supported && (
-                        <>
-                          <select
-                            value={heroVoice.speechLang}
-                            disabled={isAuditing || heroVoice.listening}
-                            onChange={(e) => heroVoice.setSpeechLang(e.target.value)}
-                            aria-label={t("Voice input language", "语音识别语言")}
-                            title={t("Voice input language", "语音识别语言")}
-                            className="h-7 shrink-0 rounded-full border border-black/[0.08] bg-black/[0.03] px-2 text-[11px] font-medium text-[#424245] focus:outline-none hover:bg-black/[0.06] cursor-pointer disabled:opacity-50"
-                          >
-                            {SPEECH_LANGUAGE_OPTIONS.map((opt) => (
-                              <option key={opt.code} value={opt.code}>
-                                {opt.shortLabel}
-                              </option>
-                            ))}
-                          </select>
-                          <button
-                            type="button"
-                            disabled={isAuditing}
-                            onClick={() => heroVoice.toggle({ initialText: voiceQuery })}
-                            title={
-                              heroVoice.listening
-                                ? t("Stop recording (keeps text so you can edit)", "停止录音（保留文字方便修改）")
-                                : t("Speak claim to search & verify", "点击语音输入要核验的问题")
-                            }
-                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-all cursor-pointer ${
-                              heroVoice.listening
-                                ? "bg-[#ff3b30] text-white animate-pulse"
-                                : "bg-black/[0.045] text-[#424245] hover:bg-black/[0.09] hover:text-[#1d1d1f]"
-                            }`}
-                            aria-label={heroVoice.listening ? "Stop voice input" : "Start voice input"}
-                          >
-                            {heroVoice.listening ? (
-                              <MicOff className="h-3.5 w-3.5" />
-                            ) : (
-                              <Mic className="h-3.5 w-3.5" />
-                            )}
-                          </button>
-                        </>
-                      )}
                       <button
                         type="submit"
-                        disabled={isAuditing || voiceQuery.trim().length < 3}
+                        disabled={isAuditing || searchQuery.trim().length < 3}
                         className="inline-flex shrink-0 items-center gap-1 rounded-full bg-black/[0.06] px-3 py-1 text-[11.5px] font-medium text-[#1d1d1f] hover:bg-[#1d1d1f] hover:text-white transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         {t("Search", "检索核验")}
                       </button>
                     </form>
-                    {heroVoice.listening && (
-                      <p className="text-[11px] text-[#0071e3] px-2">
-                        {t(
-                          "Recording continues across pauses — click the red mic to pause/edit, or click Search when ready.",
-                          "停顿不会打断录音或提前搜索；说完请点红色按钮暂停修改，或直接点「检索核验」。"
-                        )}
-                      </p>
-                    )}
-                    {heroVoice.error && (
-                      <p className="text-[11px] text-[#b91c1c] px-2">{heroVoice.error}</p>
-                    )}
                   </div>
                 )}
               </div>

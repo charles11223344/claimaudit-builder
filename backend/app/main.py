@@ -1392,7 +1392,7 @@ class _SecurityHeadersMiddleware:
                     raw_headers.append((b"referrer-policy", b"strict-origin-when-cross-origin"))
                 if b"permissions-policy" not in existing_keys:
                     raw_headers.append(
-                        (b"permissions-policy", b"camera=(self), microphone=(self), geolocation=()")
+                        (b"permissions-policy", b"camera=(self), microphone=(), geolocation=()")
                     )
                 if is_https and b"strict-transport-security" not in existing_keys:
                     raw_headers.append(

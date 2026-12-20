@@ -17,7 +17,6 @@ export const FR_TRANSLATIONS: Record<string, string> = {
   "PDF · Word · Photo · Web URL · Paste text": "PDF · Word · Photo · URL web · Texte collé",
   "Verify AI summaries": "Vérifiez les résumés IA",
   "against source PDFs.": "face aux PDF sources.",
-  "Voice input language": "Langue de saisie vocale",
   "Check every claim, spot altered numbers, catch hidden contract penalties, and export an annotated PDF.":
     "Vérifiez chaque affirmation, repérez les chiffres modifiés, détectez les pénalités cachées et exportez un PDF annoté.",
   "Audits factual claims in AI summaries — numbers, quotes, dates, policy & contract terms (earnings reports, papers, leases; not insurance claims).":
@@ -335,19 +334,8 @@ export const FR_TRANSLATIONS: Record<string, string> = {
   "Needs review": "À relire",
   "Benchmarks": "Benchmarks",
   "Demo": "Démo",
-  "Ask by voice or text: “Did Microsoft cloud grow 35%?”":
-    "Parlez ou écrivez : « Le cloud de Microsoft a-t-il crû de 35 % ? »",
-  "Listening… keep speaking freely, then click Search":
-    "Écoute… parlez librement puis cliquez sur Vérifier",
-  "Listening… finish speaking, then press Send":
-    "Écoute… terminez puis cliquez sur Envoyer",
-  "Stop recording (keeps text so you can edit)":
-    "Arrêter l'enregistrement (garde le texte pour modification)",
-  "Recording continues across pauses — click the red mic to pause/edit, or click Search when ready.":
-    "L'écoute continue pendant les pauses — cliquez sur le micro rouge pour modifier, ou sur Vérifier une fois prêt.",
-  "Stop recording": "Arrêter l'enregistrement",
-  "Speak claim to search & verify": "Dicter une affirmation à rechercher et vérifier",
-  "Speak question": "Poser la question à la voix",
+  "Search filings, papers, or check a claim: “Did Microsoft cloud grow 35%?”":
+    "Rechercher un rapport, une étude ou vérifier une info : « Le cloud de Microsoft a-t-il crû de 35 % ? »",
   "Search": "Vérifier",
   "Auto-resolved source:": "Source officielle trouvée :",
   "Open original": "Ouvrir l'original",
@@ -364,7 +352,6 @@ export const ES_TRANSLATIONS: Record<string, string> = {
   "PDF · Word · Photo · Web URL · Paste text": "PDF · Word · Foto · URL web · Pegar texto",
   "Verify AI summaries": "Verifica resúmenes de IA",
   "against source PDFs.": "frente a los PDF originales.",
-  "Voice input language": "Idioma de entrada por voz",
   "Check every claim, spot altered numbers, catch hidden contract penalties, and export an annotated PDF.":
     "Comprueba cada afirmación, detecta cifras alteradas, descubre penalizaciones ocultas y exporta un PDF anotado.",
   "Audits factual claims in AI summaries — numbers, quotes, dates, policy & contract terms (earnings reports, papers, leases; not insurance claims).":
@@ -682,19 +669,8 @@ export const ES_TRANSLATIONS: Record<string, string> = {
   "Needs review": "Revisar",
   "Benchmarks": "Benchmarks",
   "Demo": "Demo",
-  "Ask by voice or text: “Did Microsoft cloud grow 35%?”":
-    "Habla o escribe: «¿Creció un 35 % la nube de Microsoft?»",
-  "Listening… keep speaking freely, then click Search":
-    "Escuchando… habla con calma y pulsa Verificar al terminar",
-  "Listening… finish speaking, then press Send":
-    "Escuchando… termina de hablar y pulsa Enviar",
-  "Stop recording (keeps text so you can edit)":
-    "Detener grabación (conserva el texto para editarlo)",
-  "Recording continues across pauses — click the red mic to pause/edit, or click Search when ready.":
-    "La grabación continúa entre pausas — pulsa el micro rojo para pausar/editar, o Verificar al terminar.",
-  "Stop recording": "Detener grabación",
-  "Speak claim to search & verify": "Dictar afirmación para buscar y verificar",
-  "Speak question": "Preguntar por voz",
+  "Search filings, papers, or check a claim: “Did Microsoft cloud grow 35%?”":
+    "Buscar un informe, estudio o verificar un dato: «¿Creció un 35 % la nube de Microsoft?»",
   "Search": "Verificar",
   "Auto-resolved source:": "Fuente oficial encontrada:",
   "Open original": "Ver original",

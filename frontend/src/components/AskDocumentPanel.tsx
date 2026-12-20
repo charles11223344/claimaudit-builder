@@ -5,12 +5,9 @@ import {
   CheckCircle2,
   Loader2,
   MessageSquareText,
-  Mic,
-  MicOff,
   ShieldAlert,
 } from "lucide-react";
 import { ApiError, askDocument } from "../api";
-import { SPEECH_LANGUAGE_OPTIONS, useVoiceInput } from "../hooks/useVoiceInput";
 import { useI18n } from "../i18n";
 import type { AskCitation, AskDocumentResponse, AuditResponse, ByokConfig } from "../types";
 
@@ -66,11 +63,6 @@ export function AskDocumentPanel({
   const [question, setQuestion] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const voice = useVoiceInput({
-    locale,
-    onTranscript: (txt) => setQuestion(txt),
-  });
 
   const suggestions = useMemo(() => {
     const base = getSuggestedQuestions(audit);
@@ -183,7 +175,6 @@ export function AskDocumentPanel({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            voice.stop();
             void submitQuestion(question);
           }}
           className="flex items-center gap-1.5 rounded-full border border-black/[0.09] bg-[#f5f5f7]/70 pl-4 pr-1.5 py-1.5 focus-within:bg-white focus-within:border-[#0071e3] focus-within:ring-3 focus-within:ring-[#0071e3]/15 transition-all"
@@ -193,53 +184,9 @@ export function AskDocumentPanel({
             value={question}
             disabled={loading}
             onChange={(e) => setQuestion(e.target.value)}
-            placeholder={
-              voice.listening
-                ? t("Listening… finish speaking, then press Send", "正在聆听…说完后点发送")
-                : t("Ask a question about this document…", "针对这份文档提问…")
-            }
+            placeholder={t("Ask a question about this document…", "针对这份文档提问…")}
             className="min-w-0 flex-1 bg-transparent text-[13px] text-[#1d1d1f] placeholder:text-[#86868b] focus:outline-none"
           />
-          {voice.supported && (
-            <>
-              <select
-                value={voice.speechLang}
-                disabled={loading || voice.listening}
-                onChange={(e) => voice.setSpeechLang(e.target.value)}
-                aria-label={t("Voice input language", "语音识别语言")}
-                title={t("Voice input language", "语音识别语言")}
-                className="h-7 shrink-0 rounded-full border border-black/[0.08] bg-white/80 px-2 text-[11px] font-medium text-[#424245] focus:outline-none hover:bg-white cursor-pointer disabled:opacity-50"
-              >
-                {SPEECH_LANGUAGE_OPTIONS.map((opt) => (
-                  <option key={opt.code} value={opt.code}>
-                    {opt.shortLabel}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => voice.toggle({ initialText: question })}
-                title={
-                  voice.listening
-                    ? t("Stop recording", "停止录音")
-                    : t("Speak question", "语音提问")
-                }
-                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-all cursor-pointer ${
-                  voice.listening
-                    ? "bg-[#ff3b30] text-white animate-pulse"
-                    : "text-[#6e6e73] hover:bg-black/[0.06] hover:text-[#1d1d1f]"
-                }`}
-                aria-label={voice.listening ? "Stop voice input" : "Start voice input"}
-              >
-                {voice.listening ? (
-                  <MicOff className="h-3.5 w-3.5" />
-                ) : (
-                  <Mic className="h-3.5 w-3.5" />
-                )}
-              </button>
-            </>
-          )}
           <button
             type="submit"
             disabled={loading || question.trim().length < 2}
@@ -254,10 +201,10 @@ export function AskDocumentPanel({
           </button>
         </form>
 
-        {(error || voice.error) && (
+        {error && (
           <div className="flex items-start gap-2 rounded-xl bg-[#ff3b30]/[0.07] border border-[#ff3b30]/15 px-3 py-2 text-[12px] text-[#b91c1c]">
             <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-            <span>{error || voice.error}</span>
+            <span>{error}</span>
           </div>
         )}
 

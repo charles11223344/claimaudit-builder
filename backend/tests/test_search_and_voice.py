@@ -1,5 +1,5 @@
-"""Comprehensive tests for authoritative source search (SEC/arXiv/Keenable),
-focused page slicing, /api/search-audit, and microphone header policy."""
+"""Comprehensive tests for authoritative source search (SEC/arXiv/Serper/Keenable),
+focused page slicing, /api/search-audit, and security header policy."""
 
 from __future__ import annotations
 
@@ -48,13 +48,13 @@ def isolated_env(monkeypatch):
     return main_mod.app
 
 
-def test_security_header_allows_microphone_self(isolated_env):
+def test_security_header_restricts_microphone(isolated_env):
     client = TestClient(isolated_env)
     resp = client.get("/api/health")
     assert resp.status_code == 200
     pp = resp.headers.get("permissions-policy", "")
     assert "camera=(self)" in pp
-    assert "microphone=(self)" in pp
+    assert "microphone=()" in pp
 
 
 def test_sec_edgar_lookup_arxiv_and_keenable_ssrf_guard(monkeypatch):
