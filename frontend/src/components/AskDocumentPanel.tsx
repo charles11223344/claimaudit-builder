@@ -10,7 +10,7 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import { ApiError, askDocument } from "../api";
-import { useVoiceInput } from "../hooks/useVoiceInput";
+import { SPEECH_LANGUAGE_OPTIONS, useVoiceInput } from "../hooks/useVoiceInput";
 import { useI18n } from "../i18n";
 import type { AskCitation, AskDocumentResponse, AuditResponse, ByokConfig } from "../types";
 
@@ -201,28 +201,44 @@ export function AskDocumentPanel({
             className="min-w-0 flex-1 bg-transparent text-[13px] text-[#1d1d1f] placeholder:text-[#86868b] focus:outline-none"
           />
           {voice.supported && (
-            <button
-              type="button"
-              disabled={loading}
-              onClick={() => voice.toggle({ initialText: question })}
-              title={
-                voice.listening
-                  ? t("Stop recording", "停止录音")
-                  : t("Speak question", "语音提问")
-              }
-              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-all cursor-pointer ${
-                voice.listening
-                  ? "bg-[#ff3b30] text-white animate-pulse"
-                  : "text-[#6e6e73] hover:bg-black/[0.06] hover:text-[#1d1d1f]"
-              }`}
-              aria-label={voice.listening ? "Stop voice input" : "Start voice input"}
-            >
-              {voice.listening ? (
-                <MicOff className="h-3.5 w-3.5" />
-              ) : (
-                <Mic className="h-3.5 w-3.5" />
-              )}
-            </button>
+            <>
+              <select
+                value={voice.speechLang}
+                disabled={loading || voice.listening}
+                onChange={(e) => voice.setSpeechLang(e.target.value)}
+                aria-label={t("Voice input language", "语音识别语言")}
+                title={t("Voice input language", "语音识别语言")}
+                className="h-7 shrink-0 rounded-full border border-black/[0.08] bg-white/80 px-2 text-[11px] font-medium text-[#424245] focus:outline-none hover:bg-white cursor-pointer disabled:opacity-50"
+              >
+                {SPEECH_LANGUAGE_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.shortLabel}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => voice.toggle({ initialText: question })}
+                title={
+                  voice.listening
+                    ? t("Stop recording", "停止录音")
+                    : t("Speak question", "语音提问")
+                }
+                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-all cursor-pointer ${
+                  voice.listening
+                    ? "bg-[#ff3b30] text-white animate-pulse"
+                    : "text-[#6e6e73] hover:bg-black/[0.06] hover:text-[#1d1d1f]"
+                }`}
+                aria-label={voice.listening ? "Stop voice input" : "Start voice input"}
+              >
+                {voice.listening ? (
+                  <MicOff className="h-3.5 w-3.5" />
+                ) : (
+                  <Mic className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </>
           )}
           <button
             type="submit"

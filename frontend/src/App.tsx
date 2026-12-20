@@ -63,7 +63,7 @@ import {
   loadSavedByok,
   type UploadSourceMode,
 } from "./components/UploadPanel";
-import { useVoiceInput } from "./hooks/useVoiceInput";
+import { SPEECH_LANGUAGE_OPTIONS, useVoiceInput } from "./hooks/useVoiceInput";
 import { useI18n } from "./i18n";
 import type {
   AskCitation,
@@ -1531,28 +1531,44 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
                         </button>
                       )}
                       {heroVoice.supported && (
-                        <button
-                          type="button"
-                          disabled={isAuditing}
-                          onClick={() => heroVoice.toggle({ initialText: voiceQuery })}
-                          title={
-                            heroVoice.listening
-                              ? t("Stop recording (keeps text so you can edit)", "停止录音（保留文字方便修改）")
-                              : t("Speak claim to search & verify", "点击语音输入要核验的问题")
-                          }
-                          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-all cursor-pointer ${
-                            heroVoice.listening
-                              ? "bg-[#ff3b30] text-white animate-pulse"
-                              : "bg-black/[0.045] text-[#424245] hover:bg-black/[0.09] hover:text-[#1d1d1f]"
-                          }`}
-                          aria-label={heroVoice.listening ? "Stop voice input" : "Start voice input"}
-                        >
-                          {heroVoice.listening ? (
-                            <MicOff className="h-3.5 w-3.5" />
-                          ) : (
-                            <Mic className="h-3.5 w-3.5" />
-                          )}
-                        </button>
+                        <>
+                          <select
+                            value={heroVoice.speechLang}
+                            disabled={isAuditing || heroVoice.listening}
+                            onChange={(e) => heroVoice.setSpeechLang(e.target.value)}
+                            aria-label={t("Voice input language", "语音识别语言")}
+                            title={t("Voice input language", "语音识别语言")}
+                            className="h-7 shrink-0 rounded-full border border-black/[0.08] bg-black/[0.03] px-2 text-[11px] font-medium text-[#424245] focus:outline-none hover:bg-black/[0.06] cursor-pointer disabled:opacity-50"
+                          >
+                            {SPEECH_LANGUAGE_OPTIONS.map((opt) => (
+                              <option key={opt.code} value={opt.code}>
+                                {opt.shortLabel}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={isAuditing}
+                            onClick={() => heroVoice.toggle({ initialText: voiceQuery })}
+                            title={
+                              heroVoice.listening
+                                ? t("Stop recording (keeps text so you can edit)", "停止录音（保留文字方便修改）")
+                                : t("Speak claim to search & verify", "点击语音输入要核验的问题")
+                            }
+                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-all cursor-pointer ${
+                              heroVoice.listening
+                                ? "bg-[#ff3b30] text-white animate-pulse"
+                                : "bg-black/[0.045] text-[#424245] hover:bg-black/[0.09] hover:text-[#1d1d1f]"
+                            }`}
+                            aria-label={heroVoice.listening ? "Stop voice input" : "Start voice input"}
+                          >
+                            {heroVoice.listening ? (
+                              <MicOff className="h-3.5 w-3.5" />
+                            ) : (
+                              <Mic className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        </>
                       )}
                       <button
                         type="submit"

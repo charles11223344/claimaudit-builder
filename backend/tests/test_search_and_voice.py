@@ -99,6 +99,10 @@ def test_sec_edgar_lookup_arxiv_and_keenable_ssrf_guard(monkeypatch):
                 )
             if "google.serper.dev" in u:
                 assert request.headers.get("x-api-key") == "serper_test_123"
+                import json as _json
+                body = _json.loads(request.content.decode("utf-8"))
+                if any(ord(ch) > 127 for ch in body.get("q", "")):
+                    assert "gl" not in body
                 return httpx.Response(
                     200,
                     json={
@@ -161,6 +165,13 @@ def test_sec_edgar_lookup_arxiv_and_keenable_ssrf_guard(monkeypatch):
             assert sec_cand.form_type == "10-Q"
             assert sec_cand.url == "https://www.sec.gov/Archives/edgar/data/789019/000095017026012345/msft-20260930.htm"
 
+            typo_sec = await search_sec_edgar_filing("miscrosoft")
+            assert typo_sec is not None
+            assert typo_sec.form_type == "10-Q"
+
+            non_ascii_serper = await search_serper_web("Énergie nucléaire France rapport 2026")
+            assert len(non_ascii_serper) == 1
+
             arxiv_cands = await search_arxiv_paper("Attention Is All You Need")
             assert len(arxiv_cands) == 1
             assert arxiv_cands[0].url == "https://arxiv.org/pdf/1706.03762v7.pdf"
@@ -214,6 +225,27 @@ def test_focused_html_and_long_pdf_slicing_keep_relevant_tables():
     assert "28" in page_range
     extracted = extract_pdf(sliced_bytes, fallback_title="MSFT 10-Q")
     assert any("21%" in p.combined_text for p in extracted.pages)
+
+    # 1b. Multilingual accented query focuses page 19 in an oversized PDF
+    doc_fr = fitz.open()
+    for pno in range(1, 35):
+        page = doc_fr.new_page()
+        if pno == 19:
+            page.insert_text(
+                fitz.Point(50, 72),
+                "Rapport annuel sur la transition energetique et nucléaire: capacité 61,4 GW.",
+            )
+        else:
+            page.insert_text(fitz.Point(50, 72), f"Note juridique standard section {pno}.")
+    fr_pdf = doc_fr.tobytes()
+    doc_fr.close()
+    fr_sliced, _, fr_range = select_focused_pdf_pages(
+        fr_pdf,
+        focus_query="rapport nucléaire transition",
+        max_pages=6,
+    )
+    assert fr_range is not None and "19" in fr_range
+    assert len(fr_sliced) > 0
 
     # 2. Build large HTML filing (>600 blocks) where segment table sits near block 720
     filler = "".join(f"<p>Standard legal accounting disclosure paragraph number {i}.</p>" for i in range(700))

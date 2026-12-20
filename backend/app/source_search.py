@@ -13,6 +13,7 @@ import re
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from difflib import get_close_matches
 from typing import Optional
 from urllib.parse import quote_plus, urlparse
 
@@ -136,6 +137,11 @@ def _resolve_alias_ticker(company_or_ticker: str) -> Optional[str]:
     for alias, ticker in _COMMON_COMPANY_ALIASES.items():
         if len(alias) >= 2 and alias in low:
             return ticker
+    long_aliases = [alias for alias in _COMMON_COMPANY_ALIASES if len(alias) >= 6]
+    for tok in re.findall(r"[a-z]{5,}", low):
+        close = get_close_matches(tok, long_aliases, n=1, cutoff=0.82)
+        if close:
+            return _COMMON_COMPANY_ALIASES[close[0]]
     ticker_token = re.fullmatch(r"\$?([A-Za-z]{1,5}(?:\.[AB])?)", raw)
     if ticker_token:
         return ticker_token.group(1).upper()
@@ -470,11 +476,12 @@ async def search_serper_web(
     base_url = (settings.serper_base_url or "https://google.serper.dev").rstrip("/")
     endpoint = f"{base_url}/search"
     headers = {"X-API-KEY": api_key, "Content-Type": "application/json", "Accept": "application/json"}
-    payload = {
+    payload: dict[str, object] = {
         "q": cleaned[:400],
         "num": max(1, min(max_results, 10)),
-        "gl": "us",
     }
+    if cleaned.isascii():
+        payload["gl"] = "us"
     try:
         async with httpx.AsyncClient(timeout=_SEARCH_TIMEOUT, follow_redirects=False) as client:
             resp = await client.post(endpoint, json=payload, headers=headers)
@@ -655,7 +662,10 @@ def select_focused_pdf_pages(
 
         terms = {
             t
-            for t in re.findall(r"[a-z0-9]{2,}", (focus_query or "").lower())
+            for t in re.findall(
+                r"[a-z0-9\u00c0-\u024f]{2,}|[\u4e00-\u9fff]{2}|[\u3040-\u30ff\uac00-\ud7af]{2,}",
+                (focus_query or "").lower(),
+            )
             if t not in {"the", "and", "for", "with", "that", "this", "from", "are", "was", "did", "true", "false"}
         }
         chosen: set[int] = {1}

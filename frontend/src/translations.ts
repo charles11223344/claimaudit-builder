@@ -17,6 +17,7 @@ export const FR_TRANSLATIONS: Record<string, string> = {
   "PDF · Word · Photo · Web URL · Paste text": "PDF · Word · Photo · URL web · Texte collé",
   "Verify AI summaries": "Vérifiez les résumés IA",
   "against source PDFs.": "face aux PDF sources.",
+  "Voice input language": "Langue de saisie vocale",
   "Check every claim, spot altered numbers, catch hidden contract penalties, and export an annotated PDF.":
     "Vérifiez chaque affirmation, repérez les chiffres modifiés, détectez les pénalités cachées et exportez un PDF annoté.",
   "Audits factual claims in AI summaries — numbers, quotes, dates, policy & contract terms (earnings reports, papers, leases; not insurance claims).":
@@ -363,6 +364,7 @@ export const ES_TRANSLATIONS: Record<string, string> = {
   "PDF · Word · Photo · Web URL · Paste text": "PDF · Word · Foto · URL web · Pegar texto",
   "Verify AI summaries": "Verifica resúmenes de IA",
   "against source PDFs.": "frente a los PDF originales.",
+  "Voice input language": "Idioma de entrada por voz",
   "Check every claim, spot altered numbers, catch hidden contract penalties, and export an annotated PDF.":
     "Comprueba cada afirmación, detecta cifras alteradas, descubre penalizaciones ocultas y exporta un PDF anotado.",
   "Audits factual claims in AI summaries — numbers, quotes, dates, policy & contract terms (earnings reports, papers, leases; not insurance claims).":

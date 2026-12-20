@@ -521,8 +521,8 @@ Rules:
    - "arxiv" for academic/ML papers, scientific studies, benchmarks, preprints.
    - "web" for general news articles, public announcements, non-SEC company blogs, policies, or when source type is broad.
 2. Put the company ticker/name or paper title into `company_or_topic` (in English/canonical form when obvious, e.g., "Microsoft" or "MSFT" for 微软).
-3. Put concise English search keywords in `search_query`, and retrieval focus keywords in `focus_query` (e.g. "Microsoft Azure Intelligent Cloud revenue growth 35%" so long 10-Q/10-K tables match cleanly).
-4. Extract ONLY the specific rumor, news claim, or statistic the user wants verified into `claim_to_verify` (null if the user only asked to summarize/inspect the document without asserting a specific claim). IMPORTANT: when `source_hint` is "sec_edgar" or "arxiv", translate `claim_to_verify` cleanly into concise English preserving exact numbers/dates/percentages (e.g. "Microsoft Intelligent Cloud / Azure revenue grew 35% year-over-year.").
+3. Put concise keywords in `search_query` (in English when searching SEC/arXiv, or in the query's native language when searching non-US/non-English public sources via `"web"`), and retrieval focus keywords in `focus_query` (e.g. "Microsoft Azure Intelligent Cloud revenue growth 35%" so long 10-Q/10-K tables match cleanly).
+4. Extract ONLY the specific rumor, news claim, or statistic the user wants verified into `claim_to_verify` (null if the user only asked to summarize/inspect the document without asserting a specific claim). IMPORTANT: when `source_hint` is "sec_edgar" or "arxiv", translate `claim_to_verify` cleanly into concise English preserving exact numbers/dates/percentages (e.g. "Microsoft Intelligent Cloud / Azure revenue grew 35% year-over-year."). When `source_hint` is "web", keep `claim_to_verify` in the query's language unless translating helps match an English source.
 5. `preferred_forms`: default ["10-Q", "10-K", "20-F", "8-K"] (put "10-K" first if user explicitly asks for annual report/年报).
 6. Return ONLY valid JSON matching:
 {
@@ -3117,6 +3117,7 @@ def _mock_plan_search_audit(query: str) -> SearchAuditPlan:
     company_map = {
         "微软": ("Microsoft", "MSFT"),
         "microsoft": ("Microsoft", "MSFT"),
+        "miscrosoft": ("Microsoft", "MSFT"),
         "msft": ("Microsoft", "MSFT"),
         "苹果": ("Apple", "AAPL"),
         "apple": ("Apple", "AAPL"),
