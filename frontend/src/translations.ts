@@ -299,6 +299,41 @@ export const FR_TRANSLATIONS: Record<string, string> = {
     "Mode confidentialité hors ligne activé : le texte reste sur cette machine, la récupération d'URL externes est désactivée et le cache de session expire après 60 minutes.",
   "Extracted document text and summary are sent to our server-side verification model solely to check your claims (or to your own endpoint if BYOK is set). No login or permanent document database — session files stay in temporary cache for up to 60 minutes (for follow-ups & annotated PDF export), then expire automatically.":
     "Le texte extrait et le résumé sont envoyés au modèle de vérification côté serveur uniquement pour contrôler vos affirmations (ou à votre propre point d'accès si BYOK est configuré). Pas de connexion ni de base documentaire permanente — les fichiers de session restent en cache temporaire jusqu'à 60 minutes (questions de suivi et export PDF annoté), puis expirent automatiquement.",
+  "Contradicted by source": "Contredit par la source",
+  "Citation unverified · Needs review": "Citation non vérifiée · Relecture requise",
+  "Only that one number changed — the other issues (72.4% margin, missing evidence, and omissions) stayed intact.":
+    "Seul ce chiffre a été modifié — les autres points (marge de 72,4 %, manque de preuves et omissions) sont restés inchangés.",
+  "Could not re-verify the edited claim. If the 60-minute cache expired, re-run the demo.":
+    "Impossible de revérifier l'affirmation modifiée. Si le cache de 60 minutes a expiré, relancez la démo.",
+  "Could not reset the demo summary.": "Impossible de réinitialiser le résumé d'exemple.",
+  "Low extractable text detected — scanned or table text may be incomplete. Items marked 'Needs manual review' should be checked directly against the page rather than relying on the overall score.":
+    "Peu de texte extractible détecté — le texte scanné ou des tableaux peut être incomplet. Les points marqués « Relecture manuelle requise » doivent être vérifiés directement sur la page plutôt qu'à partir du score global.",
+  "OCR was used to extract text from this scan or photo — double-check critical figures directly on the highlighted page.":
+    "L'OCR a été utilisé pour extraire le texte de ce scan ou de cette photo — revérifiez les chiffres clés directement sur la page surlignée.",
+  "Generate a read-only shareable report link or export annotated Markdown/PDF":
+    "Générer un lien de rapport public en lecture seule ou exporter en Markdown/PDF annoté",
+  "Share & Export Audit Report": "Partager et exporter le rapport d'audit",
+  "Create Read-Only Public Report Link": "Créer un lien public en lecture seule",
+  "Include highlighted evidence screenshots": "Inclure les captures de preuves surlignées",
+  "Uncheck to share only Pass/Fail verdicts, page anchors, and short verbatim quotes.":
+    "Décochez pour ne partager que les verdicts, numéros de page et courtes citations mot pour mot.",
+  "Link expires after": "Expiration du lien",
+  "Publishing read-only report…": "Publication du rapport en lecture seule…",
+  "Generate shareable link": "Générer le lien partageable",
+  "Read-only report link ready": "Lien en lecture seule prêt",
+  "Expires": "Expire le",
+  "Open read-only report": "Ouvrir le rapport en lecture seule",
+  "Revoke link": "Révoquer le lien",
+  "Or export portable proof files": "Ou exporter les preuves",
+  "Annotated PDF": "PDF annoté",
+  "Copy Markdown": "Copier le Markdown",
+  "Markdown copied": "Markdown copié",
+  "Download .md": "Télécharger .md",
+  "Download .json": "Télécharger .json",
+  "Read-Only Report": "Rapport en lecture seule",
+  "Needs review": "À relire",
+  "Benchmarks": "Benchmarks",
+  "Demo": "Démo",
 };
 
 export const ES_TRANSLATIONS: Record<string, string> = {
@@ -594,6 +629,41 @@ export const ES_TRANSLATIONS: Record<string, string> = {
     "Modo de privacidad sin conexión activado: el texto permanece en este equipo, la descarga de URL externas está desactivada y la caché de sesión caduca a los 60 minutos.",
   "Extracted document text and summary are sent to our server-side verification model solely to check your claims (or to your own endpoint if BYOK is set). No login or permanent document database — session files stay in temporary cache for up to 60 minutes (for follow-ups & annotated PDF export), then expire automatically.":
     "El texto extraído y el resumen se envían al modelo de verificación del servidor únicamente para comprobar tus afirmaciones (o a tu propio endpoint si usas BYOK). Sin inicio de sesión ni base documental permanente: los archivos de sesión permanecen en caché temporal hasta 60 minutos (para preguntas y exportación de PDF anotado), y luego caducan.",
+  "Contradicted by source": "Contradicho por la fuente",
+  "Citation unverified · Needs review": "Cita sin verificar · Revisar",
+  "Only that one number changed — the other issues (72.4% margin, missing evidence, and omissions) stayed intact.":
+    "Solo cambió esa cifra — los demás hallazgos (margen del 72,4 %, falta de evidencia y omisiones) permanecen igual.",
+  "Could not re-verify the edited claim. If the 60-minute cache expired, re-run the demo.":
+    "No se pudo reverificar la afirmación editada. Si caducó la caché de 60 minutos, vuelve a ejecutar la demo.",
+  "Could not reset the demo summary.": "No se pudo restablecer el resumen de ejemplo.",
+  "Low extractable text detected — scanned or table text may be incomplete. Items marked 'Needs manual review' should be checked directly against the page rather than relying on the overall score.":
+    "Se detectó poco texto extraíble — el texto escaneado o de tablas puede estar incompleto. Los puntos marcados como «Requiere revisión manual» deben comprobarse directamente en la página en lugar de fiarse solo del índice global.",
+  "OCR was used to extract text from this scan or photo — double-check critical figures directly on the highlighted page.":
+    "Se usó OCR para extraer el texto de este escaneo o foto — comprueba los datos clave directamente en la página resaltada.",
+  "Generate a read-only shareable report link or export annotated Markdown/PDF":
+    "Generar un enlace público de solo lectura o exportar Markdown/PDF anotado",
+  "Share & Export Audit Report": "Compartir y exportar informe de auditoría",
+  "Create Read-Only Public Report Link": "Crear enlace público de solo lectura",
+  "Include highlighted evidence screenshots": "Incluir capturas de evidencia resaltada",
+  "Uncheck to share only Pass/Fail verdicts, page anchors, and short verbatim quotes.":
+    "Desmarca para compartir solo veredictos, páginas y citas breves literales.",
+  "Link expires after": "El enlace caduca en",
+  "Publishing read-only report…": "Publicando informe de solo lectura…",
+  "Generate shareable link": "Generar enlace para compartir",
+  "Read-only report link ready": "Enlace de solo lectura listo",
+  "Expires": "Caduca",
+  "Open read-only report": "Abrir informe de solo lectura",
+  "Revoke link": "Revocar enlace",
+  "Or export portable proof files": "O exportar archivos de respaldo",
+  "Annotated PDF": "PDF anotado",
+  "Copy Markdown": "Copiar Markdown",
+  "Markdown copied": "Markdown copiado",
+  "Download .md": "Descargar .md",
+  "Download .json": "Descargar .json",
+  "Read-Only Report": "Informe de solo lectura",
+  "Needs review": "Revisar",
+  "Benchmarks": "Benchmarks",
+  "Demo": "Demo",
 };
 
 interface DynamicRule {
@@ -714,6 +784,43 @@ const DYNAMIC_RULES: DynamicRule[] = [
       `Les opinions (${op}) sont exclues. Les risques omis (${om}) sont listés séparément.`,
     es: (op, om) =>
       `Las opiniones (${op}) se excluyen. Los riesgos omitidos (${om}) se muestran por separado.`,
+  },
+  {
+    pattern:
+      /^Opinions \((\d+)\) and manual-review items \((\d+)\) are excluded\. Omitted risks \((\d+)\) are listed separately\.$/,
+    fr: (op, nr, om) =>
+      `Les opinions (${op}) et les éléments à relire (${nr}) sont exclus. Les risques omis (${om}) sont listés séparément.`,
+    es: (op, nr, om) =>
+      `Las opiniones (${op}) y los elementos a revisar (${nr}) se excluyen. Los riesgos omitidos (${om}) se muestran por separado.`,
+  },
+  {
+    pattern:
+      /^(\d+) (?:item needs|items need) manual review because citation anchoring or table extraction was uncertain — inspect directly against the source page\.$/,
+    fr: (n) =>
+      `${n} ${n === "1" ? "élément nécessite" : "éléments nécessitent"} une relecture manuelle car l'ancrage ou l'extraction du tableau était incertain — vérifiez directement sur la page source.`,
+    es: (n) =>
+      `${n} ${n === "1" ? "elemento requiere" : "elementos requieren"} revisión manual porque el anclaje o la extracción de la tabla era incierta — revísalo directamente en la página original.`,
+  },
+  {
+    pattern:
+      /^Private until you click Generate\. Anyone with the link can view the verdicts, summary, verbatim quotes, and( highlighted evidence page excerpts| page numbers) — never the full original PDF\. Unlisted \(noindex\), auto-expires in (\d+) days, and can be revoked permanently at any time\.$/,
+    fr: (img, days) =>
+      `Privé jusqu'à ce que vous cliquiez sur Générer. Toute personne disposant du lien peut voir les verdicts, le résumé, les citations mot pour mot et${img.includes("highlighted") ? " les extraits de pages surlignés" : " les numéros de page"} — jamais le PDF complet d'origine. Non indexé (noindex), expire automatiquement après ${days} jours et peut être révoqué définitivement à tout moment.`,
+    es: (img, days) =>
+      `Privado hasta que pulses Generar. Cualquiera con el enlace podrá ver los veredictos, el resumen, las citas literales y${img.includes("highlighted") ? " los fragmentos resaltados de evidencia" : " los números de página"}, nunca el PDF completo original. No indexado (noindex), caduca automáticamente en ${days} días y puede revocarse de forma permanente en cualquier momento.`,
+  },
+  {
+    pattern:
+      /^Updated 28% → 18%: this claim flipped Contradicted → Supported \(Trust Score (\d+) → (\d+)\)\.$/,
+    fr: (p, n) =>
+      `Modifié 28 % → 18 % : cette affirmation est passée de Contredit → Confirmé (score ${p} → ${n}).`,
+    es: (p, n) =>
+      `Actualizado 28 % → 18 %: esta afirmación pasó de Contradicho → Respaldado (índice ${p} → ${n}).`,
+  },
+  {
+    pattern: /^In the source, missing from summary \((\d+)\)$/,
+    fr: (n) => `Dans la source, absent du résumé (${n})`,
+    es: (n) => `En la fuente, omitido del resumen (${n})`,
   },
   {
     pattern: /^Trust Score (\d+)\/100$/,

@@ -1289,10 +1289,10 @@ function ClaimAuditWorkspace({ onNavigate }: { onNavigate: (path: string) => voi
             }}
           />
         ) : !audit ? (
-          /* Proof-First Landing View: Hero Demo CTA + Zero-Backend Real Result Preview */
+          /* Proof-First Landing View: Primary Upload CTA + Secondary Demo Preview */
           <div className="mx-auto max-w-[1080px] pt-8 pb-10 sm:pt-14 sm:pb-16 space-y-12 sm:space-y-16 animate-apple-fade-up">
             <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
-              {/* Left: Crisp Value Prop & Single Primary Demo CTA */}
+              {/* Left: Crisp Value Prop & Primary Upload CTA */}
               <div className="lg:col-span-6 text-center lg:text-left space-y-5">
                 <div className="inline-flex items-center gap-2 rounded-full border border-black/[0.06] bg-white/85 px-3.5 py-1 text-[12px] font-medium text-[#6e6e73] shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
                   <span className="h-1.5 w-1.5 rounded-full bg-[#34c759]" />
