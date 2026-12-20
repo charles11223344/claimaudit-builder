@@ -66,6 +66,8 @@ from .retriever import DocumentRetriever
 from .samples import ensure_sample_pdfs, list_sample_metadata, load_sample_pack
 from .schemas import (
     TRUST_SCORE_FORMULA_NOTE,
+    AgentChatRequest,
+    AgentChatRouteResponse,
     AskCitation,
     AskDocumentRequest,
     AskDocumentResponse,
@@ -4175,6 +4177,72 @@ async def revoke_shareable_report(
             raise HTTPException(status_code=403, detail="Invalid revoke token.")
         raise HTTPException(status_code=404, detail="Shared report not found or already deleted.")
     return {"revoked": True, "share_id": share_id}
+
+
+@app.post("/api/agent/chat", response_model=AgentChatRouteResponse)
+async def agent_chat_route(
+    payload: AgentChatRequest,
+    request: Request,
+    http_response: Response,
+    x_llm_api_key: Optional[str] = Header(default=None, alias="X-LLM-API-Key"),
+    x_owner_code: Optional[str] = Header(default=None, alias="X-Owner-Code"),
+    x_access_code: Optional[str] = Header(default=None, alias="X-Access-Code"),
+    llm: LLMClient = Depends(get_llm_client),
+) -> AgentChatRouteResponse:
+    """Conversational AI router & responder for the Fetch.ai / ASI:One chat agent."""
+    visitor_id, is_new_cookie = _resolve_visitor_cookie(request)
+    if is_new_cookie:
+        _attach_visitor_cookie(http_response, visitor_id, request)
+
+    is_owner = _is_owner_request(x_owner_code, x_access_code)
+    _enforce_heavy_rate_limit(request, is_owner)
+
+    has_byok = bool((x_llm_api_key or "").strip())
+    active_llm, _ = _resolve_request_llm(
+        llm,
+        provider=payload.provider,
+        force_live=payload.force_live,
+        zero_cost_demo=False,
+        has_byok=has_byok,
+    )
+    active_llm.reset_telemetry()
+
+    client_ip = extract_client_ip(request)
+    charge_quota = (
+        (not active_llm.mock_llm)
+        and (not has_byok)
+        and (not is_owner)
+        and _ask_quota_enabled()
+    )
+    if charge_quota:
+        allowed, reason, _ = ask_quota_tracker.check_and_consume(
+            ip=client_ip,
+            visitor_id=visitor_id,
+            per_visitor_limit=settings.daily_ask_limit_per_visitor,
+            global_limit=settings.daily_global_ask_limit,
+            action_label="live AI agent conversations",
+        )
+        if not allowed:
+            raise HTTPException(status_code=429, detail=reason)
+
+    try:
+        return await active_llm.route_agent_chat(
+            message=payload.message,
+            has_active_audit=payload.has_active_audit,
+            document_title=payload.document_title,
+            trust_score=payload.trust_score,
+            has_rewritten_summary=payload.has_rewritten_summary,
+            recent_history=payload.recent_history,
+            web_url=CANONICAL_SITE_URL,
+        )
+    except LLMConfigurationError as exc:
+        if charge_quota:
+            ask_quota_tracker.refund(client_ip, visitor_id)
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except LLMClientError as exc:
+        if charge_quota:
+            ask_quota_tracker.refund(client_ip, visitor_id)
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
 @app.api_route("/r/{share_id}", methods=["GET", "HEAD"], response_class=HTMLResponse, include_in_schema=False)

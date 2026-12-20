@@ -556,3 +556,53 @@ class PublicReportResponse(BaseModel):
     evidence_image_count: int = 0
     corrected_summary: Optional[str] = None
     audit: AuditResponse
+
+
+class AgentChatHistoryTurn(BaseModel):
+    """Sanitized single turn of chat history for the Fetch.ai conversational router."""
+
+    role: Literal["user", "assistant"]
+    content: str = Field(..., min_length=1, max_length=1200)
+
+
+class AgentChatRequest(BaseModel):
+    """Natural-language message routed via the ClaimAudit Fetch.ai conversational agent."""
+
+    message: str = Field(..., min_length=1, max_length=24_000)
+    has_active_audit: bool = False
+    document_title: Optional[str] = Field(default=None, max_length=240)
+    trust_score: Optional[int] = Field(default=None, ge=0, le=100)
+    has_rewritten_summary: bool = False
+    recent_history: list[AgentChatHistoryTurn] = Field(default_factory=list, max_length=6)
+    provider: Optional[str] = None
+    force_live: bool = False
+
+
+class AgentChatRouteResponse(BaseModel):
+    """AI intent routing decision or direct conversational answer for ASI:One chat."""
+
+    action: Literal[
+        "reply",
+        "audit_demo",
+        "audit_url",
+        "audit_text",
+        "ask",
+        "rewrite",
+        "reaudit",
+        "compare_demo",
+        "compare_urls",
+        "compare_text",
+        "reset",
+    ]
+    reply_markdown: str = ""
+    sample_id: Optional[str] = None
+    source_url: Optional[str] = None
+    source_text: Optional[str] = None
+    summary_text: Optional[str] = None
+    question: Optional[str] = None
+    lens: str = "general"
+    v1_url: Optional[str] = None
+    v2_url: Optional[str] = None
+    v1_text: Optional[str] = None
+    v2_text: Optional[str] = None
+    mode: str = "live"

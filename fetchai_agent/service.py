@@ -115,6 +115,7 @@ class SenderSession:
     last_lens: str = "general"
     last_provider: Optional[str] = None
     last_corrected_summary: Optional[str] = None
+    chat_history: list[dict[str, str]] = field(default_factory=list)
     updated_at: float = field(default_factory=time.monotonic)
 
 
@@ -123,6 +124,7 @@ class ParsedCommand:
     """Structured command parsed from a natural-language ASI:One chat message."""
 
     action: CommandAction
+    explicit_help: bool = False
     source_url: Optional[str] = None
     source_text: Optional[str] = None
     summary_text: Optional[str] = None
@@ -273,13 +275,28 @@ def parse_user_message(raw_text: str) -> ParsedCommand:
     """Parse natural-language or structured ASI:One chat input into a ClaimAudit command."""
     cleaned_full = (raw_text or "").strip()
     if not cleaned_full:
-        return ParsedCommand(action="help")
+        return ParsedCommand(action="help", explicit_help=True)
 
     text, provider, force_live, lens = _extract_flags(cleaned_full)
     lowered = text.lower().strip()
 
-    if not text or lowered in {"help", "/help", "start", "hi", "hello", "menu", "capabilities"}:
-        return ParsedCommand(action="help", provider=provider, force_live=force_live, lens=lens)
+    if not text or lowered in {"help", "/help", "menu", "commands", "capabilities", "帮助", "菜单"}:
+        return ParsedCommand(
+            action="help",
+            explicit_help=True,
+            provider=provider,
+            force_live=force_live,
+            lens=lens,
+        )
+
+    if lowered in {"hi", "hello", "hey", "start"}:
+        return ParsedCommand(
+            action="help",
+            explicit_help=False,
+            provider=provider,
+            force_live=force_live,
+            lens=lens,
+        )
 
     if lowered in {"reset", "/reset", "clear", "new session", "end", "end session"}:
         return ParsedCommand(action="reset")
@@ -363,9 +380,13 @@ def parse_user_message(raw_text: str) -> ParsedCommand:
             action="compare_demo", provider=provider, force_live=force_live, lens=lens
         )
 
-    # 4. Structured pasted Source + Claims/Summary
+    # 4. Structured pasted Source + Claims/Summary (multiline or single-line, EN/ZH)
     structured_match = re.search(
-        r"(?:^|\n)\s*(?:source|document|doc|original|text)\s*:\s*(.+?)\n+\s*(?:claims?|summary|brief|verify)\s*:\s*(.+)$",
+        r"(?:^|[\n\s])(?:source|document|doc|original|text)\s*:\s*(.+?)\s+(?:claims?|summary|brief|verify)\s*:\s*(.+)$",
+        text,
+        flags=re.IGNORECASE | re.DOTALL,
+    ) or re.search(
+        r"(?:^|[\n\s])(?:原文|原文件|来源|文档)\s*[:：]\s*(.+?)(?:[\s]+|(?<=[。！？；.!?;]))(?:摘要|声明|总结|结论|核验)\s*[:：]\s*(.+)$",
         text,
         flags=re.IGNORECASE | re.DOTALL,
     )
@@ -568,6 +589,7 @@ def format_help_markdown(web_url: str = "https://claimaudit-builder.me") -> str:
             "4. **Follow-up in your isolated session:** `ask: What is the late fee?` · `rewrite` · `reaudit`",
             "5. **Compare two document versions (v1 vs v2):** `compare` (demo), `compare <url1> <url2>`, or `compare\\nV1: ...\\nV2: ...`",
             "6. **Optional directives:** add `[nebius]` to request live Nebius open-model inference or `[lens:legal|financial|research]`.",
+            "7. **Natural conversation:** you can also chat naturally in English or Chinese — ask questions, paste links, or say what you want checked.",
             "",
             f"_No login required · Session data stays isolated per sender · Web UI: {web_url}_",
         ]
@@ -631,6 +653,77 @@ class ClaimAuditAgentService:
             pass
         return f"ClaimAudit API returned HTTP {resp.status_code}."
 
+    def _record_chat_turn(self, sender_id: str, user_text: str, assistant_text: str) -> None:
+        sess = self._sessions.get(sender_id)
+        if sess is None:
+            sess = self._sessions.upsert(sender_id)
+        history = list(sess.chat_history)
+        history.append({"role": "user", "content": user_text.strip()[:900]})
+        history.append({"role": "assistant", "content": assistant_text.strip()[:900]})
+        sess.chat_history = history[-6:]
+
+    async def _dispatch_command(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        sender_id: str,
+        cmd: ParsedCommand,
+        effective_provider: Optional[str],
+        effective_force_live: bool,
+    ) -> AgentResponse:
+        if cmd.action == "reset":
+            existed = self._sessions.clear(sender_id)
+            msg = (
+                "Cleared your active ClaimAudit session. Submit a new URL, pasted text, or `demo earnings` anytime."
+                if existed
+                else "No active ClaimAudit session to clear. Submit a URL, pasted text, or `demo earnings` to begin."
+            )
+            return AgentResponse(markdown=msg, ok=True, action="reset")
+
+        if cmd.action in {"audit_url", "audit_text", "audit_demo"}:
+            return await self._run_audit(
+                client,
+                sender_id=sender_id,
+                cmd=cmd,
+                provider=effective_provider,
+                force_live=effective_force_live,
+            )
+        if cmd.action == "ask":
+            return await self._run_ask(
+                client,
+                sender_id=sender_id,
+                cmd=cmd,
+                provider=effective_provider,
+                force_live=effective_force_live,
+            )
+        if cmd.action == "rewrite":
+            return await self._run_rewrite(
+                client,
+                sender_id=sender_id,
+                provider=effective_provider,
+                force_live=effective_force_live,
+            )
+        if cmd.action == "reaudit":
+            return await self._run_reaudit(
+                client,
+                sender_id=sender_id,
+                cmd=cmd,
+                provider=effective_provider,
+                force_live=effective_force_live,
+            )
+        if cmd.action in {"compare_demo", "compare_urls", "compare_text"}:
+            return await self._run_compare(
+                client,
+                cmd=cmd,
+                provider=effective_provider,
+                force_live=effective_force_live,
+            )
+        return AgentResponse(
+            markdown=format_help_markdown(self.config.public_web_url),
+            ok=True,
+            action="help",
+        )
+
     async def handle_message(self, sender: str, text: str) -> AgentResponse:
         sender_id = _normalize_sender_id(sender)
         raw_text = (text or "").strip()
@@ -648,7 +741,7 @@ class ClaimAuditAgentService:
 
         cmd = parse_user_message(raw_text)
 
-        if cmd.action == "help":
+        if cmd.action == "help" and cmd.explicit_help:
             return AgentResponse(
                 markdown=format_help_markdown(self.config.public_web_url),
                 ok=True,
@@ -681,44 +774,95 @@ class ClaimAuditAgentService:
 
         try:
             async with self._build_client() as client:
-                if cmd.action in {"audit_url", "audit_text", "audit_demo"}:
-                    return await self._run_audit(
+                if cmd.action == "help":
+                    sess = self._sessions.get(sender_id)
+                    clean_msg, _, _, _ = _extract_flags(raw_text)
+                    chat_payload: dict[str, Any] = {
+                        "message": clean_msg or raw_text,
+                        "has_active_audit": bool(sess and sess.last_audit_id),
+                        "document_title": sess.last_document_title if sess else None,
+                        "trust_score": sess.last_trust_score if sess else None,
+                        "has_rewritten_summary": bool(sess and sess.last_corrected_summary),
+                        "recent_history": (sess.chat_history[-6:] if sess else []),
+                    }
+                    if effective_provider:
+                        chat_payload["provider"] = effective_provider
+                    if effective_force_live:
+                        chat_payload["force_live"] = True
+
+                    chat_resp = await client.post(
+                        "/api/agent/chat",
+                        json=chat_payload,
+                        headers=self._headers(),
+                    )
+                    if chat_resp.status_code == 404:
+                        return AgentResponse(
+                            markdown=format_help_markdown(self.config.public_web_url),
+                            ok=True,
+                            action="help",
+                        )
+                    if not chat_resp.is_success:
+                        return AgentResponse(
+                            markdown=(
+                                f"**Could not process chat request ({chat_resp.status_code}):** "
+                                f"{self._extract_error_detail(chat_resp)}"
+                            ),
+                            ok=False,
+                            action="reply",
+                            error_code=f"http_{chat_resp.status_code}",
+                        )
+
+                    route = chat_resp.json()
+                    routed_action = str(route.get("action") or "reply").strip().lower()
+                    if routed_action == "reply":
+                        reply_md = str(route.get("reply_markdown") or "").strip() or format_help_markdown(
+                            self.config.public_web_url
+                        )
+                        self._record_chat_turn(sender_id, raw_text, reply_md)
+                        return AgentResponse(
+                            markdown=reply_md,
+                            ok=True,
+                            action="reply",
+                            audit_id=sess.last_audit_id if sess else None,
+                            trust_score=sess.last_trust_score if sess else None,
+                        )
+
+                    routed_cmd = ParsedCommand(
+                        action=routed_action,  # type: ignore[arg-type]
+                        sample_id=route.get("sample_id"),
+                        source_url=route.get("source_url"),
+                        source_text=route.get("source_text"),
+                        summary_text=route.get("summary_text"),
+                        question=route.get("question"),
+                        lens=route.get("lens") or cmd.lens,
+                        provider=effective_provider,
+                        force_live=effective_force_live,
+                        v1_url=route.get("v1_url"),
+                        v2_url=route.get("v2_url"),
+                        v1_text=route.get("v1_text"),
+                        v2_text=route.get("v2_text"),
+                    )
+                    res = await self._dispatch_command(
                         client,
                         sender_id=sender_id,
-                        cmd=cmd,
-                        provider=effective_provider,
-                        force_live=effective_force_live,
+                        cmd=routed_cmd,
+                        effective_provider=effective_provider,
+                        effective_force_live=effective_force_live,
                     )
-                if cmd.action == "ask":
-                    return await self._run_ask(
-                        client,
-                        sender_id=sender_id,
-                        cmd=cmd,
-                        provider=effective_provider,
-                        force_live=effective_force_live,
-                    )
-                if cmd.action == "rewrite":
-                    return await self._run_rewrite(
-                        client,
-                        sender_id=sender_id,
-                        provider=effective_provider,
-                        force_live=effective_force_live,
-                    )
-                if cmd.action == "reaudit":
-                    return await self._run_reaudit(
-                        client,
-                        sender_id=sender_id,
-                        cmd=cmd,
-                        provider=effective_provider,
-                        force_live=effective_force_live,
-                    )
-                if cmd.action in {"compare_demo", "compare_urls", "compare_text"}:
-                    return await self._run_compare(
-                        client,
-                        cmd=cmd,
-                        provider=effective_provider,
-                        force_live=effective_force_live,
-                    )
+                    if res.ok and res.action != "reset":
+                        self._record_chat_turn(sender_id, raw_text, res.markdown)
+                    return res
+
+                res = await self._dispatch_command(
+                    client,
+                    sender_id=sender_id,
+                    cmd=cmd,
+                    effective_provider=effective_provider,
+                    effective_force_live=effective_force_live,
+                )
+                if res.ok and res.action != "reset":
+                    self._record_chat_turn(sender_id, raw_text, res.markdown)
+                return res
         except httpx.TimeoutException:
             logger.warning("ClaimAudit agent request timed out for action=%s.", cmd.action)
             return AgentResponse(
@@ -741,12 +885,6 @@ class ClaimAuditAgentService:
                 action=cmd.action,
                 error_code="upstream_unreachable",
             )
-
-        return AgentResponse(
-            markdown=format_help_markdown(self.config.public_web_url),
-            ok=True,
-            action="help",
-        )
 
     async def _run_audit(
         self,

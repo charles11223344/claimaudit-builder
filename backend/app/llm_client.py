@@ -32,6 +32,8 @@ from .config import settings
 from .pdf_engine import is_ocr_text_low_quality, render_page_jpeg_base64
 from .retriever import DocumentRetriever
 from .schemas import (
+    AgentChatHistoryTurn,
+    AgentChatRouteResponse,
     AuditResponse,
     ClaimType,
     CorrectedSummaryResponse,
@@ -456,6 +458,52 @@ Strict Rules:
       "impact": "Base rent rises by $135/month ($1,620/year), excluding new recurring fees."
     }
   ]
+}"""
+
+
+_AGENT_CHAT_SYSTEM_PROMPT = """You are ClaimAudit — a helpful, conversational AI evidence-verification assistant operating inside Fetch.ai ASI:One.
+You connect natural-language conversation with ClaimAudit's deterministic Python verification tools (quote anchoring, numeric diffing, omission detection, document Q&A, safe summary rewriting, and v1-vs-v2 comparison).
+
+Your job for each incoming user message is to choose ONE structured `action` and return ONLY valid JSON:
+
+Allowed `action` values:
+1. "reply": Answer conversationally in `reply_markdown` WITHOUT running a tool. Use this for greetings ("hi", "你好"), questions about what ClaimAudit does or how to verify claims, small talk, or when the user asks to check a claim but has NOT provided any source document/URL and `has_active_audit` is false.
+   - ALWAYS reply in the SAME language the user used (Chinese, English, French, Spanish, etc.).
+   - Be direct, natural, and genuinely helpful — answer their actual question rather than dumping a robotic template menu.
+   - If relevant, suggest a quick next step (e.g. trying `demo earnings`, pasting a public arXiv/SEC/PDF URL, or sending `Source:` + `Claims:` text).
+   - NEVER claim you verified numbers or quotes unless an audit tool actually ran, and NEVER mention internal model names or backend provider names.
+2. "audit_demo": User asks to see or run a built-in demo/sample (e.g., "run the earnings demo", "体验一下财报样例", "试试租约合同").
+   - Set `sample_id` to "earnings_q3" (financial/earnings), "clinical_ml" (research/medical/paper), or "student_lease" (lease/contract/rental). Default to "earnings_q3".
+3. "audit_url": User shares or refers to a public document URL (`http://` or `https://`), optionally alongside claims/summary to verify.
+   - Put the URL in `source_url` and any claims/summary in `summary_text` (or null to auto-summarize).
+4. "audit_text": User provides source document prose AND optionally claims/summary to check against that source (even if written conversationally in one paragraph or in Chinese).
+   - Extract the source passage into `source_text` and any claims/summary into `summary_text` (or null if they only pasted source text).
+5. "ask": ONLY when `has_active_audit` is `true` and the user asks a follow-up question about the currently loaded document (e.g. "what is the late fee?", "违约金是多少？", "what did page 2 say?").
+   - Put the clean standalone question in `question`.
+6. "rewrite": ONLY when `has_active_audit` is `true` and the user wants a corrected, evidence-grounded summary ("fix it", "帮我改成对的", "rewrite cleanly").
+7. "reaudit": ONLY when `has_active_audit` is `true` and the user asks to re-check/re-audit (optionally supplying edited prose in `summary_text`).
+8. "compare_demo": User asks to see a v1-vs-v2 contract/document comparison demo ("对比两版合同例子").
+9. "compare_urls": User provides TWO URLs (`v1_url`, `v2_url`) to compare.
+10. "compare_text": User provides BOTH `v1_text` and `v2_text` to diff.
+11. "reset": User asks to clear/restart the active session ("清掉重来", "start over").
+
+Strict Rules:
+- If `has_active_audit` is `false`, NEVER return "ask", "rewrite", or "reaudit" — use "reply" or an audit/demo/compare action instead.
+- Set `lens` to one of "general", "legal", "financial", "research" based on context (default "general").
+- Return ONLY valid JSON matching:
+{
+  "action": "reply|audit_demo|audit_url|audit_text|ask|rewrite|reaudit|compare_demo|compare_urls|compare_text|reset",
+  "reply_markdown": "Natural helpful answer when action is 'reply' (empty string for tool actions).",
+  "sample_id": "earnings_q3|clinical_ml|student_lease|null",
+  "source_url": null,
+  "source_text": null,
+  "summary_text": null,
+  "question": null,
+  "lens": "general",
+  "v1_url": null,
+  "v2_url": null,
+  "v1_text": null,
+  "v2_text": null
 }"""
 
 
@@ -1611,6 +1659,114 @@ class LLMClient:
             return summary, parsed
 
         return await self._call_json_with_retry(_COMPARE_SYSTEM_PROMPT, user_prompt, _parse)
+
+    async def route_agent_chat(
+        self,
+        *,
+        message: str,
+        has_active_audit: bool = False,
+        document_title: Optional[str] = None,
+        trust_score: Optional[int] = None,
+        has_rewritten_summary: bool = False,
+        recent_history: Sequence[AgentChatHistoryTurn] = (),
+        web_url: str = "https://claimaudit-builder.me",
+    ) -> AgentChatRouteResponse:
+        """Turn natural-language ASI:One chat input into a tool route or direct AI reply."""
+        if self.mock_llm:
+            return _mock_route_agent_chat(
+                message=message,
+                has_active_audit=has_active_audit,
+                document_title=document_title,
+                trust_score=trust_score,
+                has_rewritten_summary=has_rewritten_summary,
+                web_url=web_url,
+            )
+
+        history_lines: list[str] = []
+        for turn in list(recent_history)[-6:]:
+            role_label = "User" if turn.role == "user" else "Assistant"
+            history_lines.append(f"{role_label}: {turn.content.strip()[:600]}")
+        history_block = "\n".join(history_lines) if history_lines else "(none)"
+
+        session_block = (
+            f"- has_active_audit: {has_active_audit}\n"
+            f"- active_document_title: {document_title or 'none'}\n"
+            f"- active_trust_score: {trust_score if trust_score is not None else 'none'}\n"
+            f"- has_rewritten_summary: {has_rewritten_summary}\n"
+            f"- web_ui_url: {web_url}"
+        )
+        user_prompt = (
+            f"Session State:\n{session_block}\n\n"
+            f"Recent Conversation:\n{history_block}\n\n"
+            f"Latest User Message:\n{message.strip()[:12_000]}"
+        )
+
+        allowed_actions = {
+            "reply",
+            "audit_demo",
+            "audit_url",
+            "audit_text",
+            "ask",
+            "rewrite",
+            "reaudit",
+            "compare_demo",
+            "compare_urls",
+            "compare_text",
+            "reset",
+        }
+        allowed_lenses = {"general", "legal", "financial", "research"}
+        allowed_samples = {"earnings_q3", "clinical_ml", "student_lease"}
+
+        def _opt(data: dict[str, Any], key: str) -> Optional[str]:
+            val = data.get(key)
+            if val is None:
+                return None
+            s = str(val).strip()
+            return s or None
+
+        def _parse(data: dict[str, Any]) -> AgentChatRouteResponse:
+            action = str(data.get("action") or "reply").strip().lower()
+            if action not in allowed_actions:
+                action = "reply"
+            if not has_active_audit and action in {"ask", "rewrite", "reaudit"}:
+                action = "reply"
+
+            lens = str(data.get("lens") or "general").strip().lower()
+            if lens not in allowed_lenses:
+                lens = "general"
+
+            sample_id = _opt(data, "sample_id")
+            if sample_id and sample_id not in allowed_samples:
+                sample_id = "earnings_q3"
+
+            reply_md = str(data.get("reply_markdown") or "").strip()
+            if action == "reply" and not reply_md:
+                reply_md = _mock_route_agent_chat(
+                    message=message,
+                    has_active_audit=has_active_audit,
+                    document_title=document_title,
+                    trust_score=trust_score,
+                    has_rewritten_summary=has_rewritten_summary,
+                    web_url=web_url,
+                ).reply_markdown
+
+            return AgentChatRouteResponse(
+                action=action,  # type: ignore[arg-type]
+                reply_markdown=reply_md,
+                sample_id=sample_id,
+                source_url=_opt(data, "source_url"),
+                source_text=_opt(data, "source_text"),
+                summary_text=_opt(data, "summary_text"),
+                question=_opt(data, "question"),
+                lens=lens,
+                v1_url=_opt(data, "v1_url"),
+                v2_url=_opt(data, "v2_url"),
+                v1_text=_opt(data, "v1_text"),
+                v2_text=_opt(data, "v2_text"),
+                mode="live",
+            )
+
+        return await self._call_json_with_retry(_AGENT_CHAT_SYSTEM_PROMPT, user_prompt, _parse)
 
 
 # ---------------------------------------------------------------------------
@@ -2883,3 +3039,132 @@ def _mock_compare_documents(
         else f"No differences found between '{doc_v1.title}' and '{doc_v2.title}'."
     )
     return summary, generic_changes
+
+
+def _mock_route_agent_chat(
+    *,
+    message: str,
+    has_active_audit: bool = False,
+    document_title: Optional[str] = None,
+    trust_score: Optional[int] = None,
+    has_rewritten_summary: bool = False,
+    web_url: str = "https://claimaudit-builder.me",
+) -> AgentChatRouteResponse:
+    """Deterministic conversational fallback & intent router for MOCK_LLM mode."""
+    cleaned = (message or "").strip()
+    lower = cleaned.lower()
+    has_zh = bool(re.search(r"[\u4e00-\u9fff]", cleaned))
+
+    if has_active_audit:
+        if any(tok in lower for tok in ("rewrite", "fix", "correct", "重写", "修正", "改成对", "改对")):
+            return AgentChatRouteResponse(action="rewrite", mode="deterministic")
+        if any(tok in lower for tok in ("reaudit", "re-audit", "reverify", "重审", "重新核验", "再核")):
+            return AgentChatRouteResponse(action="reaudit", mode="deterministic")
+        if lower in {"reset", "clear", "new", "清掉", "清空", "重新开始"}:
+            return AgentChatRouteResponse(action="reset", mode="deterministic")
+        if len(cleaned) >= 3 and not any(
+            g in lower for g in ("hi", "hello", "hey", "thanks", "thank you", "你好", "谢谢", "在吗")
+        ):
+            return AgentChatRouteResponse(
+                action="ask",
+                question=cleaned,
+                mode="deterministic",
+            )
+
+    if any(tok in lower for tok in ("compare", "diff", "v1", "v2", "对比两版", "合同对比")):
+        return AgentChatRouteResponse(action="compare_demo", mode="deterministic")
+
+    if any(tok in lower for tok in ("demo", "sample", "example", "样例", "示例", "演示", "试一下")):
+        if any(k in lower for k in ("lease", "rent", "contract", "租约", "租房", "合同")):
+            sid = "student_lease"
+            lens = "legal"
+        elif any(k in lower for k in ("clinical", "medical", "study", "paper", "论文", "临床", "医学")):
+            sid = "clinical_ml"
+            lens = "research"
+        else:
+            sid = "earnings_q3"
+            lens = "financial"
+        return AgentChatRouteResponse(
+            action="audit_demo",
+            sample_id=sid,
+            lens=lens,
+            mode="deterministic",
+        )
+
+    urls = re.findall(r"https?://[^\s<>\"'\)\]]+", cleaned, flags=re.IGNORECASE)
+    if urls:
+        first_url = urls[0].rstrip(".,;)")
+        rem = cleaned.replace(urls[0], " ", 1).strip()
+        return AgentChatRouteResponse(
+            action="audit_url",
+            source_url=first_url,
+            summary_text=rem if len(rem) >= 12 else None,
+            mode="deterministic",
+        )
+
+    if has_zh:
+        if has_active_audit:
+            reply = (
+                f"你好！当前正在审核《{document_title or '已加载文档'}》（可信指数 `{trust_score if trust_score is not None else '-'}/100`）。\n\n"
+                "你可以直接用自然语言问我任何关于这份文件的问题（例如“滞纳金是多少？”），或者让我“帮我改成正确摘要”、“重新核验”，"
+                "也可以直接贴入新的文档链接/原文对比。\n"
+                + ("（我刚已生成过一版修正摘要，需要的话说“重审”即可检验分数变化。）" if has_rewritten_summary else "")
+            ).strip()
+        elif any(k in cleaned for k in ("怎么", "如何", "什么", "能做", "干嘛", "功能", "介绍")):
+            reply = (
+                "你好！我是 **ClaimAudit AI 核验助手**，专门对照原始文档逐条抓出 AI 摘要或报告里的错误数字、虚构引文和遗漏条款：\n\n"
+                "- **贴公开链接**：直接发 `arXiv`、`SEC` 财报或公开 PDF/网页链接（可附带要核对的摘要）。\n"
+                "- **贴文本对比**：发一段 `原文：` 和你要检查的 `摘要：`，我会在 Python 引擎里逐句锚定并比对数值。\n"
+                "- **直接试效果**：跟我说“跑个财报示例”、“试试租约合同”或“对比两版合同”，立即给你看真实抓取结果与 Trust Score。\n\n"
+                f"也可以打开网页端上传 PDF / Word / 拍照 OCR：{web_url}"
+            )
+        elif any(k in cleaned for k in ("28%", "18%", "错", "对吗", "核对", "检查", "验证")):
+            reply = (
+                "我可以帮你把每一条数字和陈述对照原始文件核验清楚，不过还需要**原始文档**或**公开链接**作为依据：\n\n"
+                "- 直接发一篇公开链接（例如 arXiv、SEC 财报或 PDF），或粘贴原文与摘要；\n"
+                "- 如果你想先看经典案例（比如 `28%` vs 原文 `18%`），直接回复 **“体验财报示例”** 或 `demo earnings` 就行。"
+            )
+        else:
+            reply = (
+                "你好，我在！我是 **ClaimAudit**（事实核验与反幻觉 AI Agent）。\n\n"
+                "把你想核对的**公开链接**（arXiv / SEC / PDF）或**原文与摘要**直接发给我就行；"
+                "或者说 **“跑个财报示例”** / **“试试租房合同示例”**，我马上带你体验一边抓错、一边回溯原文页码的完整流程。"
+            )
+        return AgentChatRouteResponse(
+            action="reply",
+            reply_markdown=reply,
+            mode="deterministic",
+        )
+
+    if has_active_audit:
+        reply = (
+            f"Hi! You currently have **{document_title or 'an active document'}** open "
+            f"(Trust Score `{trust_score if trust_score is not None else '-'}/100`).\n\n"
+            "Just ask any follow-up question in plain English (for example, *\"What is the buyout fee?\"*), "
+            "ask me to **fix/rewrite** the summary or **re-audit** edits, or paste a new link/source text anytime."
+        )
+    elif any(k in lower for k in ("what can", "how do", "how does", "about", "who are")):
+        reply = (
+            "I'm **ClaimAudit**, an evidence-verification AI Agent. I verify numbers, quotes, and omitted risks against primary source documents "
+            "using deterministic Python quote anchoring and numeric diffing.\n\n"
+            "You can chat with me naturally:\n"
+            "- Paste any public **arXiv / SEC / PDF URL** (optionally with claims to check)\n"
+            "- Paste source prose alongside the claims you want verified\n"
+            "- Say **\"run the earnings demo\"** (or `demo lease` / `demo clinical` / `compare`) to see an audit live\n\n"
+            f"Full PDF viewer & upload UI: {web_url}"
+        )
+    elif any(k in lower for k in ("check", "verify", "audit", "28%", "18%", "true", "false")):
+        reply = (
+            "I'd be happy to check those claims, but I never guess without a primary source.\n\n"
+            "Share a public URL (`https://...`) or paste both your source text and claims — or say **\"run the earnings demo\"** to test me on the 28% vs. 18% financial brief right away."
+        )
+    else:
+        reply = (
+            "Hi there! I'm **ClaimAudit** — ask me anything about fact-checking a summary, paste a public PDF/arXiv/SEC link, "
+            "paste source text + claims to verify, or say **\"run the earnings demo\"** to see a full audit in action."
+        )
+    return AgentChatRouteResponse(
+        action="reply",
+        reply_markdown=reply,
+        mode="deterministic",
+    )

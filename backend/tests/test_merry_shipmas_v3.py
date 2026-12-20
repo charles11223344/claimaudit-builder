@@ -796,3 +796,80 @@ def test_earnings_sample_single_number_reaudit_flips_only_28_to_18(isolated_env)
     margin_claims = [c for c in after["claims"] if "72.4%" in c["claim_text"]]
     assert len(margin_claims) == 1
     assert margin_claims[0]["verdict"] == "CONTRADICTED"
+
+
+def test_fetchai_agent_conversational_ai_replies_and_natural_followups(isolated_env):
+    """Greetings, natural-language questions, and unprefixed follow-ups produce real AI replies
+    and tool routing rather than repeating the static help menu, while keeping sessions isolated."""
+
+    async def _scenario():
+        transport = httpx.ASGITransport(app=isolated_env)
+        svc = ClaimAuditAgentService(
+            AgentConfig(
+                api_base_url="http://testserver",
+                rate_limit_requests=30,
+                rate_limit_window_seconds=60,
+            ),
+            transport=transport,
+        )
+
+        # 1. Explicit help still returns command menu immediately
+        r_help = await svc.handle_message("agent1q_conv_a", "help")
+        assert r_help.action == "help"
+        assert "How to hire / use me" in r_help.markdown
+
+        # 2. Conversational Chinese greeting & capability question get real Chinese AI replies (not menu)
+        r_zh = await svc.handle_message("agent1q_conv_a", "你好，你能帮我核验什么？")
+        assert r_zh.ok is True
+        assert r_zh.action == "reply"
+        assert "How to hire / use me" not in r_zh.markdown
+        assert "ClaimAudit" in r_zh.markdown
+
+        # 3. Conversational English greeting gets an English AI reply (not static menu)
+        r_en = await svc.handle_message("agent1q_conv_a", "hello")
+        assert r_en.ok is True
+        assert r_en.action == "reply"
+        assert "How to hire / use me" not in r_en.markdown
+
+        # 4. Natural-language demo request routes directly to audit_demo (lease)
+        r_demo = await svc.handle_message("agent1q_conv_a", "请帮我试试租房合同示例")
+        assert r_demo.ok is True
+        assert r_demo.action == "audit_demo"
+        assert "Cedar Grove" in r_demo.markdown
+
+        # 5. Unprefixed natural follow-up question routes to /ask using sender's active audit
+        r_follow_q = await svc.handle_message("agent1q_conv_a", "What is the early termination buyout?")
+        assert r_follow_q.ok is True
+        assert r_follow_q.action == "ask"
+        assert "Verified Citations" in r_follow_q.markdown
+
+        # 6. Sender B asking the same question must NOT access Sender A's audit session
+        r_other = await svc.handle_message("agent1q_conv_b", "What is the early termination buyout?")
+        assert r_other.action == "reply"
+        assert "Verified Citations" not in r_other.markdown
+
+        # 7. Unprefixed natural rewrite & re-audit work seamlessly for Sender A
+        r_rw = await svc.handle_message("agent1q_conv_a", "请帮我修正摘要")
+        assert r_rw.ok is True
+        assert r_rw.action == "rewrite"
+        assert "Safe Rewritten Brief" in r_rw.markdown
+
+        r_re = await svc.handle_message("agent1q_conv_a", "请重新核验一遍")
+        assert r_re.ok is True
+        assert r_re.action == "reaudit"
+        assert "→" in r_re.markdown
+
+        # 8. Single-line English & Chinese Source/Claims syntax parses without requiring newlines
+        c_one_en = parse_user_message(
+            "Source: Revenue grew 18% YoY to $4.2B. Claims: Revenue grew 28% YoY."
+        )
+        assert c_one_en.action == "audit_text"
+        assert "18%" in (c_one_en.source_text or "")
+        assert "28%" in (c_one_en.summary_text or "")
+
+        c_one_zh = parse_user_message("原文：营收增长18%。摘要：营收增长28%。")
+        assert c_one_zh.action == "audit_text"
+        assert "18%" in (c_one_zh.source_text or "")
+        assert "28%" in (c_one_zh.summary_text or "")
+
+    asyncio.run(_scenario())
